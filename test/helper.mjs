@@ -31,7 +31,7 @@ export class FakeSurface {
   async open(u) { this.log.push(`open ${new URL(u).pathname}`); } async back() {} async reload() {} async recalibrate() {} async settle() {}
   async find(t) { const e = this.elements[t.any ?? t.label ?? t.name]; return e ? [{ rect: { x: 10, y: 10, width: 50, height: 20 }, inView: true, disabled: false, ...e }] : []; }
   async reveal() {} async tap() { this.log.push('tap'); this.onTap?.(); } async clearFocused() { this.elements.欄.value = ''; }
-  async type(c) { this.elements.欄.value += c; } async select() {} async screenshot() { return Buffer.from('png'); }
+  async type(c) { this.elements.欄.value += c; } async select() {} async shows(x) { return x.some((s) => (this.visible ?? '').includes(s)); } async screenshot() { return Buffer.from('png'); }
   async toScreen(r) { return r; } async clearOwnData() { this.log.push('clear'); } async alive() { return true; }
 }
 export function makeSession(project, ui, options, deps) { const s = new Session(project, ui, options, deps); s.gate.setSpeed(4); return s; }

@@ -23,4 +23,6 @@ test('pc: パスワード欄を、どの指し方でも見分ける', async (t) 
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`; const s = new ChromiumSurface('pc');
   t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); }); await s.launch({ url, area: { x: 0, y: 30, width: 1200, height: 900 } }); await s.open(url);
   for (const q of [{ css: '[placeholder="暗証"]' }, { testId: 'l' }, { label: '合言葉' }]) assert.equal((await s.find(q))[0].secret, true, JSON.stringify(q)); assert.equal((await s.find({ label: '名前' }))[0].secret, false);
+  assert.equal(await s.shows(['hunter2']), false); const [n] = await s.find({ label: '名前' }); await s.tap({ x: n.rect.x + 5, y: n.rect.y + 5 }); await s.type('hun'); assert.equal(await s.shows(['hunter2']), true, '入力の途中'); await s.type('ter2'); assert.equal(await s.shows(['hunter2']), true);
+  await s.clearFocused(); assert.equal(await s.shows(['hunter2']), false); const [p] = await s.find({ label: '合言葉' }); await s.tap({ x: p.rect.x + 5, y: p.rect.y + 5 }); await s.type('hunter2'); assert.equal(await s.shows(['hunter2']), false, 'パスワード欄の中は見えていない');
 });

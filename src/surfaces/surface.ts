@@ -36,6 +36,8 @@ export interface Surface {
   clearFocused(): Promise<void>;
   type(text: string): Promise<void>;
   select(target: SurfaceTarget, optionLabel: string): Promise<void>;
+  /** 伏せる値のどれかが、画面に見えているか */
+  shows(texts: string[]): Promise<boolean>;
   /** 製品の画面の PNG */
   screenshot(): Promise<Buffer>;
   /** 表示領域の中の位置を、OS の画面上の位置に直します。分からなければ null */

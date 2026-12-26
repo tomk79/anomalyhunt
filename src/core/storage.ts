@@ -1,36 +1,51 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { OpenedStorage, Storage, StorageContext } from '../types.js';
-import { AbortError } from './errors.js';
+import { AbortError, isAlive } from './errors.js';
 
 export const TEST_MARKER_PREFIX = 'anomalyhunt-test-only:';
 const MARKER_FILE = '.anomalyhunt-test-only';
 
-/** ライブラリの作業フォルダ。誤ってコミットされないように、中身全体を無視させます。 */
+/**
+ * ライブラリの作業フォルダ。誤ってコミットされないように、中身全体を無視させます。
+ * 途中の階層がリンクだと、「この中だけを消す」という前提が崩れるので、何かを作る前に1段ずつ確かめます。
+ */
 export async function workDir(projectDir: string, ...sub: string[]): Promise<string> {
-  const root = path.join(projectDir, '.anomalyhunt');
-  await mkdir(root, { recursive: true });
-  // 作業フォルダ自体が外へのリンクだと、「この中だけを消す」という前提が崩れる
-  if ((await lstat(root)).isSymbolicLink()) throw new AbortError(`${root} がシンボリックリンクなので中止しました`, ['リンクを外し、通常のフォルダにしてください'], 'safety');
-  await writeFile(path.join(root, '.gitignore'), '*\n', { flag: 'wx' }).catch((e) => { if (e.code !== 'EEXIST') throw e; });
-  const dir = path.join(root, ...sub);
-  await mkdir(dir, { recursive: true });
+  let dir = await realpath(projectDir);
+  for (const name of ['.anomalyhunt', ...sub]) {
+    dir = path.join(dir, name);
+    await mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+    if (!(await lstat(dir)).isDirectory()) throw new AbortError(`${dir} が通常のフォルダではないため、中止しました`, ['シンボリックリンクなどを外し、通常のフォルダにしてください'], 'safety');
+    if (name === '.anomalyhunt') await writeFile(path.join(dir, '.gitignore'), '*\n', { flag: 'wx' }).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+  }
   return dir;
 }
 
 /** 同じプロジェクトでの同時実行を防ぎます。一方のリセットが、もう一方のデータを消してしまうためです。 */
 export async function lockProject(projectDir: string): Promise<() => Promise<void>> {
-  const file = path.join(await workDir(projectDir), 'run.lock');
-  for (let i = 0; i < 2; i++) {
-    try { await writeFile(file, String(process.pid), { flag: 'wx' }); return () => rm(file, { force: true }); }
-    catch (e: any) { if (e.code !== 'EEXIST') throw e; }
-    const pid = Number(await readFile(file, 'utf8').catch(() => ''));
-    let alive = false; try { if (pid) { process.kill(pid, 0); alive = true; } } catch (e: any) { alive = e.code === 'EPERM'; }
-    if (alive) throw new AbortError('このプロジェクトの異変探しテストが、すでに動いています', [`先に、動いているほうを閉じてください（PID ${pid}）`], 'safety');
-    await rm(file, { force: true });
-  }
-  throw new AbortError('同時に起動されたため、中止しました', ['もう一度実行してください'], 'safety');
+  const dir = await workDir(projectDir); const file = path.join(dir, 'run.lock');
+  const mine = `${process.pid} ${randomUUID()}`;
+  const draft = path.join(dir, `run.lock.${randomUUID()}`);
+  // 別名で書き終えてから名前を付ける。ほかから見て「中身がまだないロック」の瞬間を作らない
+  const take = async () => { try { await link(draft, file); return true; } catch (e: any) { if (e.code === 'EEXIST') return false; throw e; } };
+  const read = () => readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+  const ownerOf = (text: string) => /^([1-9]\d*) [\w-]+$/.exec(text)?.[1];
+  await writeFile(draft, mine, { flag: 'wx' });
+  try {
+    if (!await take()) {
+      const text = await read(); const pid = text === null ? undefined : ownerOf(text);
+      // 読めないロックを「持ち主なし」とみなさない
+      if (text !== null && !pid) throw new AbortError('実行中かどうかを確かめられないため、中止しました', [`ほかに動いていなければ、このファイルを削除してください: ${file}`], 'safety');
+      if (pid && isAlive(Number(pid))) throw new AbortError('このプロジェクトの異変探しテストが、すでに動いています', [`先に、動いているほうを閉じてください（PID ${pid}）`, `動いていなければ、このファイルを削除してください: ${file}`], 'safety');
+      // 終わった持ち主のロックを外す役は1人だけ。外す直前に、同じロックのままかを確かめる
+      const recovery = path.join(dir, 'run.lock.recovery');
+      await mkdir(recovery).catch((e) => { throw e.code === 'EEXIST' ? new AbortError('同時に起動されたため、中止しました', [`もう一度実行してください。続くときは、このフォルダを削除してください: ${recovery}`], 'safety') : e; });
+      try { if (text !== null && await read() === text) await rm(file); } finally { await rmdir(recovery); }
+      if (!await take()) throw new AbortError('同時に起動されたため、中止しました', ['もう一度実行してください'], 'safety');
+    }
+  } finally { await rm(draft, { force: true }); }
+  return async () => { if (await read() === mine) await rm(file, { force: true }); };
 }
 
 interface FileStorageOptions {
@@ -54,13 +69,11 @@ export function fileStorage(options: FileStorageOptions): Storage {
   return {
     kind: 'file', name: `テスト専用フォルダ（${name}）`, env: {},
     async open(projectDir): Promise<OpenedStorage> {
-      const base = await realpath(await workDir(projectDir, 'storage'));
-      const dir = path.join(base, name);
-      await mkdir(dir, { recursive: true });
+      const dir = await workDir(projectDir, 'storage', name);
       const assertInside = async () => {
-        if (await realpath(dir) !== dir) throw new AbortError(`テスト専用フォルダが、外を指しています: ${dir}`, ['シンボリックリンクを外してください'], 'safety');
+        // 確認の後で差し替えられることもあるので、消す直前にも、途中の階層を含めて確かめる
+        if (await workDir(projectDir, 'storage', name) !== dir || await realpath(dir) !== dir) throw new AbortError(`テスト専用フォルダが、外を指しています: ${dir}`, ['シンボリックリンクを外してください'], 'safety');
       };
-      await assertInside();
       const file = path.join(dir, MARKER_FILE);
       const read = async () => { try { return (await readFile(file, 'utf8')).trim(); } catch { return undefined; } };
       let marker = await read();

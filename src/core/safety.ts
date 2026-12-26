@@ -25,7 +25,7 @@ export class Safety {
 
   async reset(surface: Surface): Promise<void> {
     await this.verify(surface);
-    await this.storage.reset(this.ctx);
+    await withTimeout(this.storage.reset(this.ctx), 60_000, 'リセットが 60 秒以内に終わりませんでした');
     await surface.clearOwnData();
   }
 

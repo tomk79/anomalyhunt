@@ -2,7 +2,7 @@
  * ページの中で実行する関数。文字列にして外から送るので、外側の変数や import を使えません。
  * 製品のページには何も残しません。
  */
-export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'clearData', target?: any, arg?: any): any {
+export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'shows' | 'clearData', target?: any, arg?: any): any {
   const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const shown = (el: Element): boolean => {
     const r = el.getBoundingClientRect();
@@ -130,6 +130,15 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     return Promise.allSettled(jobs).then(() => true);
   }
 
+  if (op === 'shows') {
+    const secrets: string[] = arg;
+    return all(document).some((e: any) => {
+      if (!shown(e)) return false;
+      // 入力の途中も見えているので、書き出しだけの一致も含める
+      if (typeof e.value === 'string' && 'type' in e) return e.type !== 'password' && !!e.value && secrets.some((s) => e.value.includes(s) || s.startsWith(e.value));
+      return secrets.some((s) => (e.innerText ?? e.textContent ?? '').includes(s));
+    });
+  }
   const vv = window.visualViewport; const ox = vv?.offsetLeft ?? 0; const oy = vv?.offsetTop ?? 0;
   const vw = vv?.width ?? innerWidth; const vh = vv?.height ?? innerHeight;
   const found = query(target);

@@ -57,7 +57,7 @@ api.onState((s) => {
   if (s.record) {
     if (recordDir !== s.record.dir) { recordDir = s.record.dir; $('memo').value = s.record.memo; $('shot').hidden = !s.record.screenshotUrl; if (s.record.screenshotUrl) $('shot').src = s.record.screenshotUrl; if (!s.draft) $('memo').focus(); }
     $('recordInfo').textContent = `${s.record.itemId} の ${s.record.stepIndex} 番目: ${s.record.operation}`;
-    $('saved').textContent = s.record.saved ? `保存しました: ${s.record.dir}` : `画面を記録しました: ${s.record.dir}`;
+    $('saved').textContent = s.record.saved ? `保存しました: ${s.record.dir}` : s.record.noScreenshot ? `記録しました（${s.record.noScreenshot}、画像は残していません）: ${s.record.dir}` : `画面を記録しました: ${s.record.dir}`;
   } else recordDir = undefined;
   $('draft').hidden = !s.draft;
   if (s.draft) {

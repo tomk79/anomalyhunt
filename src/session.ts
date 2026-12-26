@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { AppMode, Item, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
 import { AppProcess, startServices } from './core/app.js';
 import { createContext } from './core/context.js';
-import { AbortError, StopError, messageOf } from './core/errors.js';
+import { AbortError, StopError, messageOf, withTimeout } from './core/errors.js';
 import { Gate, type GateMode } from './core/gate.js';
 import { selectItems, VIEWS, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft } from './core/records.js';
@@ -62,6 +62,8 @@ export class Session {
   private decide?: (d: 'retry' | 'next' | 'stop') => void;
   private recent: string[] = [];
   private failure?: string;
+  /** いまの項目で、伏せると決めた値 */
+  private secrets?: ReadonlySet<string>;
   private stopping = false;
   private queue: Promise<void> = Promise.resolve();
   private closing?: Promise<void>;
@@ -154,6 +156,9 @@ export class Session {
     try {
       for (let i = 0; i < items.length;) {
         const it = items[i];
+        // 前の項目の終わりで止まっているなら、眺めている画面を変えずに待つ
+        await this.gate.pass();
+        this.secrets = undefined;
         this.recent = []; this.failure = undefined;
         this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
         if (it.skipOn.includes(this.state.options.view)) { this.result(it.id, 'skipped'); i++; continue; }
@@ -190,7 +195,7 @@ export class Session {
       throw e instanceof AbortError || e instanceof StopError ? e : new AbortError(`項目 ${it.id} の準備でつまずきました: ${messageOf(e)}`);
     });
     this.changed({ phase: 'running', preparing: '' });
-    const { t, guard } = createContext({
+    const { t, guard, secretTexts, end } = createContext({
       surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
       env: { ...this.state.options, url: env.ctx.url },
       hooks: {
@@ -199,7 +204,8 @@ export class Session {
         frame: (r) => this.ui.frame(r),
       },
     });
-    await guard(async () => { await it.run(t); await env.surface.settle(); });
+    this.secrets = secretTexts;
+    try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); await env.surface.settle(); }); } finally { end(); }
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
   }
 
@@ -209,7 +215,7 @@ export class Session {
     this.changed({ phase: 'preparing', preparing: '接続先を確かめ、初期状態に戻しています' });
     await env.safety.reset(env.surface);
     const prepare: PrepareContext = { url: env.ctx.url, dir: env.ctx.dir || undefined, env: env.ctx.env };
-    await it.prepare?.(prepare);
+    if (it.prepare) await withTimeout(Promise.resolve(it.prepare(prepare)), 60_000, 'prepare が 60 秒以内に終わりませんでした');
     await env.surface.recalibrate();
     await this.gate.pass();
     await env.surface.open(new URL(it.start, env.ctx.url).href);
@@ -262,9 +268,20 @@ export class Session {
     if (!current || !this.environment || this.state.record) return;
     // 押した瞬間の状況を、撮影を待つ前に控える
     const moment = { itemId: current.id, itemTitle: current.title, stepIndex: current.stepIndex, operation: current.operation, expect: current.expect, recentOperations: [...this.recent], failure: this.failure, project: this.state.project, view: VIEWS[options.view], app: options.app, services: options.services, speed: this.gate.speed, at: new Date().toISOString() };
-    const shot = await this.environment.surface.screenshot().catch(() => null);
-    const r = await createRecord(this.project.dir, moment, shot);
+    const { shot, reason } = await this.capture(this.environment.surface);
+    const r = await createRecord(this.project.dir, { ...moment, noScreenshot: reason }, shot);
     this.changed({ record: { ...r, screenshotUrl: r.screenshot ? pathToFileURL(path.join(this.project.dir, r.screenshot)).href : null, saved: false } });
+  }
+  /** 伏せる値が写る画像は残しません。写っていないと確かめられないときも同じです。 */
+  private async capture(surface: Surface): Promise<{ shot: Buffer | null; reason?: string }> {
+    const secrets = [...this.secrets ?? []];
+    try {
+      const visible = async () => secrets.length > 0 && await surface.shows(secrets);
+      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているため' };
+      const shot = await surface.screenshot();
+      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているため' };
+      return { shot };
+    } catch { return { shot: null, reason: '撮影できなかったため' }; }
   }
   private record(): AnomalyRecord {
     const r = this.state.record; if (!r) throw new Error('記録がありません');

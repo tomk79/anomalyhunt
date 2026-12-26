@@ -72,3 +72,13 @@ test('途中で外へのリンクに差し替えられても、消さない', as
   await assert.rejects(new Safety(s, { url: '', marker: s.marker, dir: s.dir, env: {} }).reset(new FakeSurface()));
   assert.deepEqual(await readdir(outside), ['daily']);
 });
+test('途中の階層がリンクなら、外に何も作らず、何も消さない', async (t) => {
+  const outside = await tempDir(t); await writeFile(path.join(outside, 'daily'), 'x'); const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.anomalyhunt')); await symlink(outside, path.join(dir, '.anomalyhunt', 'storage'));
+  await assert.rejects(file().open(dir), { kind: 'safety' }); assert.deepEqual(await readdir(outside), ['daily']);
+  // 始めた後に、親の階層だけを差し替えられた場合
+  const b = await tempDir(t); const s = await file().open(b); const { rename, cp } = await import('node:fs/promises'); const root = path.join(b, '.anomalyhunt');
+  await cp(path.join(root, 'storage', 'default'), path.join(outside, 'default'), { recursive: true }); await writeFile(path.join(outside, 'default', 'daily'), 'x');
+  await rename(path.join(root, 'storage'), path.join(root, 'old')); await symlink(outside, path.join(root, 'storage'));
+  await assert.rejects(new Safety(s, { url: '', marker: s.marker, dir: s.dir, env: {} }).reset(new FakeSurface())); assert.ok((await readdir(path.join(outside, 'default'))).includes('daily'));
+});

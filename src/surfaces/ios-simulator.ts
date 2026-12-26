@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { Rect } from '../types.js';
-import { AbortError, BusyError, CheckError, delay, messageOf } from '../core/errors.js';
+import { AbortError, BusyError, CheckError, delay, isAlive, messageOf } from '../core/errors.js';
 import { canCaptureScreen, captureWindow, findMarker, listWindows, run, WindowTracker } from '../platform/mac.js';
 import { inPage } from './in-page.js';
 import { WebSurface } from './web-surface.js';
@@ -47,7 +47,6 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 
 /** 前回の異常終了で残った safaridriver があると、新しいセッションを作れない。控えと一致する、自分が起動したものだけを止める */
 const DRIVER_NOTE = path.join(os.tmpdir(), 'anomalyhunt-safaridriver.json');
-const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function stopLeftoverDriver() {
   try {
     const { pid, port, owner } = JSON.parse(await readFile(DRIVER_NOTE, 'utf8')) as { pid: number; port: number; owner: number };
@@ -128,7 +127,13 @@ export class IosSimulatorSurface extends WebSurface {
     this.session = '';
     await this.openSession();
   }
+  /** セッションの開始時は1つだけなので、増えていれば新しいタブが開いている */
+  private async checkTabs() {
+    const handles: string[] = await this.s('GET', '/window/handles');
+    if (handles.length > 1) throw new CheckError('新しいタブが開きました（この版では、新しいタブの中を操作できません）');
+  }
   async settle() {
+    await this.checkTabs();
     const text = await this.s('GET', '/alert/text').catch(() => null);
     if (text === null) return;
     await this.s('POST', '/alert/dismiss', {}).catch(() => {});
@@ -179,7 +184,7 @@ export class IosSimulatorSurface extends WebSurface {
     return { x: b.x + m.x + r.x * m.scale, y: b.y + m.y + r.y * m.scale, width: r.width * m.scale, height: r.height * m.scale };
   }
 
-  protected runInPage(args: Parameters<typeof inPage>) { return this.s('POST', '/execute/sync', { script: `return (${inPage}).apply(null, arguments)`, args }); }
+  protected async runInPage(args: Parameters<typeof inPage>) { if (args[0] === 'find') await this.checkTabs(); return this.s('POST', '/execute/sync', { script: `return (${inPage}).apply(null, arguments)`, args }); }
   async open(url: string) { await this.s('POST', '/url', { url }); }
   async back() { await this.s('POST', '/back', {}); }
   async reload() { await this.s('POST', '/refresh', {}); }

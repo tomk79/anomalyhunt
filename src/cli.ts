@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { AppMode, ViewKind } from './types.js';
-import { AbortError, messageOf } from './core/errors.js';
+import { AbortError, StopError, messageOf } from './core/errors.js';
 import { checkFeatures, loadProject, selectItems, VIEWS } from './core/load.js';
 import { ChromiumSurface } from './surfaces/chromium.js';
 import { createDedicatedDevice, IosSimulatorSurface } from './surfaces/ios-simulator.js';
@@ -98,6 +98,8 @@ async function main(): Promise<number> {
   await session.close();
   return 0;
 }
+// await の付け忘れなどで残った処理が、片付けの前にコマンドごと落とすのを防ぐ
+process.on('unhandledRejection', (e) => { if (!(e instanceof StopError)) report(e, '待たれていない処理のエラー（await の付け忘れがないかを確かめてください）: '); });
 function report(e: unknown, prefix = '') {
   console.error(prefix + messageOf(e));
   if (e instanceof AbortError) for (const h of e.hints) if (h) console.error(`  - ${h}`);

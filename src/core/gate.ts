@@ -9,6 +9,7 @@ export class Gate {
   speed = 1;
   private stopped = false;
   private waiters: (() => void)[] = [];
+  private stops: (() => void)[] = [];
   constructor(private onChange: () => void = () => {}) {}
 
   private changed() { const w = this.waiters; this.waiters = []; w.forEach((f) => f()); this.onChange(); }
@@ -17,7 +18,14 @@ export class Gate {
   /** いまのステップの終わりまで進めて、止まります */
   stepOnce() { this.mode = 'step'; this.changed(); }
   setSpeed(speed: number) { if ((SPEEDS as readonly number[]).includes(speed)) { this.speed = speed; this.changed(); } }
-  stop() { this.stopped = true; this.changed(); }
+  stop() { this.stopped = true; const s = this.stops; this.stops = []; s.forEach((f) => f()); this.changed(); }
+  /** 中身が応答しなくても、停止の命令が届いたら StopError で抜けます */
+  async orStop<T>(work: Promise<T>): Promise<T> {
+    if (this.stopped) { work.catch(() => {}); throw new StopError(); }
+    let off = () => {};
+    const stop = new Promise<never>((_, reject) => { const f = () => reject(new StopError()); this.stops.push(f); off = () => { this.stops = this.stops.filter((x) => x !== f); }; });
+    try { return await Promise.race([work, stop]); } finally { off(); work.catch(() => {}); }
+  }
   reset() { this.stopped = false; }
   stepEnded() { if (this.mode === 'step') this.pause(); }
 

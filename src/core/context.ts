@@ -1,6 +1,6 @@
 import type { Rect, Target, TestContext } from '../types.js';
 import { describeTarget, type Found, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
-import { BusyError, CheckError, StopError, delay, messageOf } from './errors.js';
+import { BusyError, CheckError, StopError, delay, messageOf, withTimeout } from './errors.js';
 import type { Gate } from './gate.js';
 
 export interface ContextHooks {
@@ -14,8 +14,12 @@ const FRAME_MS = 1000, KEY_MS = 90;
 export const readingTime = (text: string) => Math.min(5000, Math.max(1200, text.length * 65));
 const normalize = (t: Target): SurfaceTarget => typeof t === 'string' ? { any: t } : t;
 
-export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number }): { t: TestContext; /** 中で起きた例外からも、伏せた値を消します */ guard: (body: () => Promise<void>) => Promise<void> } {
-  const { surface, gate, hooks } = o;
+export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number }): { t: TestContext; /** 中で起きた例外からも、伏せた値を消します */ guard: (body: () => Promise<void>) => Promise<void>; /** 伏せると決めた値 */ secretTexts: ReadonlySet<string>; /** 以後、この項目からは画面にも進行にも触れられなくします */ end: () => void } {
+  let ended = false;
+  const live = () => { if (ended) throw new StopError(); };
+  // 打ち切った後に古い判定が返ってきても、次の実行の画面を触らせない
+  const limit = <T extends object>(x: T): T => new Proxy(x, { get(target, key) { const v = Reflect.get(target, key, target); return typeof v === 'function' ? (...a: unknown[]) => { live(); return v.apply(target, a); } : v; } });
+  const surface = limit(o.surface), gate = limit(o.gate), hooks = limit(o.hooks);
   let stepIndex = 0, inStep = false;
   const guard = async (body: () => Promise<void>) => {
     try { await body(); } catch (e) { if (!(e instanceof Error)) throw new Error(mask(messageOf(e))); e.message = mask(e.message); throw e; }
@@ -25,16 +29,21 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
   const mask = (s: string) => [...secretTexts].reduce((a, x) => a.replaceAll(x, '（伏せた値）'), s);
 
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
-  async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>): Promise<T> {
+  async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>, noAnswer = '画面の状態を確かめられません'): Promise<T> {
     let left = o.timeout, why = '';
     for (;;) {
       await gate.pass();
       const t = performance.now();
-      const r = await probe().catch((e) => { if (e instanceof BusyError) return { ok: false as const, why: e.message }; throw e; });
+      const r = await withTimeout(gate.orStop(probe()), Math.max(left, 1), '').catch((e) => {
+        if (e instanceof BusyError) return { ok: false as const, why: e.message };
+        if (e instanceof Error && e.name === 'Error' && e.message === '') return { ok: false as const, why: why || noAnswer };
+        throw e;
+      });
       if (r.ok) return r.value;
       why = r.why;
       await delay(120);
       left -= performance.now() - t;
+      if (left <= 0) await gate.pass(); // 一時停止中に、失敗へ切り替えない
       if (left <= 0) throw new CheckError(`${why}（${o.timeout / 1000} 秒待ちました）`);
     }
   }
@@ -59,7 +68,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
   async function point(target: SurfaceTarget): Promise<Found> {
     const found = await actionable(target);
     let active = true;
-    const follow = (async () => { while (active) { hooks.frame(await surface.toScreen(found.rect).catch(() => null)); await delay(120); } })();
+    const follow = (async () => { while (active) { hooks.frame(await surface.toScreen(found.rect).catch(() => null)); await delay(120); } })().catch(() => {});
     try { await gate.sleep(FRAME_MS); } finally { active = false; await follow; hooks.frame(null); }
     // 待っている間に画面が変わることがあるので、位置を取り直す
     return actionable(target);
@@ -122,9 +131,9 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     },
     async check(description, test) {
       needStep('t.check');
-      await until(async () => { try { return await test() === true ? { ok: true, value: undefined } : { ok: false, why: `「${description}」を満たしません` }; } catch (e) { if (e instanceof StopError) throw e; return { ok: false, why: `「${description}」を満たしません（${messageOf(e)}）` }; } });
+      await until(async () => { try { return await test() === true ? { ok: true, value: undefined } : { ok: false, why: `「${description}」を満たしません` }; } catch (e) { if (e instanceof StopError) throw e; return { ok: false, why: `「${description}」を満たしません（${messageOf(e)}）` }; } }, `「${description}」の判定から、答えが返ってきません`);
     },
     watch: (ms) => gate.sleep(ms),
   };
-  return { t, guard };
+  return { t, guard, secretTexts, end: () => { ended = true; } };
 }

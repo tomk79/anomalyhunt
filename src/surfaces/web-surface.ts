@@ -17,6 +17,7 @@ export abstract class WebSurface implements Surface {
     if (r === 'not-select') throw new CheckError('対象が選択欄（select）ではありません');
     if (r === 'no-option') throw new CheckError(`選択肢「${label}」がないか、選べません`);
   }
+  shows(texts: string[]): Promise<boolean> { return this.runInPage(['shows', undefined, texts]); }
   async clearFocused() {
     if (!await this.runInPage(['clearFocused'])) throw new CheckError('押しても入力欄にカーソルが入りませんでした');
   }

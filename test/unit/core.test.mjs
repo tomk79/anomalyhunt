@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { test } from 'node:test';
 import { browserStorage, category, item } from '../../dist/index.js';
@@ -50,7 +52,19 @@ test('使用中のポートには、つながずに中止する', async () => {
 });
 test('同じプロジェクトの同時実行を防ぎ、残った古いロックは外す', async (t) => {
   const dir = await tempDir(t); const unlock = await lockProject(dir); await assert.rejects(lockProject(dir), { kind: 'safety' }); await unlock();
-  await writeFile(path.join(dir, '.anomalyhunt', 'run.lock'), '999999'); await (await lockProject(dir))();
+const lock = path.join(dir, '.anomalyhunt', 'run.lock'); await writeFile(lock, '999999 old'); await (await lockProject(dir))();
+  for (const odd of ['', '12', 'x y']) { await writeFile(lock, odd); await assert.rejects(lockProject(dir), { kind: 'safety' }, '読めないロックを外さない'); assert.equal(await readFile(lock, 'utf8'), odd); }
+  // 解除のときは、自分のロックだけを外す
+  await rm(lock); const mine = await lockProject(dir); await writeFile(lock, '1 other'); await mine(); assert.equal(await readFile(lock, 'utf8'), '1 other');
+});
+test('別々のプロセスが同時に起動しても、動くのは1つだけ（古いロックが残っていても）', async (t) => {
+  const code = `const {lockProject}=await import(process.argv[1]);const at=+process.argv[3];while(Date.now()<at);try{await lockProject(process.argv[2]);console.log('got')}catch(e){console.log(e.kind)}await new Promise(r=>setTimeout(r,1200))`;
+  for (const stale of [false, true]) {
+    const dir = await tempDir(t); await mkdir(path.join(dir, '.anomalyhunt')); if (stale) await writeFile(path.join(dir, '.anomalyhunt', 'run.lock'), '999999 old');
+    const at = String(Date.now() + 900); const mod = new URL('../../dist/core/storage.js', import.meta.url).href;
+    const out = await Promise.all(Array.from({ length: 8 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', code, mod, dir, at]).then((r) => r.stdout.trim())));
+    assert.ok(out.filter((x) => x === 'got').length <= 1, out.join()); assert.ok(out.every((x) => ['got', 'safety'].includes(x)), out.join()); if (!stale) assert.equal(out.filter((x) => x === 'got').length, 1);
+  }
 });
 test('GitHub の URL から登録先を読む', () => {
   for (const u of ['https://github.com/a/b.git', 'git@github.com:a/b.git', 'https://github.com/a/b\n']) assert.equal(repoFromRemote(u), 'a/b');
@@ -180,4 +194,26 @@ test('押すとパスワード欄が普通の欄に変わっても、値を伏�
   const surface = new FakeSurface(); surface.elements.欄.secret = true; surface.onTap = () => { surface.elements.欄.secret = false; };
   const { s, ui } = await session(t, [item('1-1', 'x', async (c) => { await c.step('入れる', '入る', async () => { await c.fill('欄', 'hunter2'); await c.seeValue('欄', 'ちがう'); }); })], { surface, port: 4883 });
   await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); assert.ok(!/hunter/.test(JSON.stringify(ui.states)));
+});
+test('答えの返らない判定でも、制限時間と終了が効き、後から画面に触れない', async (t) => {
+  let release; const surface = new FakeSurface();
+  const hang = item('1-1', 'x', async (c) => { await c.step('待つ', '返る', async () => { await c.check('返る', () => new Promise((r) => { release = r; })); await c.tap('押す'); }); });
+  const raw = item('1-3', 'x', async (c) => { await c.step('待つ', '返る', async () => { await new Promise((r) => { release = r; }); await c.tap('押す'); }); });
+  const { s, ui } = await session(t, [hang, fine, raw], { surface, port: 4882 });
+  await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed', 5000); assert.match(ui.last.problem.message, /返る/);
+  await s.handle({ type: 'start', selectors: ['1-3'] }); await ui.until((x) => x.phase === 'running' && x.current?.stepIndex === 1); await new Promise((r) => setTimeout(r, 700));
+  const began = Date.now(); await s.handle({ type: 'stop' }); assert.ok(Date.now() - began < 1000); assert.equal(ui.last.phase, 'idle');
+  await s.handle({ type: 'start', selectors: ['1-2'] }); release(true); await ui.until((x) => x.phase === 'finished'); assert.equal(surface.log.filter((l) => l === 'tap').length, 1, '打ち切った項目は、もう押さない（1回は 1-2 の入力）');
+});
+test('項目の最後で1ステップ送りが止まったら、次の項目のリセットを始めない', async (t) => {
+  const surface = new FakeSurface(); surface.elements.変化 = {}; const { s, ui } = await session(t, [push, fine], { surface, port: 4881 });
+  await s.handle({ type: 'start', selectors: ['all'] }); await s.handle({ type: 'step' }); await ui.until((x) => x.mode === 'pause' && x.catalog[0].items[0].result === 'passed');
+  const before = surface.log.length; await new Promise((r) => setTimeout(r, 400)); assert.equal(surface.log.length, before); assert.equal(ui.last.current.id, '1-1');
+  await s.handle({ type: 'step' }); await ui.until((x) => x.mode === 'pause' && x.current.id === '1-2'); assert.equal(ui.last.current.stepIndex, 1); await s.handle({ type: 'resume' }); await ui.until((x) => x.phase === 'finished');
+});
+test('伏せる値が画面に見えているときは、画像を残さない', async (t) => {
+  const surface = new FakeSurface(); const it = item('1-1', 'x', async (c) => { await c.step('入れる', '入る', async () => { await c.fill('欄', 'hunter2', { secret: true }); await c.see('変化'); }); });
+  const { s, ui } = await session(t, [it], { surface, port: 4880 });
+  for (const visible of ['hunter2', '']) { surface.visible = visible; await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); assert.equal(ui.last.record.screenshot === null, !!visible); if (visible) assert.match(ui.last.record.noScreenshot, /伏せる値/); }
+  surface.visible = ''; surface.shows = async () => { throw new Error('確かめられない'); }; await s.handle({ type: 'closeRecord', memo: '' }); await s.handle({ type: 'anomaly' }); assert.equal(ui.last.record.screenshot, null);
 });
