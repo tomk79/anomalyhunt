@@ -11,7 +11,8 @@ test('ios: 新しいタブを失敗として知らせ、次へ持ち越さない
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`; const s = new IosSimulatorSurface();
   t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); });
   await s.preflight(); await s.launch({ url }); await s.open(url); await new Promise((r) => setTimeout(r, 800)); await s.settle();
+  assert.equal(await s.shows(['別 タブ']), true); assert.equal(await s.shows(['hunter2']), false);
   const [f] = await s.find({ any: '別タブ' }); await s.tap({ x: f.rect.x + 10, y: f.rect.y + 10 }); await new Promise((r) => setTimeout(r, 1500));
-  await assert.rejects(s.settle(), /新しいタブ/); await assert.rejects(s.find({ any: '別タブ' }), /新しいタブ/);
+  await assert.rejects(s.settle(), /新しいタブ/); await assert.rejects(s.find({ any: '別タブ' }), /新しいタブ/); await assert.rejects(s.shows(['x']), /新しいタブ/);
   await s.clearOwnData(); await s.open(url); await s.settle(); assert.equal((await s.find({ any: '別タブ' })).length, 1);
 });

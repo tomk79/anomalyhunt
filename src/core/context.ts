@@ -14,12 +14,14 @@ const FRAME_MS = 1000, KEY_MS = 90;
 export const readingTime = (text: string) => Math.min(5000, Math.max(1200, text.length * 65));
 const normalize = (t: Target): SurfaceTarget => typeof t === 'string' ? { any: t } : t;
 
-export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number }): { t: TestContext; /** 中で起きた例外からも、伏せた値を消します */ guard: (body: () => Promise<void>) => Promise<void>; /** 伏せると決めた値 */ secretTexts: ReadonlySet<string>; /** 以後、この項目からは画面にも進行にも触れられなくします */ end: () => void } {
+export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number }): { t: TestContext; /** 中で起きた例外からも、伏せた値を消します */ guard: (body: () => Promise<void>) => Promise<void>; /** 伏せると決めた値 */ secretTexts: ReadonlySet<string>; /** 以後、この項目からは画面にも進行にも触れられなくします。始まっていた画面の操作が終わったら true、終わらなければ false */ end: () => Promise<boolean> } {
   let ended = false;
+  const abort = new AbortController(); const inflight = new Set<Promise<unknown>>();
+  const track = (r: unknown) => { if (r instanceof Promise) { inflight.add(r); const off = () => { inflight.delete(r); }; r.then(off, off); } return r; };
   const live = () => { if (ended) throw new StopError(); };
   // 打ち切った後に古い判定が返ってきても、次の実行の画面を触らせない
-  const limit = <T extends object>(x: T): T => new Proxy(x, { get(target, key) { const v = Reflect.get(target, key, target); return typeof v === 'function' ? (...a: unknown[]) => { live(); return v.apply(target, a); } : v; } });
-  const surface = limit(o.surface), gate = limit(o.gate), hooks = limit(o.hooks);
+  const limit = <T extends object>(x: T, watch = (r: unknown) => r): T => new Proxy(x, { get(target, key) { const v = Reflect.get(target, key, target); return typeof v === 'function' ? (...a: unknown[]) => { live(); return watch(v.apply(target, a)); } : v; } });
+  const surface = limit(o.surface, track), gate = limit(o.gate), hooks = limit(o.hooks);
   let stepIndex = 0, inStep = false;
   const guard = async (body: () => Promise<void>) => {
     try { await body(); } catch (e) { if (!(e instanceof Error)) throw new Error(mask(messageOf(e))); e.message = mask(e.message); throw e; }
@@ -75,7 +77,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
   }
   async function press(target: SurfaceTarget) {
     const found = await point(target); const { rect } = found;
-    await surface.tap({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+    await surface.tap({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, abort.signal);
     return found;
   }
   const op = async (text: string, body: () => Promise<void>) => { needStep(text); await gate.pass(); hooks.onOperation(mask(text)); await body(); };
@@ -135,5 +137,5 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     },
     watch: (ms) => gate.sleep(ms),
   };
-  return { t, guard, secretTexts, end: () => { ended = true; } };
+  return { t, guard, secretTexts, end: () => { ended = true; abort.abort(); return withTimeout(Promise.allSettled([...inflight]).then(() => true), 3000, '').catch(() => false); } };
 }

@@ -131,13 +131,23 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
   }
 
   if (op === 'shows') {
-    const secrets: string[] = arg;
-    return all(document).some((e: any) => {
+    // 桁区切りや改行、全角・半角、大文字・小文字が変わって表示されても見つける
+    const flat = (x: any) => { const n = String(x ?? '').normalize('NFKC').toLowerCase(); return n.replace(/[\s\p{P}\p{S}\p{Cf}]/gu, '') || n.trim(); };
+    const secrets = (arg as string[]).map(flat).filter(Boolean);
+    const whole = (x: any) => { const v = flat(x); return secrets.some((s) => v.includes(s)); };
+    // 入力欄では、入力の途中や書きかけも見えているので、値の一部だけの一致も含める
+    const partly = (x: any) => { const v = flat(x); return !!v && secrets.some((s) => v.includes(s) || s.includes(v)); };
+    const look = (doc: Document): boolean => all(doc).some((e: any) => {
       if (!shown(e)) return false;
-      // 入力の途中も見えているので、書き出しだけの一致も含める
-      if (typeof e.value === 'string' && 'type' in e) return e.type !== 'password' && !!e.value && secrets.some((s) => e.value.includes(s) || s.startsWith(e.value));
-      return secrets.some((s) => (e.innerText ?? e.textContent ?? '').includes(s));
+      if (['IFRAME', 'FRAME', 'OBJECT', 'EMBED'].includes(e.tagName)) {
+        let inner: Document | null = null; try { inner = e.contentDocument; } catch { /* 別のオリジン */ }
+        return inner ? look(inner) : true; // 中を確かめられないものは、見えているとみなす
+      }
+      if (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'range', 'color', 'file'].includes(e.type))) return e.type !== 'password' && (partly(e.value) || whole(e.placeholder));
+      if (e.isContentEditable && partly(e.innerText)) return true;
+      return whole(e.innerText ?? e.textContent) || (e.tagName === 'INPUT' && whole(e.value)) || (e.tagName === 'SELECT' && whole(e.selectedOptions[0]?.label));
     });
+    return look(document);
   }
   const vv = window.visualViewport; const ox = vv?.offsetLeft ?? 0; const oy = vv?.offsetTop ?? 0;
   const vw = vv?.width ?? innerWidth; const vh = vv?.height ?? innerHeight;

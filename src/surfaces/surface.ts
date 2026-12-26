@@ -31,7 +31,8 @@ export interface Surface {
   find(target: SurfaceTarget): Promise<Found[]>;
   /** 見えるところまで、動きを付けてスクロールします */
   reveal(target: SurfaceTarget): Promise<void>;
-  tap(point: { x: number; y: number }): Promise<void>;
+  /** signal が中断されたら、まだ押していなければ、押さずに StopError を投げます */
+  tap(point: { x: number; y: number }, signal?: AbortSignal): Promise<void>;
   /** フォーカスのある入力欄を空にします */
   clearFocused(): Promise<void>;
   type(text: string): Promise<void>;

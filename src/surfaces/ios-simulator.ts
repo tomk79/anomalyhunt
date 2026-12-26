@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { Rect } from '../types.js';
-import { AbortError, BusyError, CheckError, delay, isAlive, messageOf } from '../core/errors.js';
+import { AbortError, BusyError, CheckError, StopError, delay, isAlive, messageOf } from '../core/errors.js';
 import { canCaptureScreen, captureWindow, findMarker, listWindows, run, WindowTracker } from '../platform/mac.js';
 import { inPage } from './in-page.js';
 import { WebSurface } from './web-surface.js';
@@ -184,14 +184,15 @@ export class IosSimulatorSurface extends WebSurface {
     return { x: b.x + m.x + r.x * m.scale, y: b.y + m.y + r.y * m.scale, width: r.width * m.scale, height: r.height * m.scale };
   }
 
-  protected async runInPage(args: Parameters<typeof inPage>) { if (args[0] === 'find') await this.checkTabs(); return this.s('POST', '/execute/sync', { script: `return (${inPage}).apply(null, arguments)`, args }); }
+  protected async runInPage(args: Parameters<typeof inPage>) { if (args[0] === 'find' || args[0] === 'shows') await this.checkTabs(); return this.s('POST', '/execute/sync', { script: `return (${inPage}).apply(null, arguments)`, args }); }
   async open(url: string) { await this.s('POST', '/url', { url }); }
   async back() { await this.s('POST', '/back', {}); }
   async reload() { await this.s('POST', '/refresh', {}); }
-  async tap({ x, y }: { x: number; y: number }) {
+  async tap({ x, y }: { x: number; y: number }, signal?: AbortSignal) {
     // safaridriver は、ページをスクロールした分だけタッチの位置を二重に差し引く。足し戻すと範囲外になる場合は、
     // ページの中でイベントを発生させて代える
     const [sx, sy, w, h] = await this.s('POST', '/execute/sync', { script: 'return [scrollX, scrollY, innerWidth, innerHeight]', args: [] });
+    if (signal?.aborted) throw new StopError();
     if (x + sx >= w || y + sy >= h) {
       if (!await this.runInPage(['tapAt', undefined, { x, y }])) throw new CheckError('押す位置に、何もありませんでした');
       return;
@@ -200,7 +201,7 @@ export class IosSimulatorSurface extends WebSurface {
     for (let i = 0; ; i++) {
       try { await this.s('POST', '/actions', { actions: [press] }); break; }
       // ページを開いた直後は、範囲内の位置でも断られることがある
-      catch (e) { if (i >= 10 || !messageOf(e).startsWith('move target out of bounds')) throw e; await delay(200); }
+      catch (e) { if (i >= 10 || !messageOf(e).startsWith('move target out of bounds')) throw e; await delay(200); if (signal?.aborted) throw new StopError(); }
     }
     // 同じ操作の中に pointerUp を書いても指が離れず、長押しになる。解放の命令なら離れる
     await this.s('DELETE', '/actions');

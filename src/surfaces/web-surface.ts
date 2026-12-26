@@ -35,7 +35,7 @@ export abstract class WebSurface implements Surface {
   abstract open(url: string): Promise<void>;
   abstract back(): Promise<void>;
   abstract reload(): Promise<void>;
-  abstract tap(p: { x: number; y: number }): Promise<void>;
+  abstract tap(p: { x: number; y: number }, signal?: AbortSignal): Promise<void>;
   abstract type(text: string): Promise<void>;
   abstract screenshot(): Promise<Buffer>;
   abstract toScreen(rect: Rect): Promise<Rect | null>;

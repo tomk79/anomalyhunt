@@ -2,6 +2,7 @@ import { createServer } from 'node:net';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { browserStorage, category, item } from '../dist/index.js';
 import { Session } from '../dist/session.js';
 
 export const SAMPLE = path.join(import.meta.dirname, '..', 'sample');
@@ -36,3 +37,13 @@ export class FakeSurface {
 }
 export function makeSession(project, ui, options, deps) { const s = new Session(project, ui, options, deps); s.gate.setSpeed(4); return s; }
 export const freePort = () => new Promise((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** にせの画面と、応答するだけのアプリで動かす実行役 */
+export async function session(t, items, { surface = new FakeSurface(), config = {}, deps = {}, port = 4897 } = {}) {
+  const dir = await tempDir(t); const ui = fakeUi();
+  const app = { command: `node -e "require('http').createServer((q,r)=>r.end()).listen(${port},'127.0.0.1')"`, url: `http://127.0.0.1:${port}/` };
+  const s = makeSession({ dir, config: { name: 'x', app: { dev: app }, storage: browserStorage({ reason: 'テスト' }), timeout: 300, ...config }, categories: [category('1', 'c', items)] }, ui, {}, { createSurface: () => surface, ...deps });
+  t.after(() => s.close()); return { s, ui, dir, surface };
+}
+export const push = item('1-1', '押す', async (t) => { await t.step('押す', '変わる', async () => { await t.tap('押す'); await t.see('変化'); }); });
+export const fine = item('1-2', '見る', async (t) => { await t.step('見る', '見える', () => t.see('押す')); await t.step('入れる', '入る', async () => { await t.fill('欄', 'あい'); await t.seeValue('欄', 'あい'); }); });

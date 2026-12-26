@@ -26,3 +26,19 @@ test('pc: パスワード欄を、どの指し方でも見分ける', async (t) 
   assert.equal(await s.shows(['hunter2']), false); const [n] = await s.find({ label: '名前' }); await s.tap({ x: n.rect.x + 5, y: n.rect.y + 5 }); await s.type('hun'); assert.equal(await s.shows(['hunter2']), true, '入力の途中'); await s.type('ter2'); assert.equal(await s.shows(['hunter2']), true);
   await s.clearFocused(); assert.equal(await s.shows(['hunter2']), false); const [p] = await s.find({ label: '合言葉' }); await s.tap({ x: p.rect.x + 5, y: p.rect.y + 5 }); await s.type('hunter2'); assert.equal(await s.shows(['hunter2']), false, 'パスワード欄の中は見えていない');
 });
+test('pc: 伏せる値が見えているかを、いろいろな現れ方で見分ける', async (t) => {
+  let body = ''; const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(`<meta charset=utf-8>${body}`); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); const { port } = server.address(); const url = `http://127.0.0.1:${port}/`; const s = new ChromiumSurface('pc');
+  t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); }); await s.launch({ url, area: { x: 0, y: 30, width: 1200, height: 900 } });
+  const shadow = (html) => `<div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='${html}'</script>`;
+  const cases = [
+    [true, '<div contenteditable>hun</div>'], [true, '<div contenteditable>x hunter2</div>'], [true, '<p>HUNTER2</p>'], [true, '<p>hun-ter 2</p>'], [true, '<p>ｈｕｎｔｅｒ２</p>'], [true, '<b>hunt</b><i>er2</i>'], [true, '<input value=ter2>'], [true, '<textarea>hunte</textarea>'],
+    [true, '<button>hunter2</button>'], [true, '<input type=submit value=hunter2>'], [true, '<select><option>hunter2</select>'], [true, shadow('<button>hunter2</button>')], [true, '<iframe srcdoc="<p>hunter2"></iframe>'], [true, `<iframe src="http://localhost:${port}/"></iframe>`],
+    [false, '<p>こんにちは</p>'], [false, '<div contenteditable></div>'], [false, '<input type=password value=hunter2>'], [false, '<p hidden>hunter2</p>'], [false, '<iframe srcdoc="<p>別の内容"></iframe>'], [false, '<input type=checkbox value=h checked>'], [false, '<input value=牛乳>'],
+  ];
+  for (const [want, html] of cases) { body = html; await s.open(url); assert.equal(await s.shows(['hunter2']), want, html); }
+  body = '<p>1234 5678</p>'; await s.open(url); assert.equal(await s.shows(['1234-5678']), true); assert.equal(await s.shows(['＊＊']), false);
+  // 指を動かしている途中で止めたら、押さない
+  body = '<button onclick="document.title=1">押す</button>'; await s.open(url); const [f] = await s.find({ any: '押す' }); const stop = new AbortController(); const p = s.tap({ x: f.rect.x + 5, y: f.rect.y + 5 }, stop.signal); stop.abort();
+  await assert.rejects(p, { name: 'StopError' }); await new Promise((r) => setTimeout(r, 200)); assert.equal(await s.page.title(), '');
+});

@@ -49,7 +49,7 @@ export interface UiPort {
   state(s: PanelState): void;
   frame(rect: Rect | null): void;
 }
-export interface SessionDeps { createSurface?: (view: ViewKind) => Surface; gh?: string; copy?: (text: string) => Promise<void> }
+export interface SessionDeps { createSurface?: (view: ViewKind) => Surface; gh?: string; copy?: (text: string) => Promise<void>; /** リセットと準備の制限時間（ミリ秒） */ prepareLimit?: number }
 
 const defaultSurface = (view: ViewKind): Surface => view === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(view);
 interface Environment { key: string; app: AppProcess; surface: Surface; safety: Safety; stopServices: () => Promise<void>; unlock: () => Promise<void>; storage: OpenedStorage; ctx: StorageContext }
@@ -62,7 +62,11 @@ export class Session {
   private decide?: (d: 'retry' | 'next' | 'stop') => void;
   private recent: string[] = [];
   private failure?: string;
-  /** いまの項目で、伏せると決めた値 */
+  /** 前の実行の操作が終わらずに残っている画面。使い回さず、開き直す */
+  private stale = false;
+  /** 時間内に終わらなかったリセットか準備。終わるまで、同じ保存先では何も始めない */
+  private leftover?: string;
+  /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
   private secrets?: ReadonlySet<string>;
   private stopping = false;
   private queue: Promise<void> = Promise.resolve();
@@ -158,7 +162,6 @@ export class Session {
         const it = items[i];
         // 前の項目の終わりで止まっているなら、眺めている画面を変えずに待つ
         await this.gate.pass();
-        this.secrets = undefined;
         this.recent = []; this.failure = undefined;
         this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
         if (it.skipOn.includes(this.state.options.view)) { this.result(it.id, 'skipped'); i++; continue; }
@@ -205,7 +208,7 @@ export class Session {
       },
     });
     this.secrets = secretTexts;
-    try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); await env.surface.settle(); }); } finally { end(); }
+    try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); await env.surface.settle(); }); } finally { if (!await end()) this.stale = true; }
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
   }
 
@@ -213,20 +216,29 @@ export class Session {
   private async prepareItem(it: Item): Promise<Environment> {
     const env = await this.ensureEnvironment();
     this.changed({ phase: 'preparing', preparing: '接続先を確かめ、初期状態に戻しています' });
-    await env.safety.reset(env.surface);
+    await env.safety.reset(env.surface, (work, what) => this.within(work, what));
+    this.secrets = undefined;
     const prepare: PrepareContext = { url: env.ctx.url, dir: env.ctx.dir || undefined, env: env.ctx.env };
-    if (it.prepare) await withTimeout(Promise.resolve(it.prepare(prepare)), 60_000, 'prepare が 60 秒以内に終わりませんでした');
+    if (it.prepare) await this.within(Promise.resolve(it.prepare(prepare)), 'prepare');
     await env.surface.recalibrate();
     await this.gate.pass();
     await env.surface.open(new URL(it.start, env.ctx.url).href);
     return env;
   }
 
+  /** 待つのをやめても、処理そのものは止められない。終わったかどうかを覚えておく */
+  private async within(work: Promise<void>, what: string) {
+    const ms = this.deps.prepareLimit ?? 60_000;
+    this.leftover = what; const done = () => { this.leftover = undefined; }; work.then(done, done);
+    await withTimeout(work, ms, `${what}が ${ms / 1000} 秒以内に終わりませんでした`);
+  }
+
   private async ensureEnvironment(): Promise<Environment> {
+    if (this.leftover) throw new AbortError(`前の${this.leftover}がまだ終わっていないため、始めずに中止しました（後から書き込まれて、結果が変わるのを防ぐため）`, ['少し待ってから、もう一度始めてください', '終わらないときは、このコマンドを終了し、保存先の状態を確かめてから起動し直してください'], 'safety');
     const { app: mode, view, services } = this.state.options;
     const key = JSON.stringify([mode, view, services]);
     const now = this.environment;
-    if (now?.key === key && now.app.running && await now.surface.alive()) return now;
+    if (now?.key === key && !this.stale && now.app.running && await now.surface.alive()) return now;
     await this.teardown();
     const prep = (preparing: string) => { if (this.stopping) throw new StopError(); this.changed({ phase: 'preparing', preparing }); };
     const { config, dir } = this.project;
@@ -257,8 +269,11 @@ export class Session {
     } catch (e) { for (const f of undo.reverse()) await f().catch(() => {}); throw e; }
   }
   private async teardown() {
-    const e = this.environment; this.environment = undefined;
-    if (e) { await e.surface.close(); await e.app.stop(); await e.stopServices(); await e.unlock(); }
+    const e = this.environment; this.environment = undefined; this.stale = false;
+    if (!e) return;
+    await e.surface.close(); await e.app.stop(); await e.stopServices();
+    // リセットが残っている間は、ほかの起動にも保存先を渡さない。ロックは、このプロセスが終われば無効になる
+    if (!this.leftover) await e.unlock();
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
   close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); await this.teardown(); })(); }
@@ -281,7 +296,7 @@ export class Session {
       const shot = await surface.screenshot();
       if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているため' };
       return { shot };
-    } catch { return { shot: null, reason: '撮影できなかったため' }; }
+    } catch { return { shot: null, reason: secrets.length ? '伏せる値が写らないことを確かめられなかったため' : '撮影できなかったため' }; }
   }
   private record(): AnomalyRecord {
     const r = this.state.record; if (!r) throw new Error('記録がありません');

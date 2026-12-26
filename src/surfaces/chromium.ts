@@ -1,6 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright-core';
 import type { Rect } from '../types.js';
-import { AbortError, BusyError, CheckError, delay, messageOf } from '../core/errors.js';
+import { AbortError, BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
 import type { inPage } from './in-page.js';
 import { inPage as inPageFn } from './in-page.js';
 import { WebSurface } from './web-surface.js';
@@ -72,10 +72,11 @@ export class ChromiumSurface extends WebSurface {
   async open(url: string) { this.guard(); await this.page.goto(url, { waitUntil: 'load', timeout: 30_000 }); }
   async back() { this.guard(); await this.page.goBack({ waitUntil: 'load' }); }
   async reload() { this.guard(); await this.page.reload({ waitUntil: 'load' }); }
-  async tap({ x, y }: { x: number; y: number }) {
+  async tap({ x, y }: { x: number; y: number }, signal?: AbortSignal) {
     this.guard();
     if (this.view === 'mobile') return this.page.touchscreen.tap(x, y);
     await this.page.mouse.move(x, y, { steps: 12 });
+    if (signal?.aborted) throw new StopError();
     await this.page.mouse.click(x, y, { delay: 60 });
   }
   async type(text: string) { this.guard(); await this.page.keyboard.type(text); }

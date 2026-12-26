@@ -23,9 +23,10 @@ export class Safety {
     await look('動いているアプリ越しに見た、テスト専用の目印', () => this.storage.seenByApp(this.ctx));
   }
 
-  async reset(surface: Surface): Promise<void> {
+  /** within は、消す処理に制限時間を掛け、終わったかどうかを見張る役です */
+  async reset(surface: Surface, within: (work: Promise<void>, what: string) => Promise<void> = (w) => w): Promise<void> {
     await this.verify(surface);
-    await withTimeout(this.storage.reset(this.ctx), 60_000, 'リセットが 60 秒以内に終わりませんでした');
+    await within(this.storage.reset(this.ctx), 'リセット');
     await surface.clearOwnData();
   }
 
