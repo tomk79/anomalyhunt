@@ -65,7 +65,9 @@ export class Session {
   /** 前の実行の操作が終わらずに残っている画面。使い回さず、開き直す */
   private stale = false;
   /** 始めて、まだ終わっていない確認・リセット・準備。終わるまで、同じ保存先では何も始めない */
-  private pending = new Set<{ what: string }>();
+  private pending = new Set<{ what: string; work: Promise<unknown> }>();
+  /** 残った処理が終わるのを待っている、ロックの解除 */
+  private releasing?: Promise<void>;
   /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
   private secrets?: ReadonlySet<string>;
   private stopping = false;
@@ -235,12 +237,19 @@ export class Session {
   }
 
   private watch(work: Promise<unknown>, what: string) {
-    const entry = { what }; this.pending.add(entry); const off = () => { this.pending.delete(entry); }; work.then(off, off);
+    const entry = { what, work }; this.pending.add(entry); const off = () => { this.pending.delete(entry); }; work.then(off, off);
+  }
+
+  /** 残った処理がある間は、ほかの起動にも保存先を渡さない。プロセスが先に終わった場合は、未完了の印が守る */
+  private async release(unlock: () => Promise<void>) {
+    if (!this.pending.size) return unlock();
+    this.releasing = Promise.allSettled([...this.pending].map((p) => p.work)).then(unlock).catch(() => {});
   }
 
   private async ensureEnvironment(): Promise<Environment> {
     const [left] = this.pending;
     if (left) throw new AbortError(`前の${left.what}がまだ終わっていないため、始めずに中止しました（後から書き込まれて、結果が変わるのを防ぐため）`, ['少し待ってから、もう一度始めてください', '終わらないときは、このコマンドを終了し、保存先の状態を確かめてから起動し直してください'], 'safety');
+    await this.releasing;
     const { app: mode, view, services } = this.state.options;
     const key = JSON.stringify([mode, view, services]);
     const now = this.environment;
@@ -254,7 +263,7 @@ export class Session {
     // 途中でつまずいても、始めたものだけを逆の順に片付ける
     const undo: (() => Promise<void>)[] = [];
     try {
-      const unlock = await lockProject(dir); undo.push(unlock);
+      const unlock = await lockProject(dir); undo.push(() => this.release(unlock));
       await assertFinished(dir);
       const storage = await config.storage.open(dir);
       prep('外部サービスを用意しています');
@@ -279,8 +288,7 @@ export class Session {
     const e = this.environment; this.environment = undefined; this.stale = false;
     if (!e) return;
     await e.surface.close(); await e.app.stop(); await e.stopServices();
-    // リセットが残っている間は、ほかの起動にも保存先を渡さない。プロセスが終わった後は、未完了の印が守る
-    if (!this.pending.size) await e.unlock();
+    await this.release(e.unlock);
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
   close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); await this.teardown(); })(); }
