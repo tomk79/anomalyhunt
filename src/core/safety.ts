@@ -1,0 +1,36 @@
+import type { OpenedStorage, StorageContext } from '../types.js';
+import type { Surface } from '../surfaces/surface.js';
+import { AbortError, messageOf, withTimeout } from './errors.js';
+
+/**
+ * 保存先を消す処理は、すべてここを通ります。
+ * 直接読んだ目印と、アプリ越しに見えた目印の両方が一致しない限り、reset を呼びません。
+ */
+export class Safety {
+  constructor(private storage: OpenedStorage, private ctx: StorageContext, private timeoutMs = 10_000) {}
+
+  async verify(surface: Surface): Promise<void> {
+    if (!surface.isolated) throw this.refuse('製品の画面が、普段使いのブラウザやデバイスから切り離されていません');
+    if (this.storage.browserOnly) return;
+    const expected = this.storage.marker;
+    const look = async (what: string, read: () => Promise<unknown>) => {
+      let seen: unknown;
+      try { seen = await withTimeout(read(), this.timeoutMs, '時間内に答えがありませんでした'); }
+      catch (e) { throw this.refuse(`${what}を読めませんでした（${messageOf(e)}）`); }
+      if (typeof seen !== 'string' || seen !== expected) throw this.refuse(`${what}が一致しません（期待: ${expected} ／ 実際: ${JSON.stringify(seen) ?? 'なし'}）`);
+    };
+    await look('保存先にある、テスト専用の目印', () => this.storage.readMarker(this.ctx));
+    await look('動いているアプリ越しに見た、テスト専用の目印', () => this.storage.seenByApp(this.ctx));
+  }
+
+  async reset(surface: Surface): Promise<void> {
+    await this.verify(surface);
+    await this.storage.reset(this.ctx);
+    await surface.clearOwnData();
+  }
+
+  private refuse(reason: string): AbortError {
+    return new AbortError(`接続先がテスト専用だと確認できないため、何も消さずに中止しました。\n理由: ${reason}`,
+      ['アプリが、テスト専用の保存先につながる設定で起動しているかを確かめてください', '設定ファイルの storage（readMarker・seenByApp）を確かめてください'], 'safety');
+  }
+}

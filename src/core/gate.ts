@@ -1,0 +1,47 @@
+import { StopError } from './errors.js';
+
+export const SPEEDS = [0.5, 1, 2, 4] as const;
+export type GateMode = 'run' | 'pause' | 'step';
+
+/** 一時停止・1ステップ送り・速度を受け持ちます。人のための待ち時間は、すべてここを通します。 */
+export class Gate {
+  mode: GateMode = 'run';
+  speed = 1;
+  private stopped = false;
+  private waiters: (() => void)[] = [];
+  constructor(private onChange: () => void = () => {}) {}
+
+  private changed() { const w = this.waiters; this.waiters = []; w.forEach((f) => f()); this.onChange(); }
+  pause() { this.mode = 'pause'; this.changed(); }
+  resume() { this.mode = 'run'; this.changed(); }
+  /** いまのステップの終わりまで進めて、止まります */
+  stepOnce() { this.mode = 'step'; this.changed(); }
+  setSpeed(speed: number) { if ((SPEEDS as readonly number[]).includes(speed)) { this.speed = speed; this.changed(); } }
+  stop() { this.stopped = true; this.changed(); }
+  reset() { this.stopped = false; }
+  stepEnded() { if (this.mode === 'step') this.pause(); }
+
+  private wait(ms?: number) {
+    return new Promise<void>((resolve) => {
+      const timer = ms === undefined ? undefined : setTimeout(resolve, ms);
+      this.waiters.push(() => { clearTimeout(timer); resolve(); });
+    });
+  }
+  /** 一時停止中なら、再開まで待ちます */
+  async pass() {
+    while (this.mode === 'pause' && !this.stopped) await this.wait();
+    if (this.stopped) throw new StopError();
+  }
+  /** 速度に応じた待ち。途中の一時停止や速度の変更が、すぐに効きます。 */
+  async sleep(ms: number) {
+    let left = ms;
+    while (left > 0) {
+      await this.pass();
+      const started = performance.now(); const speed = this.speed;
+      await this.wait(left / speed);
+      left -= (performance.now() - started) * speed;
+      if (left < 2) break;
+    }
+    await this.pass();
+  }
+}

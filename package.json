@@ -1,0 +1,64 @@
+{
+  "name": "@tomk79/anomalyhunt",
+  "version": "0.1.0",
+  "description": "画面を表示しながら自動で進み、人が異変を探す E2E テスト（Anomaly Hunt）",
+  "license": "MIT",
+  "author": "Tomoya Koyanagi (tomk79)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tomk79/anomalyhunt.git"
+  },
+  "keywords": [
+    "e2e",
+    "testing",
+    "visual",
+    "anomaly",
+    "ios-simulator"
+  ],
+  "type": "module",
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "anomalyhunt": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "ui",
+    "guide",
+    "sample",
+    "!sample/data", "!sample/dist",
+    "!**/.anomalyhunt"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test \"test/unit/*.test.mjs\"",
+    "test:browser": "npm run build && node --test --test-timeout=120000 \"test/browser/*.test.mjs\"",
+    "test:ios": "npm run build && node --test --test-timeout=180000 \"test/ios/*.test.mjs\"",
+    "test:all": "npm test && npm run test:browser && npm run test:ios",
+    "sample": "node dist/cli.js --config sample/anomalyhunt.config.mjs"
+  },
+  "dependencies": {
+    "electron": "^44.13.3",
+    "playwright-core": "^1.66.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}

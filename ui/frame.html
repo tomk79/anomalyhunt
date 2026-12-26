@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+/* 明るい画面でも暗い画面でも見えるように、黄色の外側と内側を黒で縁取る */
+div{position:fixed;inset:1px;box-sizing:border-box;border:4px solid #ffd400;border-radius:9px;box-shadow:0 0 0 1px #111,inset 0 0 0 1px #111;animation:p .9s ease-in-out infinite alternate}
+@keyframes p{from{opacity:1}to{opacity:.65}}
+@media (prefers-reduced-motion:reduce){div{animation:none}}
+</style><div></div>

@@ -1,0 +1,67 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type { Rect } from '../types.js';
+
+export const run = promisify(execFile);
+const jxa = async (script: string, ...args: string[]) => (await run('osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeout: 15_000 })).stdout.trim();
+
+export interface MacWindow { id: number; owner: string; title: string; bounds: Rect }
+const LIST = `ObjC.import('CoreGraphics');ObjC.import('Foundation');ObjC.import('unistd');
+function windows(){return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1,0))).filter(w=>w.kCGWindowLayer===0).map(w=>({id:w.kCGWindowNumber,owner:w.kCGWindowOwnerName||'',title:w.kCGWindowName||'',bounds:{x:+w.kCGWindowBounds.X,y:+w.kCGWindowBounds.Y,width:+w.kCGWindowBounds.Width,height:+w.kCGWindowBounds.Height}}))}`;
+
+export const listWindows = async (): Promise<MacWindow[]> => JSON.parse(await jxa(`${LIST}\nJSON.stringify(windows())`));
+
+/** 「画面収録」の権限があるか。確認のダイアログは出しません。 */
+export const canCaptureScreen = async () => await jxa(`ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess()`) === 'true';
+
+/** ウィンドウの位置を追い続けます。ウィンドウが見えないときは null です。 */
+export class WindowTracker {
+  bounds: Rect | null;
+  private child: ChildProcess;
+  constructor(readonly window: MacWindow) {
+    this.bounds = window.bounds;
+    // 親が先に終わったときは、自分で終わる
+    this.child = spawn('osascript', ['-l', 'JavaScript', '-e', `${LIST}\nfunction run(a){const id=+a[0];while($.getppid()>1){const w=windows().find(w=>w.id===id);console.log(JSON.stringify(w?w.bounds:null));$.usleep(150000)}}`, String(window.id)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let buffer = '';
+    this.child.stderr!.on('data', (d) => {
+      const lines = (buffer + d).split('\n'); buffer = lines.pop()!;
+      const line = lines.at(-1); if (line) try { this.bounds = JSON.parse(line); } catch { /* 途中の行 */ }
+    });
+    this.child.on('exit', () => { this.bounds = null; });
+  }
+  stop() { this.child.kill(); }
+}
+
+export interface Bitmap { width: number; height: number; at(x: number, y: number): [number, number, number] }
+export function parseBmp(b: Buffer): Bitmap {
+  if (b.toString('latin1', 0, 2) !== 'BM') throw new Error('BMP ではありません');
+  const offset = b.readUInt32LE(10); const width = b.readInt32LE(18); const h = b.readInt32LE(22); const bpp = b.readUInt16LE(28) / 8;
+  if (bpp !== 3 && bpp !== 4) throw new Error(`未対応の BMP です（${bpp * 8}bit）`);
+  const height = Math.abs(h); const stride = Math.ceil((width * bpp) / 4) * 4;
+  return { width, height, at: (x, y) => { const i = offset + (h > 0 ? height - 1 - y : y) * stride + x * bpp; return [b[i + 2], b[i + 1], b[i]]; } };
+}
+export async function captureWindow(id: number): Promise<Bitmap> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
+  try {
+    const file = path.join(dir, 'w.bmp');
+    await run('screencapture', ['-x', '-o', '-t', 'bmp', `-l${id}`, file], { timeout: 10_000 });
+    return parseBmp(await readFile(file));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/** 目印の色（赤紫）だけでできた長方形を探します。画面の色の設定で少しずれるので、幅を持たせます。 */
+export function findMarker(img: Bitmap, aspect: number): Rect | null {
+  const cols = new Uint32Array(img.width), rows = new Uint32Array(img.height);
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+    const [r, g, b] = img.at(x, y);
+    if (r > 180 && b > 180 && g < 110) { cols[x]++; rows[y]++; }
+  }
+  // 離れた場所にある似た色の点に引っ張られないように、最も多い行・列の半分以上ある範囲だけを見る
+  const span = (counts: Uint32Array) => { const max = counts.reduce((a, b) => Math.max(a, b), 0); const on = (n: number) => max > 0 && n >= max / 2; const start = counts.findIndex(on); return [start, counts.findLastIndex(on) - start + 1, max]; };
+  const [x, width, tall] = span(cols), [y, height, wide] = span(rows);
+  if (width < 20 || height < 20 || wide < width * 0.97 || tall < height * 0.97 || Math.abs(width / height / aspect - 1) > 0.03) return null;
+  return { x, y, width, height };
+}

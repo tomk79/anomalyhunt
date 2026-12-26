@@ -1,0 +1,162 @@
+/**
+ * ページの中で実行する関数。文字列にして外から送るので、外側の変数や import を使えません。
+ * 製品のページには何も残しません。
+ */
+export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'clearData', target?: any, arg?: any): any {
+  const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const shown = (el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    return (el as any).checkVisibility ? (el as any).checkVisibility({ opacityProperty: true, visibilityProperty: true }) : getComputedStyle(el).visibility === 'visible';
+  };
+  const kids = (n: any): Element[] => [...(n.shadowRoot ? n.shadowRoot.children : []), ...(n.children ?? [])];
+  const all = (root: any): Element[] => {
+    const out: Element[] = []; const stack = kids(root).reverse();
+    while (stack.length) { const e = stack.pop()!; out.push(e); stack.push(...kids(e).reverse()); }
+    return out;
+  };
+  const roleOf = (el: Element): string => {
+    const explicit = el.getAttribute('role'); if (explicit) return explicit.split(' ')[0];
+    const tag = el.tagName.toLowerCase(); const type = (el.getAttribute('type') ?? '').toLowerCase();
+    if (tag === 'input') {
+      if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button';
+      if (type === 'checkbox' || type === 'radio') return type;
+      if (type === 'range') return 'slider';
+      if (type === 'number') return 'spinbutton';
+      if (type === 'search') return 'searchbox';
+      return type === 'hidden' ? '' : 'textbox';
+    }
+    if (tag === 'a') return el.hasAttribute('href') ? 'link' : '';
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    return ({ button: 'button', summary: 'button', textarea: 'textbox', select: 'combobox', option: 'option', ul: 'list', ol: 'list', li: 'listitem', img: 'img', dialog: 'dialog', nav: 'navigation', main: 'main', table: 'table', tr: 'row', td: 'cell', th: 'columnheader', progress: 'progressbar' } as Record<string, string>)[tag] ?? '';
+  };
+  const labelOf = (el: any): string => {
+    const ids = el.getAttribute('aria-labelledby');
+    if (ids) return norm(ids.split(/\s+/).map((i: string) => (el.getRootNode() as Document).getElementById?.(i)?.textContent ?? '').join(' '));
+    const aria = norm(el.getAttribute('aria-label')); if (aria) return aria;
+    if (el.labels?.length) return norm([...el.labels].map((l: Element) => l.textContent).join(' '));
+    return '';
+  };
+  const nameOf = (el: any): string => {
+    const label = labelOf(el); if (label) return label;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'input' && ['button', 'submit', 'reset'].includes(el.type)) return norm(el.value);
+    if (tag === 'img') return norm(el.alt);
+    if (['input', 'textarea', 'select'].includes(tag)) return norm(el.placeholder || el.title);
+    const text = norm(el.innerText ?? el.textContent);
+    return text || norm([...el.querySelectorAll('img[alt]')].map((i: any) => i.alt).join(' ')) || norm(el.title);
+  };
+  // 見た目を差し替えたチェックボックスなどは、本体が見えないので、ラベルの位置を使う
+  const boxOf = (el: any): Element | null => shown(el) ? el : ([...(el.labels ?? [])].find(shown) as Element) ?? null;
+  const prefer = (els: Element[], get: (e: Element) => string, want: string) => {
+    const w = norm(want); const exact = els.filter((e) => get(e) === w);
+    return exact.length ? exact : els.filter((e) => get(e).includes(w));
+  };
+  const byText = (els: Element[], want: string) => {
+    const w = norm(want);
+    const has = (e: any) => norm(e.textContent).includes(w) || norm(e.innerText).includes(w) || (e.shadowRoot && norm(e.shadowRoot.textContent).includes(w));
+    const hit = els.filter((e) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(e.tagName) && has(e));
+    return hit.filter((e) => !kids(e).some((k) => hit.includes(k)) && norm((e as any).innerText ?? e.textContent).includes(w));
+  };
+  const query = (t: any): Element[] => {
+    let roots: any[] = [document];
+    if (t.within) roots = query(t.within);
+    let els = [...new Set(roots.flatMap(all))].filter((e) => boxOf(e));
+    if ('any' in t) {
+      const pressable = ['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio', 'option', 'switch'];
+      const w = norm(t.any);
+      const named = els.filter((e) => pressable.includes(roleOf(e)) && nameOf(e) === w);
+      return named.length ? named : prefer(byText(els, t.any), (e) => norm((e as any).innerText ?? e.textContent), t.any);
+    }
+    if (t.css !== undefined) { const m = new Set(roots.flatMap((r) => [...r.querySelectorAll(t.css)])); els = els.filter((e) => m.has(e)); }
+    if (t.testId !== undefined) els = els.filter((e) => e.getAttribute('data-testid') === t.testId);
+    if (t.role) els = els.filter((e) => roleOf(e) === t.role);
+    if (t.label !== undefined) {
+      const fields = els.filter((e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || (e as any).isContentEditable || ['textbox', 'combobox', 'searchbox', 'checkbox', 'radio', 'switch'].includes(roleOf(e)));
+      const l = prefer(fields, labelOf, t.label);
+      els = l.length ? l : prefer(fields, (e) => norm(e.getAttribute('placeholder')), t.label);
+    }
+    if (t.name !== undefined) els = prefer(els, nameOf, t.name);
+    if (t.text !== undefined) els = t.role || t.css || t.testId ? els.filter((e) => norm((e as any).innerText ?? e.textContent).includes(norm(t.text))) : byText(els, t.text);
+    return t.nth !== undefined ? els.slice(t.nth, t.nth + 1) : els;
+  };
+  const setValue = (el: any, value: string) => {
+    if (el.isContentEditable) { el.textContent = value; }
+    else {
+      // React などが値の変化に気づけるように、本来の setter を通す
+      const proto = Object.getPrototypeOf(el);
+      Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value);
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  if (op === 'clearFocused') {
+    let a: any = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    if (!a || !(a.isContentEditable || 'value' in a)) return false;
+    if (a.isContentEditable ? a.textContent : a.value) setValue(a, '');
+    return true;
+  }
+  if (op === 'insertText') return document.execCommand('insertText', false, arg);
+  if (op === 'tapAt') {
+    // 本物のタップと同じ順番で、イベントを発生させる
+    const x = arg.x + (window.visualViewport?.offsetLeft ?? 0), y = arg.y + (window.visualViewport?.offsetTop ?? 0);
+    let el: any = document.elementFromPoint(x, y);
+    while (el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+    if (!el) return false;
+    const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window };
+    const pointer = { ...base, pointerId: 1, pointerType: 'touch', isPrimary: true };
+    const fire = (e: Event) => el.dispatchEvent(e);
+    const touch = (type: string) => {
+      if (typeof Touch !== 'function' || typeof TouchEvent !== 'function') return true;
+      const t = [new Touch({ identifier: 1, target: el, clientX: x, clientY: y, pageX: x + scrollX, pageY: y + scrollY })]; const down = type === 'touchstart';
+      return fire(new TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: down ? t : [], targetTouches: down ? t : [], changedTouches: t }));
+    };
+    fire(new PointerEvent('pointerdown', { ...pointer, buttons: 1 })); const a = touch('touchstart');
+    fire(new PointerEvent('pointerup', pointer)); const b = touch('touchend');
+    if (!a || !b) return true;
+    if (fire(new MouseEvent('mousedown', { ...base, buttons: 1 }))) {
+      const field = el.closest('input,textarea,select,button,a[href],[tabindex],[contenteditable]');
+      if (field) field.focus({ preventScroll: true }); else (document.activeElement as HTMLElement | null)?.blur?.();
+    }
+    fire(new MouseEvent('mouseup', base)); el.click ? el.click() : fire(new MouseEvent('click', base));
+    return true;
+  }
+  if (op === 'clearData') {
+    try { localStorage.clear(); sessionStorage.clear(); } catch { /* 使えないページ */ }
+    const jobs: Promise<unknown>[] = [];
+    if ((indexedDB as any)?.databases) jobs.push(indexedDB.databases().then((dbs) => Promise.all(dbs.map((d) => new Promise((r) => { const q = indexedDB.deleteDatabase(d.name!); q.onsuccess = q.onerror = q.onblocked = r; })))));
+    if (window.caches) jobs.push(caches.keys().then((k) => Promise.all(k.map((n) => caches.delete(n)))));
+    if (navigator.serviceWorker) jobs.push(navigator.serviceWorker.getRegistrations().then((r) => Promise.all(r.map((x) => x.unregister()))));
+    return Promise.allSettled(jobs).then(() => true);
+  }
+
+  const vv = window.visualViewport; const ox = vv?.offsetLeft ?? 0; const oy = vv?.offsetTop ?? 0;
+  const vw = vv?.width ?? innerWidth; const vh = vv?.height ?? innerHeight;
+  const found = query(target);
+  if (op === 'reveal') {
+    const el = found[0] && boxOf(found[0]); if (!el) return false;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    return true;
+  }
+  if (op === 'select') {
+    const el: any = found[0]; if (!el || el.tagName !== 'SELECT') return 'not-select';
+    const option = [...el.options].find((o: any) => norm(o.label || o.text) === norm(arg)) as any;
+    if (!option || option.disabled) return 'no-option';
+    el.focus(); setValue(el, option.value); el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'ok';
+  }
+  return found.map((el: any) => {
+    const box = boxOf(el)!; const r = box.getBoundingClientRect();
+    const cx = r.x + r.width / 2; const cy = r.y + r.height / 2;
+    const inView = r.x >= ox - 1 && r.y >= oy - 1 && r.right <= ox + vw + 1 && r.bottom <= oy + vh + 1;
+    let coveredBy: string | undefined;
+    const top: any = (box.getRootNode() as Document).elementFromPoint?.(cx, cy);
+    if (top && !(top === box || box.contains(top) || top.closest?.('label')?.control === el)) coveredBy = `<${top.tagName.toLowerCase()}> ${norm(top.innerText).slice(0, 30)}`;
+    const checkable = ['checkbox', 'radio'].includes(el.type);
+    return {
+      rect: { x: r.x - ox, y: r.y - oy, width: r.width, height: r.height }, inView, coveredBy,
+      disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || !!el.closest?.('fieldset:disabled'),
+      value: checkable ? String(el.checked) : el.tagName === 'SELECT' ? norm(el.selectedOptions[0]?.label) : 'value' in el && typeof el.value === 'string' ? el.value : el.isContentEditable ? el.innerText : undefined,
+    };
+  });
+}

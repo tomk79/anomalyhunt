@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' file:">
+<title>anomalyhunt</title>
+<link rel="stylesheet" href="panel.css">
+<body>
+<section id="now" aria-live="polite">
+  <div class="sign"><b id="itemId">－</b><span><small id="progress"></small><strong id="itemTitle"></strong></span></div>
+  <p id="phase"></p>
+  <dl><dt>いまの操作</dt><dd id="operation"></dd><dt>期待する結果</dt><dd id="expect"></dd></dl>
+  <p id="detail"></p>
+</section>
+<section id="problem" role="alert" hidden><h2></h2><p></p><ul></ul><div class="row" id="failButtons"><button data-cmd="retry">この項目をやり直す</button><button data-cmd="next">次の項目へ</button></div></section>
+<p id="notice" role="status" hidden></p>
+<button id="anomaly" data-cmd="anomaly">異変！</button>
+<section id="controls">
+  <div class="row"><button id="pause"></button><button id="step" data-cmd="step">1ステップ送り</button><button id="stop" data-cmd="stop">終える</button></div>
+  <div class="row speeds" role="group" aria-label="速度"><button data-speed="0.5">ゆっくり</button><button data-speed="1">ふつう</button><button data-speed="2">2倍</button><button data-speed="4">4倍</button></div>
+</section>
+<section id="record" hidden>
+  <h2>異変の記録</h2>
+  <img id="shot" alt="押した瞬間の画面"><p id="recordInfo"></p>
+  <label>気づいたこと<textarea id="memo" rows="4" placeholder="例：一覧が一瞬消えて、また出た"></textarea></label>
+  <p id="saved"></p>
+  <div class="row"><button id="save">メモを保存</button><button data-close>閉じる</button></div>
+  <div class="row"><button id="toIssue">Issue の下書きを作る</button><button id="toAgent">修正の依頼文を作る</button></div>
+</section>
+<section id="draft" hidden>
+  <h2>送る前の確認</h2>
+  <p>まだ何も送っていません。内容を読み、必要なら直してください。</p>
+  <p>送り先: <b id="destination"></b></p>
+  <ul id="draftNotes"></ul>
+  <label id="titleLabel">件名<input id="draftTitle"></label>
+  <label>本文<textarea id="draftBody" rows="22"></textarea></label>
+  <div class="row"><button data-cmd="cancelDraft">やめる</button><button id="send" class="primary"></button></div>
+</section>
+<section id="choose">
+  <div id="options"></div>
+  <button id="all" class="primary">全件を始める</button>
+  <div id="catalog"></div>
+</section>
+<script src="panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,279 @@
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import type { AppMode, Item, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
+import { AppProcess, startServices } from './core/app.js';
+import { createContext } from './core/context.js';
+import { AbortError, StopError, messageOf } from './core/errors.js';
+import { Gate, type GateMode } from './core/gate.js';
+import { selectItems, VIEWS, type Project } from './core/load.js';
+import { copyText, createDraft, createRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft } from './core/records.js';
+import { Safety } from './core/safety.js';
+import { lockProject } from './core/storage.js';
+import { ChromiumSurface } from './surfaces/chromium.js';
+import { IosSimulatorSurface } from './surfaces/ios-simulator.js';
+import type { Surface } from './surfaces/surface.js';
+
+export interface RunOptions { app: AppMode; view: ViewKind; services: Record<string, string> }
+export type Phase = 'idle' | 'preparing' | 'running' | 'failed' | 'aborted' | 'finished';
+export type ItemResult = 'passed' | 'failed' | 'skipped' | 'stopped';
+
+/** パネルに出すもののすべて。UI はこれを描くだけで、自分では状態を持ちません。 */
+export interface PanelState {
+  project: string;
+  phase: Phase;
+  /** 準備中に、いま何をしているか */
+  preparing: string;
+  catalog: { id: string; title: string; items: { id: string; title: string; result?: ItemResult }[] }[];
+  choices: { app: { value: string; label: string }[]; view: { value: string; label: string }[]; services: { name: string; modes: { value: string; label: string }[] }[] };
+  options: RunOptions;
+  mode: GateMode; speed: number;
+  progress: { index: number; total: number };
+  current?: { id: string; title: string; stepIndex: number; operation: string; expect: string; detail: string };
+  problem?: { title: string; message: string; hints: string[] };
+  record?: AnomalyRecord & { screenshotUrl: string | null; saved: boolean };
+  draft?: Draft;
+  notice?: string;
+}
+export type Command =
+  | { type: 'start'; selectors: string[]; options?: RunOptions }
+  | { type: 'pause' | 'resume' | 'step' | 'stop' | 'retry' | 'next' | 'anomaly' | 'cancelDraft' | 'closeRecord' | 'quit' }
+  | { type: 'speed'; speed: number }
+  | { type: 'saveMemo'; memo: string }
+  | { type: 'draft'; kind: Draft['kind']; memo: string }
+  | { type: 'send'; title: string; body: string };
+
+export interface UiPort {
+  /** 製品の画面を置いてよい範囲 */
+  area(): Rect;
+  state(s: PanelState): void;
+  frame(rect: Rect | null): void;
+}
+export interface SessionDeps { createSurface?: (view: ViewKind) => Surface; gh?: string; copy?: (text: string) => Promise<void> }
+
+const defaultSurface = (view: ViewKind): Surface => view === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(view);
+interface Environment { key: string; app: AppProcess; surface: Surface; safety: Safety; stopServices: () => Promise<void>; unlock: () => Promise<void>; storage: OpenedStorage; ctx: StorageContext }
+
+export class Session {
+  readonly gate = new Gate(() => this.changed());
+  readonly state: PanelState;
+  private environment?: Environment;
+  private running?: Promise<void>;
+  private decide?: (d: 'retry' | 'next' | 'stop') => void;
+  private recent: string[] = [];
+  private failure?: string;
+  private stopping = false;
+
+  constructor(private project: Project, private ui: UiPort, initial: Partial<RunOptions> = {}, private deps: SessionDeps = {}) {
+    const { config, categories } = project;
+    const services = config.services ?? {};
+    const views = config.views ?? (['pc', 'mobile', 'ios'] as ViewKind[]);
+    const apps = (['dev', 'built'] as const).filter((m) => config.app[m]);
+    this.state = {
+      project: config.name, phase: 'idle', preparing: '', mode: 'run', speed: 1, progress: { index: 0, total: 0 },
+      catalog: categories.map((c) => ({ id: c.id, title: c.title, items: c.items.map(({ id, title }) => ({ id, title })) })),
+      choices: {
+        app: apps.map((value) => ({ value, label: value === 'dev' ? 'dev モード' : 'ビルド済み' })),
+        view: views.map((value) => ({ value, label: VIEWS[value] })),
+        services: Object.entries(services).map(([name, modes]) => ({ name, modes: Object.entries(modes).map(([value, m]) => ({ value, label: m.title ?? (m.start ? `${value}（代替）` : value) })) })),
+      },
+      options: this.validate({ app: initial.app ?? apps[0], view: initial.view ?? views[0], services: { ...Object.fromEntries(Object.entries(services).map(([n, m]) => [n, Object.keys(m)[0]])), ...initial.services } }),
+    };
+  }
+
+  private validate(o: RunOptions): RunOptions {
+    const { config } = this.project;
+    if (!config.app[o.app]) throw new AbortError(`app の「${o.app}」は設定にありません`);
+    if (!(config.views ?? Object.keys(VIEWS)).includes(o.view)) throw new AbortError(`view の「${o.view}」は使えません`);
+    for (const [n, m] of Object.entries(o.services)) if (!config.services?.[n]?.[m]) throw new AbortError(`外部サービスの「${n}=${m}」は設定にありません`);
+    return o;
+  }
+  private changed(patch: Partial<PanelState> = {}) {
+    Object.assign(this.state, patch, { mode: this.gate?.mode ?? 'run', speed: this.gate?.speed ?? 1 });
+    this.ui.state(this.state);
+  }
+  publish() { this.changed(); }
+
+  /** パネルからの命令。失敗はパネルに表示し、外へは投げません。 */
+  async handle(c: Command): Promise<void> {
+    try { await this.dispatch(c); }
+    catch (e) { this.changed({ notice: [messageOf(e), ...(e instanceof AbortError ? e.hints : [])].join('\n') }); }
+  }
+  private async dispatch(c: Command) {
+    if (this.state.notice) this.changed({ notice: undefined });
+    switch (c.type) {
+      case 'start': return this.restart(c.selectors, c.options);
+      case 'pause': return this.gate.pause();
+      case 'resume': return this.gate.resume();
+      case 'step': return this.gate.stepOnce();
+      case 'speed': return this.gate.setSpeed(c.speed);
+      case 'stop': return this.stop();
+      case 'retry': case 'next': this.decide?.(c.type); return;
+      case 'anomaly': return this.anomaly();
+      case 'saveMemo': return this.saveMemo(c.memo);
+      case 'draft': {
+        await this.saveMemo(c.memo);
+        const { issue, agent } = this.project.config;
+        return this.changed({ draft: await createDraft(c.kind, this.project.dir, this.record(), { repo: issue?.repo, agentCommand: agent?.command }) });
+      }
+      case 'cancelDraft': return this.changed({ draft: undefined });
+      case 'send': return this.send(c.title, c.body);
+      case 'closeRecord': return this.changed({ record: undefined, draft: undefined });
+      case 'quit': return this.close();
+    }
+  }
+
+  private async restart(selectors: string[], options?: RunOptions) {
+    const items = selectItems(this.project.categories, selectors);
+    const next = options ? this.validate(options) : this.state.options;
+    await this.stop();
+    this.gate.reset(); if (this.gate.mode !== 'run') this.gate.resume();
+    for (const c of this.state.catalog) for (const i of c.items) if (items.some((x) => x.id === i.id)) delete i.result;
+    this.changed({ options: next, record: undefined, draft: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
+    this.running = this.runAll(items).finally(() => { this.running = undefined; });
+  }
+  /** いまの実行が終わるまで待ちます */
+  async done() { await this.running; }
+  private async stop() {
+    if (!this.running) return;
+    this.stopping = true; this.gate.stop(); this.decide?.('stop');
+    try { await this.running; } finally { this.stopping = false; }
+  }
+
+  private async runAll(items: Item[]) {
+    try {
+      for (let i = 0; i < items.length;) {
+        const it = items[i];
+        this.recent = []; this.failure = undefined;
+        this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
+        if (it.skipOn.includes(this.state.options.view)) { this.result(it.id, 'skipped'); i++; continue; }
+        try { await this.runItem(it); this.result(it.id, 'passed'); i++; }
+        catch (e) {
+          if (e instanceof AbortError || e instanceof StopError || this.stopping) throw e;
+          this.failure = messageOf(e);
+          this.result(it.id, 'failed');
+          this.ui.frame(null);
+          const d = new Promise<'retry' | 'next' | 'stop'>((r) => { this.decide = r; });
+          // 製品の画面には触れず、そのまま残す
+          this.changed({ phase: 'failed', problem: { title: '期待した結果になりませんでした', message: this.failure, hints: [] } });
+          const decision = await d; this.decide = undefined;
+          if (decision === 'stop') throw new StopError();
+          this.gate.resume(); this.changed({ record: undefined, draft: undefined });
+          if (decision === 'next') i++;
+        }
+      }
+      this.changed({ phase: 'finished', preparing: '' });
+    } catch (e) {
+      this.ui.frame(null);
+      if (e instanceof StopError || this.stopping) {
+        const id = this.state.current?.id; if (id && !this.find(id)?.result) this.result(id, 'stopped');
+        this.changed({ phase: 'idle', preparing: '', problem: undefined, current: undefined });
+      } else this.changed({ phase: 'aborted', preparing: '', problem: { title: '中止しました', message: messageOf(e), hints: e instanceof AbortError ? e.hints : [] } });
+    }
+  }
+  private find(id: string) { return this.state.catalog.flatMap((c) => c.items).find((i) => i.id === id); }
+  private result(id: string, r: ItemResult) { const i = this.find(id); if (i) i.result = r; this.changed(); }
+
+  private async runItem(it: Item) {
+    const env = await this.prepareItem(it).catch((e) => {
+      // 準備でのつまずきは、製品の「失敗」と区別する
+      throw e instanceof AbortError || e instanceof StopError ? e : new AbortError(`項目 ${it.id} の準備でつまずきました: ${messageOf(e)}`);
+    });
+    this.changed({ phase: 'running', preparing: '' });
+    await it.run(createContext({
+      surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
+      env: { ...this.state.options, url: env.ctx.url },
+      hooks: {
+        onStep: (operation, expect, stepIndex) => this.changed({ current: { id: it.id, title: it.title, stepIndex, operation, expect, detail: '' } }),
+        onOperation: (detail) => { this.recent = [...this.recent, detail].slice(-10); this.changed({ current: { ...this.state.current!, detail } }); },
+        frame: (r) => this.ui.frame(r),
+      },
+    }));
+    if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
+  }
+
+  /** 接続先の確認・リセット・事前準備をして、最初のページを開きます */
+  private async prepareItem(it: Item): Promise<Environment> {
+    const env = await this.ensureEnvironment();
+    this.changed({ phase: 'preparing', preparing: '接続先を確かめ、初期状態に戻しています' });
+    await env.safety.reset(env.surface);
+    const prepare: PrepareContext = { url: env.ctx.url, dir: env.ctx.dir || undefined, env: env.ctx.env };
+    await it.prepare?.(prepare);
+    await env.surface.recalibrate();
+    await this.gate.pass();
+    await env.surface.open(new URL(it.start, env.ctx.url).href);
+    return env;
+  }
+
+  private async ensureEnvironment(): Promise<Environment> {
+    const { app: mode, view, services } = this.state.options;
+    const key = JSON.stringify([mode, view, services]);
+    const now = this.environment;
+    if (now?.key === key && now.app.running && await now.surface.alive()) return now;
+    await this.teardown();
+    const prep = (preparing: string) => { if (this.stopping) throw new StopError(); this.changed({ phase: 'preparing', preparing }); };
+    const { config, dir } = this.project;
+    prep('必要な準備と権限を確かめています');
+    const surface = (this.deps.createSurface ?? defaultSurface)(view);
+    await surface.preflight();
+    // 途中でつまずいても、始めたものだけを逆の順に片付ける
+    const undo: (() => Promise<void>)[] = [];
+    try {
+      const unlock = await lockProject(dir); undo.push(unlock);
+      const storage = await config.storage.open(dir);
+      prep('外部サービスを用意しています');
+      const svc = await startServices(config.services ?? {}, services); undo.push(svc.stop);
+      const launch = config.app[mode]!;
+      const env = { ...svc.env, ...storage.env };
+      const app = new AppProcess(launch, path.resolve(dir, launch.cwd ?? '.'), env); undo.push(() => app.stop());
+      prep('アプリを起動しています');
+      await app.start();
+      const ctx: StorageContext = { url: launch.url, marker: storage.marker, dir: storage.dir, env };
+      const safety = new Safety(storage, ctx);
+      // 画面を開くだけでも書き込むアプリがあるので、開く前にも確かめる
+      prep('接続先がテスト専用かを確かめています');
+      await safety.verify(surface);
+      prep(view === 'ios' ? 'シミュレーターを起動しています（1〜2分かかることがあります）' : 'ブラウザを起動しています');
+      undo.push(() => surface.close());
+      await surface.launch({ url: launch.url, area: this.ui.area() });
+      return this.environment = { key, app, surface, safety, stopServices: svc.stop, unlock, storage, ctx };
+    } catch (e) { for (const f of undo.reverse()) await f().catch(() => {}); throw e; }
+  }
+  private async teardown() {
+    const e = this.environment; this.environment = undefined;
+    if (e) { await e.surface.close(); await e.app.stop(); await e.stopServices(); await e.unlock(); }
+  }
+  async close() { await this.stop(); await this.teardown(); }
+
+  private async anomaly() {
+    const { current, options, phase } = this.state;
+    if (!current || !this.environment || this.state.record) return;
+    if (phase === 'running' || phase === 'preparing') this.gate.pause();
+    // 押した瞬間の状況を、撮影を待つ前に控える
+    const moment = { itemId: current.id, itemTitle: current.title, stepIndex: current.stepIndex, operation: current.operation, expect: current.expect, recentOperations: [...this.recent], failure: this.failure, project: this.state.project, view: VIEWS[options.view], app: options.app, services: options.services, speed: this.gate.speed, at: new Date().toISOString() };
+    const shot = await this.environment.surface.screenshot().catch(() => null);
+    const r = await createRecord(this.project.dir, moment, shot);
+    this.changed({ record: { ...r, screenshotUrl: r.screenshot ? pathToFileURL(path.join(this.project.dir, r.screenshot)).href : null, saved: false } });
+  }
+  private record(): AnomalyRecord {
+    const r = this.state.record; if (!r) throw new Error('記録がありません');
+    const { screenshotUrl: _u, saved: _s, ...record } = r; return record;
+  }
+  private async saveMemo(memo: string) {
+    const record = { ...this.record(), memo };
+    await saveRecord(this.project.dir, record);
+    this.changed({ record: { ...this.state.record!, memo, saved: true } });
+  }
+  /** 確認画面を開いているときだけ動きます。送るのは、人が画面で見た内容そのものです。 */
+  private async send(title: string, body: string) {
+    const { draft } = this.state; const r = this.record(); const { config, dir } = this.project;
+    if (!draft?.canSend) throw new Error('確認画面を開いてから送ってください');
+    this.changed({ draft: undefined });
+    try {
+      let notice: string;
+      if (draft.kind === 'issue') notice = `Issue を登録しました: ${await sendIssue({ repo: draft.destination.replace('GitHub の ', ''), title, body, labels: config.issue?.labels, projectDir: dir, gh: this.deps.gh })}`;
+      else if (config.agent?.command) notice = await sendToAgent(config.agent.command, body, dir, r.dir);
+      else { await (this.deps.copy ?? copyText)(body); notice = '依頼文をコピーしました。エージェントに貼り付けてください'; }
+      this.changed({ notice });
+    } catch (e) { this.changed({ draft: { ...draft, title, body } }); throw e; }
+  }
+}

@@ -1,0 +1,38 @@
+import { createServer } from 'node:net';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Session } from '../dist/session.js';
+
+export const SAMPLE = path.join(import.meta.dirname, '..', 'sample');
+export async function tempDir(t) {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-test-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+/** パネルの代わり。状態の履歴と、枠の位置を残します。 */
+export function fakeUi(area = { x: 0, y: 30, width: 1500, height: 1000 }) {
+  const ui = { states: [], frames: [], waiters: [], area: () => area, frame: (r) => { ui.frames.push(r); },
+    state: (s) => { ui.last = structuredClone(s); ui.states.push(ui.last); ui.waiters = ui.waiters.filter((w) => !w(ui.last)); },
+    until: (test, ms = 60_000) => new Promise((resolve, reject) => {
+      if (ui.last && test(ui.last)) return resolve(ui.last);
+      const timer = setTimeout(() => reject(new Error(`状態が変わりません: ${JSON.stringify({ ...ui.last, catalog: undefined, choices: undefined })}`)), ms);
+      ui.waiters.push((s) => test(s) && (clearTimeout(timer), resolve(s), true));
+    }) };
+  return ui;
+}
+export const results = (s) => Object.fromEntries(s.catalog.flatMap((c) => c.items).filter((i) => i.result).map((i) => [i.id, i.result]));
+
+/** どこにもつながない、にせの画面。値は elements で決めます。 */
+export class FakeSurface {
+  view = 'pc'; isolated = true; log = []; elements = { 押す: {}, 欄: { value: '' } };
+  constructor(o = {}) { Object.assign(this, o); }
+  async preflight() {} async launch() { this.log.push('launch'); } async close() { this.log.push('close'); }
+  async open(u) { this.log.push(`open ${new URL(u).pathname}`); } async back() {} async reload() {} async recalibrate() {}
+  async find(t) { const e = this.elements[t.any ?? t.label ?? t.name]; return e ? [{ rect: { x: 10, y: 10, width: 50, height: 20 }, inView: true, disabled: false, ...e }] : []; }
+  async reveal() {} async tap() { this.log.push('tap'); this.onTap?.(); } async clearFocused() { this.elements.欄.value = ''; }
+  async type(c) { this.elements.欄.value += c; } async select() {} async screenshot() { return Buffer.from('png'); }
+  async toScreen(r) { return r; } async clearOwnData() { this.log.push('clear'); } async alive() { return true; }
+}
+export function makeSession(project, ui, options, deps) { const s = new Session(project, ui, options, deps); s.gate.setSpeed(4); return s; }
+export const freePort = () => new Promise((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
