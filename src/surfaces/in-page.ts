@@ -132,11 +132,14 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
 
   if (op === 'shows') {
     // 桁区切りや改行、全角・半角、大文字・小文字が変わって表示されても見つける
-    const flat = (x: any) => { const n = String(x ?? '').normalize('NFKC').toLowerCase(); return n.replace(/[\s\p{P}\p{S}\p{Cf}]/gu, '') || n.trim(); };
-    const secrets = (arg as string[]).map(flat).filter(Boolean);
-    const whole = (x: any) => { const v = flat(x); return secrets.some((s) => v.includes(s)); };
+    // 記号そのものが値の一部のこともあるので、記号を残した形と除いた形を、それぞれ同じ形どうしで比べる
+    const base = (x: any) => String(x ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu, '');
+    const bare = (x: any) => base(x).replace(/[\p{P}\p{S}]/gu, '');
+    const has = (text: string, part: string) => !!part && text.includes(part);
+    const secrets = (arg as string[]).map((s) => [base(s), bare(s)]);
+    const whole = (x: any) => { const b = base(x), r = bare(x); return secrets.some(([sb, sr]) => has(b, sb) || has(r, sr)); };
     // 入力欄では、入力の途中や書きかけも見えているので、値の一部だけの一致も含める
-    const partly = (x: any) => { const v = flat(x); return !!v && secrets.some((s) => v.includes(s) || s.includes(v)); };
+    const partly = (x: any) => { const b = base(x), r = bare(x); return whole(x) || secrets.some(([sb, sr]) => has(sb, b) || has(sr, r)); };
     const look = (doc: Document): boolean => all(doc).some((e: any) => {
       if (!shown(e)) return false;
       if (['IFRAME', 'FRAME', 'OBJECT', 'EMBED'].includes(e.tagName)) {

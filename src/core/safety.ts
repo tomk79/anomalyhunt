@@ -24,9 +24,9 @@ export class Safety {
   }
 
   /** within は、消す処理に制限時間を掛け、終わったかどうかを見張る役です */
-  async reset(surface: Surface, within: (work: Promise<void>, what: string) => Promise<void> = (w) => w): Promise<void> {
+  async reset(surface: Surface, within: (work: () => Promise<void>, what: string) => Promise<void> = (w) => w()): Promise<void> {
     await this.verify(surface);
-    await within(this.storage.reset(this.ctx), 'リセット');
+    await within(() => this.storage.reset(this.ctx), 'リセット');
     await surface.clearOwnData();
   }
 

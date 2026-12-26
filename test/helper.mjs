@@ -39,8 +39,8 @@ export function makeSession(project, ui, options, deps) { const s = new Session(
 export const freePort = () => new Promise((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** にせの画面と、応答するだけのアプリで動かす実行役 */
-export async function session(t, items, { surface = new FakeSurface(), config = {}, deps = {}, port = 4897 } = {}) {
-  const dir = await tempDir(t); const ui = fakeUi();
+export async function session(t, items, { surface = new FakeSurface(), config = {}, deps = {}, port = 4897, dir } = {}) {
+  dir ??= await tempDir(t); const ui = fakeUi();
   const app = { command: `node -e "require('http').createServer((q,r)=>r.end()).listen(${port},'127.0.0.1')"`, url: `http://127.0.0.1:${port}/` };
   const s = makeSession({ dir, config: { name: 'x', app: { dev: app }, storage: browserStorage({ reason: 'テスト' }), timeout: 300, ...config }, categories: [category('1', 'c', items)] }, ui, {}, { createSurface: () => surface, ...deps });
   t.after(() => s.close()); return { s, ui, dir, surface };

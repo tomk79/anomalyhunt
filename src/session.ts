@@ -8,7 +8,7 @@ import { Gate, type GateMode } from './core/gate.js';
 import { selectItems, VIEWS, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft } from './core/records.js';
 import { Safety } from './core/safety.js';
-import { lockProject } from './core/storage.js';
+import { assertFinished, lockProject, markUnfinished } from './core/storage.js';
 import { ChromiumSurface } from './surfaces/chromium.js';
 import { IosSimulatorSurface } from './surfaces/ios-simulator.js';
 import type { Surface } from './surfaces/surface.js';
@@ -219,7 +219,7 @@ export class Session {
     await env.safety.reset(env.surface, (work, what) => this.within(work, what));
     this.secrets = undefined;
     const prepare: PrepareContext = { url: env.ctx.url, dir: env.ctx.dir || undefined, env: env.ctx.env };
-    if (it.prepare) await this.within(Promise.resolve(it.prepare(prepare)), 'prepare');
+    if (it.prepare) await this.within(async () => { await it.prepare!(prepare); }, 'prepare');
     await env.surface.recalibrate();
     await this.gate.pass();
     await env.surface.open(new URL(it.start, env.ctx.url).href);
@@ -227,10 +227,11 @@ export class Session {
   }
 
   /** 待つのをやめても、処理そのものは止められない。終わったかどうかを覚えておく */
-  private async within(work: Promise<void>, what: string) {
+  private async within(work: () => Promise<void>, what: string) {
     const ms = this.deps.prepareLimit ?? 60_000;
-    this.leftover = what; const done = () => { this.leftover = undefined; }; work.then(done, done);
-    await withTimeout(work, ms, `${what}が ${ms / 1000} 秒以内に終わりませんでした`);
+    const finished = await markUnfinished(this.project.dir, what);
+    this.leftover = what;
+    await withTimeout(Promise.resolve().then(work).finally(async () => { await finished(); this.leftover = undefined; }), ms, `${what}が ${ms / 1000} 秒以内に終わりませんでした`);
   }
 
   private async ensureEnvironment(): Promise<Environment> {
@@ -249,6 +250,7 @@ export class Session {
     const undo: (() => Promise<void>)[] = [];
     try {
       const unlock = await lockProject(dir); undo.push(unlock);
+      await assertFinished(dir);
       const storage = await config.storage.open(dir);
       prep('外部サービスを用意しています');
       const svc = await startServices(config.services ?? {}, services); undo.push(svc.stop);
@@ -272,7 +274,7 @@ export class Session {
     const e = this.environment; this.environment = undefined; this.stale = false;
     if (!e) return;
     await e.surface.close(); await e.app.stop(); await e.stopServices();
-    // リセットが残っている間は、ほかの起動にも保存先を渡さない。ロックは、このプロセスが終われば無効になる
+    // リセットが残っている間は、ほかの起動にも保存先を渡さない。プロセスが終わった後は、未完了の印が守る
     if (!this.leftover) await e.unlock();
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */

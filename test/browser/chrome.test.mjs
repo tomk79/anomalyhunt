@@ -38,6 +38,8 @@ test('pc: 伏せる値が見えているかを、いろいろな現れ方で見�
   ];
   for (const [want, html] of cases) { body = html; await s.open(url); assert.equal(await s.shows(['hunter2']), want, html); }
   body = '<p>1234 5678</p>'; await s.open(url); assert.equal(await s.shows(['1234-5678']), true); assert.equal(await s.shows(['＊＊']), false);
+  body = '<p>値は **!! です</p>'; await s.open(url); assert.equal(await s.shows(['**!!']), true, '記号だけの値'); assert.equal(await s.shows(['##']), false);
+  body = '<input value="!!">'; await s.open(url); assert.equal(await s.shows(['!!hunter2']), true, '記号で始まる値の入力途中'); assert.equal(await s.shows(['hunter2']), false);
   // 指を動かしている途中で止めたら、押さない
   body = '<button onclick="document.title=1">押す</button>'; await s.open(url); const [f] = await s.find({ any: '押す' }); const stop = new AbortController(); const p = s.tap({ x: f.rect.x + 5, y: f.rect.y + 5 }, stop.signal); stop.abort();
   await assert.rejects(p, { name: 'StopError' }); await new Promise((r) => setTimeout(r, 200)); assert.equal(await s.page.title(), '');

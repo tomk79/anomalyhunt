@@ -7,6 +7,8 @@ import { AbortError, isAlive } from './errors.js';
 export const TEST_MARKER_PREFIX = 'anomalyhunt-test-only:';
 const MARKER_FILE = '.anomalyhunt-test-only';
 
+const UNFINISHED = 'unfinished';
+
 /**
  * ライブラリの作業フォルダ。誤ってコミットされないように、中身全体を無視させます。
  * 途中の階層がリンクだと、「この中だけを消す」という前提が崩れるので、何かを作る前に1段ずつ確かめます。
@@ -46,6 +48,22 @@ export async function lockProject(projectDir: string): Promise<() => Promise<voi
     }
   } finally { await rm(draft, { force: true }); }
   return async () => { if (await read() === mine) await rm(file, { force: true }); };
+}
+
+/**
+ * リセットと準備の間だけ置く、未完了の印。外部の処理は、こちらのプロセスが終わっても続くことがあります。
+ * 印が残っていれば、いつ書き込まれるか分からないので、人が確かめるまで始めません。
+ */
+export async function markUnfinished(projectDir: string, what: string): Promise<() => Promise<void>> {
+  const file = path.join(await workDir(projectDir), UNFINISHED);
+  await writeFile(file, `${what} ${new Date().toISOString()}\n`, { flag: 'wx' });
+  return () => rm(file, { force: true });
+}
+export async function assertFinished(projectDir: string): Promise<void> {
+  const file = path.join(await workDir(projectDir), UNFINISHED);
+  const text = await readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+  if (text !== null) throw new AbortError('前回のリセットか準備が、終わらないまま中断されています。後から書き込まれるおそれがあるため、何も消さずに中止しました', [
+    `中断された処理: ${text.trim() || '不明'}`, 'データベースなど、外部の処理が残っていないことを確かめてください', `確かめたら、このファイルを削除すると始められます: ${file}`], 'safety');
 }
 
 interface FileStorageOptions {

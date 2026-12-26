@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { browserStorage, item } from '../../dist/index.js';
@@ -80,7 +80,15 @@ test('時間切れのリセットや準備が終わるまで、次の実行も�
     const { s, ui, dir } = await session(t, [it], { config: { storage }, port, deps: { prepareLimit: 200 } });
     await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'aborted'); assert.match(ui.last.problem.message, /終わりませんでした/);
     await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'aborted' && /まだ終わっていない/.test(x.problem.message)); assert.equal(calls, 1);
-    if (where === 'reset') { await s.close(); await assert.rejects(lockProject(dir), { kind: 'safety' }); release(); continue; }
+    if (where === 'reset') {
+      await s.close(); await assert.rejects(lockProject(dir), { kind: 'safety' });
+      // こちらのプロセスが終わり、ロックが古くなっても、外部の処理は続いているかもしれない
+      const lock = path.join(dir, '.anomalyhunt', 'run.lock'), note = path.join(dir, '.anomalyhunt', 'unfinished'); await writeFile(lock, '999999 old');
+      const next = await session(t, [it], { config: { storage }, port: port - 100, dir }); await next.s.handle({ type: 'start', selectors: ['1-2'] }); const { problem } = await next.ui.until((x) => x.phase === 'aborted');
+      assert.match(problem.message, /終わらないまま中断/); assert.ok(problem.hints.some((h) => h.includes(note))); assert.equal(calls, 1); assert.equal(next.surface.log.length, 0); assert.match(await readFile(note, 'utf8'), /リセット/);
+      release(); await wait(50); await assert.rejects(readFile(note), { code: 'ENOENT' }, '終わったら印を消す');
+      await next.s.handle({ type: 'start', selectors: ['1-2'] }); await next.ui.until((x) => x.phase === 'finished'); await assert.rejects(readFile(note), { code: 'ENOENT' }); continue;
+    }
     release(); await wait(20); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished'); assert.equal(calls, 2);
   }
 });
