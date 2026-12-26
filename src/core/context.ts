@@ -80,9 +80,12 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     },
     open: (path) => op(`「${path}」を開く`, () => surface.open(new URL(path, o.env.url).href)),
     tap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を押す`, () => press(t)); },
-    fill: (target, text) => {
+    async fill(target, text, options) {
       const t = normalize(target);
-      return op(`${describeTarget(t)}に「${text}」と入力する`, async () => {
+      // 普通の入力欄だと分かったときだけ、値を見せる
+      const f = await surface.find(t).catch(() => []);
+      const visible = !options?.secret && f.length > 0 && f.every((x) => !x.secret);
+      return op(visible ? `${describeTarget(t)}に「${text}」と入力する` : `${describeTarget(t)}に入力する（値は伏せています）`, async () => {
         await press(t);
         await surface.clearFocused();
         for (const ch of text) { await surface.type(ch); await gate.sleep(KEY_MS); }
@@ -104,7 +107,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     async seeCount(target, count) { const t = normalize(target); needStep('t.seeCount'); await until(async () => { const n = (await surface.find(t)).length; return n === count ? { ok: true, value: undefined } : { ok: false, why: `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です` }; }); },
     async seeValue(target, value) {
       const t = normalize(target); needStep('t.seeValue');
-      await until(async () => { const f = await surface.find(t); const d = describeTarget(t); return f.length !== 1 ? { ok: false, why: f.length ? `${d}が ${f.length} 個あります` : `${d}が見つかりません` } : f[0].value === value ? { ok: true, value: undefined } : { ok: false, why: `${d}の値が「${value}」のはずですが、「${f[0].value ?? ''}」です` }; });
+      await until(async () => { const f = await surface.find(t); const d = describeTarget(t); return f.length !== 1 ? { ok: false, why: f.length ? `${d}が ${f.length} 個あります` : `${d}が見つかりません` } : f[0].value === value ? { ok: true, value: undefined } : { ok: false, why: f[0].secret ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f[0].value ?? ''}」です` }; });
     },
     async check(description, test) {
       needStep('t.check');

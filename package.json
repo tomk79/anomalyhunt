@@ -50,7 +50,8 @@
     "test": "npm run build && node --test \"test/unit/*.test.mjs\"",
     "test:browser": "npm run build && node --test --test-timeout=120000 \"test/browser/*.test.mjs\"",
     "test:ios": "npm run build && node --test --test-timeout=180000 \"test/ios/*.test.mjs\"",
-    "test:all": "npm test && npm run test:browser && npm run test:ios",
+    "test:ui": "npm run build && node --test --test-timeout=120000 \"test/ui/*.test.mjs\"",
+    "test:all": "npm test && npm run test:ui && npm run test:browser && npm run test:ios",
     "sample": "node dist/cli.js --config sample/anomalyhunt.config.mjs"
   },
   "dependencies": {

@@ -1,1 +1,64 @@
 # anomalyhunt
+
+画面を表示しながら自動で進み、**人が異変を探す** E2E テストです。
+
+機能の正しさは自動で判定します。人は、進んでいく画面を眺めて、表示崩れ・ちらつき・不自然な動きを見つけます。
+スクリーンショットの差分を比べるテストではありません。
+
+- 操作パネルに、項番・いまの操作・期待する結果を表示します。速度の変更、一時停止、1ステップ送りができます。
+- 次に押す場所を、製品の画面の上に枠で示します。製品のコードには何も入れません。
+- 自動の判定で失敗したら、その画面で止まります。
+- おかしいと思ったら「異変！」を押すと、画面と状況を手元に記録します。確認してから、Issue や修正の依頼につなげられます。
+- テスト専用だと確かめられない接続先では、何も消さずに中止します。
+
+## 動く環境
+
+macOS、Node.js 22.18 以上、Google Chrome。iOS シミュレーターを使う場合は Xcode。
+ウェブアプリを、PC 表示・モバイル表示・iOS シミュレーターの Safari で動かせます。
+
+## 使い方
+
+```sh
+npm install --save-dev @tomk79/anomalyhunt
+npx anomalyhunt doctor   # 準備と権限を確かめる
+npx anomalyhunt          # 操作パネルを開く
+```
+
+最初の起動では、操作パネルに使う Electron 本体のダウンロードに時間がかかることがあります。
+
+設定とシナリオは、主に AI エージェントが書く想定です。エージェントには、次のように頼んでください。
+
+> `npx anomalyhunt guide` で表示される説明書を読んで、このプロジェクトの異変探しテストを作ってください。
+
+人が書く場合も、同じ[説明書](guide/README.md)が使えます。
+
+### iOS シミュレーターを使う
+
+```sh
+npx anomalyhunt simulator create   # 専用のデバイス「Anomaly Hunt」を作る
+npx anomalyhunt --view ios
+```
+
+専用のデバイスだけを使い、普段のシミュレーターには触れません。次の設定が必要です。
+
+- システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音：使っているターミナルを許可
+- Safari > 設定 > デベロッパ：「リモートオートメーションを許可」
+
+## サンプルで試す
+
+```sh
+git clone https://github.com/tomk79/anomalyhunt.git && cd anomalyhunt
+npm install && npm run build
+npm run sample                                                      # パネルを開く
+node dist/cli.js 1-1 --config sample/broken.config.mjs              # わざと失敗させる
+node dist/cli.js all --config sample/unsafe.config.mjs              # 接続先を確認できず、中止する
+```
+
+## 開発
+
+- 設計: [docs/DESIGN.md](docs/DESIGN.md) ／ 判断の記録: [docs/QUESTIONS.md](docs/QUESTIONS.md)
+- `npm test`（画面を使わない）、`npm run test:ui`・`test:browser`・`test:ios`（実際の画面を使う）
+
+## ライセンス
+
+[MIT](LICENSE)

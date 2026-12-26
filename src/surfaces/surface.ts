@@ -9,6 +9,8 @@ export interface Found {
   coveredBy?: string;
   disabled: boolean;
   value?: string;
+  /** パスワード欄など、値を表示・記録してはいけないもの */
+  secret?: boolean;
 }
 export type SurfaceTarget = TargetSpec | { any: string };
 
@@ -47,16 +49,18 @@ export interface Surface {
   close(): Promise<void>;
 }
 
+/** 眺める人に見せる呼び名。ここにない役割は「もの」と呼びます */
+const ROLE_NAMES: Record<string, string> = { button: 'ボタン', link: 'リンク', textbox: '入力欄', searchbox: '検索欄', checkbox: 'チェック', radio: '選択ボタン', switch: 'スイッチ', combobox: '選択欄', option: '選択肢', tab: 'タブ', menu: 'メニュー', menuitem: 'メニューの項目', heading: '見出し', dialog: '確認の画面', list: '一覧', listitem: '一覧の項目', img: '画像', table: '表', row: '表の行', cell: '表のます', slider: 'つまみ', progressbar: '進み具合' };
+
 export const describeTarget = (t: SurfaceTarget): string => {
   if ('any' in t) return `「${t.any}」`;
-  const p: string[] = [];
-  if (t.within) p.push(`${describeTarget(t.within)}の中の`);
-  if (t.name !== undefined) p.push(`「${t.name}」`);
-  if (t.label !== undefined) p.push(`「${t.label}」の入力欄`);
-  if (t.text !== undefined) p.push(`「${t.text}」という文字`);
-  if (t.testId !== undefined) p.push(`testId=${t.testId}`);
-  if (t.css !== undefined) p.push(`css=${t.css}`);
-  if (t.role) p.push(`（${t.role}）`);
-  if (t.nth !== undefined) p.push(`の${t.nth + 1}番目`);
-  return p.join('');
+  const role = t.role ? ROLE_NAMES[t.role] ?? 'もの' : '';
+  let d = t.within ? `${describeTarget(t.within)}の中の` : '';
+  if (t.name !== undefined) d += `「${t.name}」${role}`;
+  else if (t.label !== undefined) d += `「${t.label}」${role || '欄'}`;
+  else if (t.text !== undefined) d += role ? `「${t.text}」のある${role}` : `「${t.text}」という文字`;
+  else if (t.testId !== undefined) d += `${role || '部品'}（${t.testId}）`;
+  else if (t.css !== undefined) d += `${role || '部品'}（${t.css}）`;
+  else d += role;
+  return t.nth !== undefined ? `${d}（${t.nth + 1}番目）` : d;
 };

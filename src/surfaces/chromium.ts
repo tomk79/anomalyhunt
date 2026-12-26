@@ -25,7 +25,7 @@ export class ChromiumSurface extends WebSurface {
   private async start(extra: { headless: boolean; args?: string[] }): Promise<Browser> {
     const errors: string[] = [];
     for (const channel of ['chrome', 'msedge', undefined]) {
-      try { return await chromium.launch({ ...extra, ...(channel ? { channel } : {}), ignoreDefaultArgs: ['--enable-automation'] }); }
+      try { return await chromium.launch({ ...extra, chromiumSandbox: true, ...(channel ? { channel } : {}), ignoreDefaultArgs: ['--enable-automation'] }); }
       catch (e) { errors.push(`${channel ?? 'chromium'}: ${messageOf(e).split('\n')[0]}`); }
     }
     throw new AbortError('使えるブラウザが見つかりません', ['Google Chrome をインストールしてください', ...errors], 'preflight');

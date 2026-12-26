@@ -44,7 +44,8 @@ api.onState((s) => {
   $('progress').textContent = c ? `${s.progress.index} / ${s.progress.total} 項目` : '異変探しテスト';
   $('phase').textContent = s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '下の一覧から選んで始めます' : s.mode === 'pause' ? '一時停止中' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
   $('operation').textContent = c?.operation ?? ''; $('expect').textContent = c?.expect ?? ''; $('detail').textContent = c?.detail ?? '';
-  $('problem').hidden = !s.problem;
+  $('step-info').hidden = !c?.operation;
+  $('problem').hidden = !s.problem || !!s.draft;
   if (s.problem) { const [h, p, u] = $('problem').children; h.textContent = s.problem.title; p.textContent = s.problem.message; u.replaceChildren(...s.problem.hints.filter(Boolean).map((t) => el('li', { textContent: t }))); $('failButtons').hidden = s.phase !== 'failed'; }
   $('notice').hidden = !s.notice; $('notice').textContent = s.notice ?? '';
   $('pause').textContent = s.mode === 'pause' ? '再開' : '一時停止';

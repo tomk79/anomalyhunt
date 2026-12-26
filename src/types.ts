@@ -33,8 +33,8 @@ export interface TestContext {
   open(path: string): Promise<void>;
   /** 枠を出してから押します。 */
   tap(target: Target): Promise<void>;
-  /** 入力欄の中身を消してから、1文字ずつ入力します。 */
-  fill(target: Target, text: string): Promise<void>;
+  /** 入力欄の中身を消してから、1文字ずつ入力します。secret を付けた値とパスワード欄の値は、パネルにも記録にも出しません。 */
+  fill(target: Target, text: string, options?: { secret?: boolean }): Promise<void>;
   /** 選択欄から、表示名で選びます。OS の選択メニューは開きません。 */
   select(target: Target, optionLabel: string): Promise<void>;
   /** 対象が見えるところまでスクロールします。 */

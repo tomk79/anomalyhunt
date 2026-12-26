@@ -27,6 +27,11 @@ export async function checkFrame(surface, owner, titlePart) {
     }
     assert.ok(seen, '撮影した画像の中に目印が見つからない');
     for (const k of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(screen[k] - seen[k]) <= 1.5, `${k} がずれています: 計算 ${JSON.stringify(screen)} 実際 ${JSON.stringify(seen)}`);
+    if (surface.view !== 'ios') { // ウィンドウを動かすと、枠の位置も同じだけ動く
+      const { bounds } = await surface.cdp.send('Browser.getWindowBounds', { windowId: surface.windowId });
+      await surface.cdp.send('Browser.setWindowBounds', { windowId: surface.windowId, bounds: { left: bounds.left + 120, top: bounds.top + 40 } }); await new Promise((r) => setTimeout(r, 500));
+      const moved = await surface.toScreen(f.rect); assert.deepEqual([Math.round(moved.x - screen.x), Math.round(moved.y - screen.y)], [120, 40]);
+    }
     assert.equal((await surface.find({ name: '二重' })).length, 2); assert.equal((await surface.find({ any: '影の中' })).length, 1);
     assert.equal((await surface.find({ role: 'checkbox', name: '隠れたチェック' })).length, 1);
     assert.equal((await surface.find({ any: '遠いボタン' }))[0].inView, false); await surface.reveal({ any: '遠いボタン' }); await new Promise((r) => setTimeout(r, 1200));

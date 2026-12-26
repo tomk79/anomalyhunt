@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen, type Rectangle } from 'electron';
+import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, type Rectangle } from 'electron';
 import { fileURLToPath } from 'node:url';
 import type { PanelState } from '../session.js';
 
@@ -28,11 +28,15 @@ async function start() {
   }
   frame.setIgnoreMouseEvents(true);
 
-  let latest: PanelState | undefined, wide = false;
+  let latest: PanelState | undefined, wide = false, awake: number | undefined;
   process.on('message', (m: any) => {
     if (m.type === 'state') {
       latest = m.state as PanelState;
       panel.webContents.send('state', latest);
+      // 眺めている間は手が動かないので、画面が消えないようにする
+      const watching = latest.mode !== 'pause' && (latest.phase === 'running' || latest.phase === 'preparing');
+      if (watching && awake === undefined) awake = powerSaveBlocker.start('prevent-display-sleep');
+      else if (!watching && awake !== undefined) { powerSaveBlocker.stop(awake); awake = undefined; }
       if (!!latest.draft !== wide) {
         // 送る内容を読みやすくするため、確認画面の間だけ広げる
         wide = !wide; const b = panel.getBounds(); const width = wide ? DRAFT_WIDTH : PANEL_WIDTH;

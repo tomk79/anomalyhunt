@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { access, readdir, readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { freePort, SAMPLE } from '../helper.mjs';
+
+const CLI = path.join(import.meta.dirname, '..', '..', 'dist', 'cli.js');
+const SHOTS = process.env.SHOTS; // 見た目の確認用に、パネルの画像を残すフォルダ
+/** 本物のコマンドと本物のパネルを起動し、パネルのボタンを押せるようにします。 */
+export async function openPanel(t, args, config = 'anomalyhunt.config.mjs') {
+  const port = await freePort();
+  const cli = spawn(process.execPath, [CLI, ...args, '--config', path.join(SAMPLE, config)], { env: { ...process.env, ANOMALYHUNT_UI_ARGS: `--remote-debugging-port=${port}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = ''; for (const s of [cli.stdout, cli.stderr]) s.on('data', (d) => { log += d; });
+  const exited = new Promise((r) => cli.once('exit', r));
+  let browser; for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch (e) { if (i > 80) throw new Error(`${e.message}\n${log}`); await new Promise((r) => setTimeout(r, 200)); } }
+  let panel; for (let i = 0; i < 50 && !panel; i++) { panel = browser.contexts()[0].pages().find((p) => p.url().endsWith('panel.html')); if (!panel) await new Promise((r) => setTimeout(r, 100)); }
+  await panel.waitForSelector('#catalog .pick');
+  t.after(async () => { await browser.close().catch(() => {}); cli.kill('SIGTERM'); await exited; });
+  const phase = (p, timeout = 60_000) => panel.waitForFunction((x) => document.body.dataset.phase === x, p, { timeout });
+  const shot = async (name) => { if (SHOTS) await panel.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
+  return { panel, phase, shot, exited, log: () => log, text: (id) => panel.textContent(`#${id}`) };
+}
+
+test('パネルで選んで始め、速度・一時停止・1ステップ送り・終えるが動く', async (t) => {
+  const { panel, phase, shot, text } = await openPanel(t, []);
+  await phase('idle'); await shot('1-idle');
+  assert.deepEqual(await panel.locator('#opt-view option').allTextContents(), ['PC 表示', 'モバイル表示', 'iOS シミュレーター']);
+  await panel.selectOption('#opt-view', 'mobile'); await panel.selectOption('#opt-app', 'built'); await panel.click('[data-speed="4"]');
+  await panel.click('[data-pick="1-3"]'); await phase('running'); assert.equal(await text('itemId'), '1-3');
+  await panel.click('#pause'); assert.equal(await text('pause'), '再開');
+  const at = await text('operation'); assert.match(at, /メニューを開く/); assert.match(await text('expect'), /「削除」のある/); await shot('2-paused');
+  await new Promise((r) => setTimeout(r, 1500)); assert.equal(await text('operation'), at, '一時停止中は進まない');
+  await panel.click('#step'); await panel.waitForFunction(() => document.body.dataset.mode === 'pause', null, { timeout: 20_000 }); assert.equal(await text('operation'), at);
+  await panel.click('#step'); await panel.waitForFunction(() => document.body.dataset.mode === 'pause' && document.getElementById('operation').textContent.includes('「削除」を押す'), null, { timeout: 20_000 });
+  await panel.click('[data-speed="0.5"]'); assert.equal(await panel.getAttribute('[data-speed="0.5"]', 'aria-pressed'), 'true');
+  await panel.click('[data-speed="4"]'); await panel.click('#pause'); await phase('finished');
+  assert.match(await text('catalog'), /1-3.*○ 済み/); await shot('3-finished');
+  await panel.click('[data-pick="2"]'); await phase('running'); await panel.click('#stop'); await phase('idle');
+});
+test('失敗するとパネルに理由を出し、「異変！」から送る前の確認画面まで進む', async (t) => {
+  const { panel, phase, shot, text } = await openPanel(t, ['1-1', '--speed', '4'], 'broken.config.mjs');
+  await phase('failed'); assert.match(await text('problem'), /期待した結果になりませんでした/); assert.equal(await text('itemId'), '1-1'); assert.match(await text('expect'), /一覧の先頭/); await shot('4-failed');
+  await panel.click('#anomaly'); await panel.waitForSelector('#record:not([hidden])'); await panel.fill('#memo', '追加を押しても増えない'); await shot('5-record');
+  assert.ok(await panel.evaluate(() => document.getElementById('shot').naturalWidth > 0), '画面の画像が表示される');
+  await panel.click('#toIssue'); await panel.waitForSelector('#draft:not([hidden])');
+  assert.equal(await panel.inputValue('#draftTitle'), '[1-1] 追加を押しても増えない'); assert.match(await panel.inputValue('#draftBody'), /一覧の先頭/); assert.match(await text('destination'), /tomk79\/anomalyhunt/);
+  await panel.waitForFunction(() => innerWidth > 600); await shot('6-draft');
+  await panel.click('[data-cmd="cancelDraft"]'); await panel.waitForSelector('#record:not([hidden])');
+  await panel.click('#toAgent'); await panel.waitForSelector('#draft:not([hidden])'); assert.match(await panel.inputValue('#draftBody'), /原因を調べて直してください/); assert.equal(await text('send'), 'この内容をコピーする');
+  await panel.click('[data-cmd="cancelDraft"]'); await panel.waitForSelector('#record:not([hidden])');
+  const dir = (await text('saved')).split(': ')[1]; t.after(() => rm(path.join(SAMPLE, dir), { recursive: true, force: true }));
+  assert.deepEqual((await readdir(path.join(SAMPLE, dir))).sort(), ['record.json', 'report.md', 'screenshot.png']); assert.equal(JSON.parse(await readFile(path.join(SAMPLE, dir, 'record.json'), 'utf8')).memo, '追加を押しても増えない');
+});
+test('接続先を確認できないときは、パネルに理由を出して中止する', async (t) => {
+  const { phase, shot, text } = await openPanel(t, ['all'], 'unsafe.config.mjs');
+  await phase('aborted'); assert.match(await text('problem'), /何も消さずに中止/); await shot('7-aborted'); await assert.rejects(access(path.join(SAMPLE, 'data')));
+});
