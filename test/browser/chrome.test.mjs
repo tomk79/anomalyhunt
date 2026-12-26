@@ -18,3 +18,9 @@ test('pc: ダイアログと新しいタブは失敗として知らせ、次へ�
   }
   assert.equal(s.context.pages().length, 1);
 });
+test('pc: パスワード欄を、どの指し方でも見分ける', async (t) => {
+  const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end('<meta charset=utf-8><label>同意<input type=checkbox><input type=password placeholder="暗証"></label><label data-testid=l>合言葉<input type=password></label><label>名前<input></label>'); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`; const s = new ChromiumSurface('pc');
+  t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); }); await s.launch({ url, area: { x: 0, y: 30, width: 1200, height: 900 } }); await s.open(url);
+  for (const q of [{ css: '[placeholder="暗証"]' }, { testId: 'l' }, { label: '合言葉' }]) assert.equal((await s.find(q))[0].secret, true, JSON.stringify(q)); assert.equal((await s.find({ label: '名前' }))[0].secret, false);
+});

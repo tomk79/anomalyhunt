@@ -190,7 +190,7 @@ export class Session {
       throw e instanceof AbortError || e instanceof StopError ? e : new AbortError(`項目 ${it.id} の準備でつまずきました: ${messageOf(e)}`);
     });
     this.changed({ phase: 'running', preparing: '' });
-    await it.run(createContext({
+    const { t, guard } = createContext({
       surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
       env: { ...this.state.options, url: env.ctx.url },
       hooks: {
@@ -198,8 +198,8 @@ export class Session {
         onOperation: (detail) => { this.recent = [...this.recent, detail].slice(-10); this.changed({ current: { ...this.state.current!, detail } }); },
         frame: (r) => this.ui.frame(r),
       },
-    }));
-    await env.surface.settle();
+    });
+    await guard(async () => { await it.run(t); await env.surface.settle(); });
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
   }
 
