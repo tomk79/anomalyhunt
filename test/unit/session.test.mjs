@@ -92,3 +92,16 @@ test('時間切れのリセットや準備が終わるまで、次の実行も�
     release(); await wait(20); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished'); assert.equal(calls, 2);
   }
 });
+test('時間切れの接続先の確認が終わるまで、次の実行を始めない', async (t) => {
+  let looks = 0, release; const base = browserStorage({ reason: 'x' });
+  const storage = { ...base, open: async (d) => { const o = await base.open(d); return { ...o, browserOnly: false, seenByApp: () => ++looks === 2 ? new Promise((r) => { release = () => r(o.marker); }) : Promise.resolve(o.marker) }; } };
+  const { s, ui, dir } = await session(t, [fine], { config: { storage }, port: 4874, deps: { verifyLimit: 200 } });
+  await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'aborted'); assert.match(ui.last.problem.message, /時間内に答えがありません/);
+  await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'aborted' && /接続先の確認がまだ終わっていない/.test(x.problem.message)); assert.equal(looks, 2);
+  release(); await wait(20); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished'); await s.close(); await (await lockProject(dir))();
+});
+test('準備が例外で終わったら、印を残さず、直してすぐやり直せる', async (t) => {
+  let calls = 0; const it = item('1-2', 'x', { prepare: () => { if (!calls++) throw new Error('書き間違い'); } }, fine.run);
+  const { s, ui, dir } = await session(t, [it], { port: 4873 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'aborted'); assert.match(ui.last.problem.message, /書き間違い/);
+  await assert.rejects(readFile(path.join(dir, '.anomalyhunt', 'unfinished')), { code: 'ENOENT' }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished');
+});

@@ -7,7 +7,9 @@ import { AbortError, messageOf, withTimeout } from './errors.js';
  * 直接読んだ目印と、アプリ越しに見えた目印の両方が一致しない限り、reset を呼びません。
  */
 export class Safety {
-  constructor(private storage: OpenedStorage, private ctx: StorageContext, private timeoutMs = 10_000) {}
+  constructor(private storage: OpenedStorage, private ctx: StorageContext, private timeoutMs = 10_000,
+    /** 待つのをやめた後も続くかもしれない処理を、見張る役です。確認の中で書き込むアプリもあるためです */
+    private watch: (work: Promise<unknown>, what: string) => void = () => {}) {}
 
   async verify(surface: Surface): Promise<void> {
     if (!surface.isolated) throw this.refuse('製品の画面が、普段使いのブラウザやデバイスから切り離されていません');
@@ -15,7 +17,8 @@ export class Safety {
     const expected = this.storage.marker;
     const look = async (what: string, read: () => Promise<unknown>) => {
       let seen: unknown;
-      try { seen = await withTimeout(read(), this.timeoutMs, '時間内に答えがありませんでした'); }
+      const work = Promise.resolve().then(read); this.watch(work, '接続先の確認');
+      try { seen = await withTimeout(work, this.timeoutMs, '時間内に答えがありませんでした'); }
       catch (e) { throw this.refuse(`${what}を読めませんでした（${messageOf(e)}）`); }
       if (typeof seen !== 'string' || seen !== expected) throw this.refuse(`${what}が一致しません（期待: ${expected} ／ 実際: ${JSON.stringify(seen) ?? 'なし'}）`);
     };

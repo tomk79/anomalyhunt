@@ -49,7 +49,7 @@ export interface UiPort {
   state(s: PanelState): void;
   frame(rect: Rect | null): void;
 }
-export interface SessionDeps { createSurface?: (view: ViewKind) => Surface; gh?: string; copy?: (text: string) => Promise<void>; /** リセットと準備の制限時間（ミリ秒） */ prepareLimit?: number }
+export interface SessionDeps { createSurface?: (view: ViewKind) => Surface; gh?: string; copy?: (text: string) => Promise<void>; /** リセットと準備の制限時間（ミリ秒） */ prepareLimit?: number; /** 接続先の確認の制限時間（ミリ秒） */ verifyLimit?: number }
 
 const defaultSurface = (view: ViewKind): Surface => view === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(view);
 interface Environment { key: string; app: AppProcess; surface: Surface; safety: Safety; stopServices: () => Promise<void>; unlock: () => Promise<void>; storage: OpenedStorage; ctx: StorageContext }
@@ -64,8 +64,8 @@ export class Session {
   private failure?: string;
   /** 前の実行の操作が終わらずに残っている画面。使い回さず、開き直す */
   private stale = false;
-  /** 時間内に終わらなかったリセットか準備。終わるまで、同じ保存先では何も始めない */
-  private leftover?: string;
+  /** 始めて、まだ終わっていない確認・リセット・準備。終わるまで、同じ保存先では何も始めない */
+  private pending = new Set<{ what: string }>();
   /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
   private secrets?: ReadonlySet<string>;
   private stopping = false;
@@ -230,12 +230,17 @@ export class Session {
   private async within(work: () => Promise<void>, what: string) {
     const ms = this.deps.prepareLimit ?? 60_000;
     const finished = await markUnfinished(this.project.dir, what);
-    this.leftover = what;
-    await withTimeout(Promise.resolve().then(work).finally(async () => { await finished(); this.leftover = undefined; }), ms, `${what}が ${ms / 1000} 秒以内に終わりませんでした`);
+    const running = Promise.resolve().then(work).finally(finished); this.watch(running, what);
+    await withTimeout(running, ms, `${what}が ${ms / 1000} 秒以内に終わりませんでした`);
+  }
+
+  private watch(work: Promise<unknown>, what: string) {
+    const entry = { what }; this.pending.add(entry); const off = () => { this.pending.delete(entry); }; work.then(off, off);
   }
 
   private async ensureEnvironment(): Promise<Environment> {
-    if (this.leftover) throw new AbortError(`前の${this.leftover}がまだ終わっていないため、始めずに中止しました（後から書き込まれて、結果が変わるのを防ぐため）`, ['少し待ってから、もう一度始めてください', '終わらないときは、このコマンドを終了し、保存先の状態を確かめてから起動し直してください'], 'safety');
+    const [left] = this.pending;
+    if (left) throw new AbortError(`前の${left.what}がまだ終わっていないため、始めずに中止しました（後から書き込まれて、結果が変わるのを防ぐため）`, ['少し待ってから、もう一度始めてください', '終わらないときは、このコマンドを終了し、保存先の状態を確かめてから起動し直してください'], 'safety');
     const { app: mode, view, services } = this.state.options;
     const key = JSON.stringify([mode, view, services]);
     const now = this.environment;
@@ -260,7 +265,7 @@ export class Session {
       prep('アプリを起動しています');
       await app.start();
       const ctx: StorageContext = { url: launch.url, marker: storage.marker, dir: storage.dir, env };
-      const safety = new Safety(storage, ctx);
+      const safety = new Safety(storage, ctx, this.deps.verifyLimit, (work, what) => this.watch(work, what));
       // 画面を開くだけでも書き込むアプリがあるので、開く前にも確かめる
       prep('接続先がテスト専用かを確かめています');
       await safety.verify(surface);
@@ -275,7 +280,7 @@ export class Session {
     if (!e) return;
     await e.surface.close(); await e.app.stop(); await e.stopServices();
     // リセットが残っている間は、ほかの起動にも保存先を渡さない。プロセスが終わった後は、未完了の印が守る
-    if (!this.leftover) await e.unlock();
+    if (!this.pending.size) await e.unlock();
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
   close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); await this.teardown(); })(); }
