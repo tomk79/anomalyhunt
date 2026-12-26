@@ -25,7 +25,7 @@ export class ChromiumSurface extends WebSurface {
   private async start(extra: { headless: boolean; args?: string[] }): Promise<Browser> {
     const errors: string[] = [];
     for (const channel of ['chrome', 'msedge', undefined]) {
-      try { return await chromium.launch({ ...extra, chromiumSandbox: true, ...(channel ? { channel } : {}), ignoreDefaultArgs: ['--enable-automation'] }); }
+      try { return await chromium.launch({ ...extra, chromiumSandbox: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, ...(channel ? { channel } : {}), ignoreDefaultArgs: ['--enable-automation'] }); }
       catch (e) { errors.push(`${channel ?? 'chromium'}: ${messageOf(e).split('\n')[0]}`); }
     }
     throw new AbortError('使えるブラウザが見つかりません', ['Google Chrome をインストールしてください', ...errors], 'preflight');
@@ -55,8 +55,8 @@ export class ChromiumSurface extends WebSurface {
     const left = area.x + Math.max(0, Math.round((area.width - w) / 2));
     await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left, top: area.y, width: w, height: h } });
     if (mobile) await this.cdp.send('Emulation.setDeviceMetricsOverride', { width: MOBILE.width, height: h - this.inset.y, deviceScaleFactor: 0, mobile: true });
-    this.page.on('dialog', (d) => { this.unsupported = `ブラウザのダイアログ「${d.message()}」が開きました（この版では操作できないため、閉じました）`; void d.dismiss().catch(() => {}); });
-    this.context.on('page', () => { this.unsupported = '新しいタブが開きました（この版では、新しいタブの中を操作できません）'; });
+    this.page.on('dialog', (d) => { if (d.type() === 'beforeunload') return void d.accept().catch(() => {}); this.unsupported = `ブラウザのダイアログ「${d.message()}」が開きました（この版では操作できないため、閉じました）`; void d.dismiss().catch(() => {}); });
+    this.context.on('page', (p) => { this.unsupported = '新しいタブが開きました（この版では操作できないため、閉じました）'; void p.close().then(() => this.page.bringToFront()).catch(() => {}); });
     await this.page.bringToFront();
   }
 
@@ -64,6 +64,7 @@ export class ChromiumSurface extends WebSurface {
     if (this.page.isClosed()) throw new CheckError('ブラウザのウィンドウが閉じられました');
     if (this.unsupported) { const m = this.unsupported; this.unsupported = undefined; throw new CheckError(m); }
   }
+  async settle() { this.guard(); }
   protected async runInPage(args: Parameters<typeof inPage>) {
     this.guard();
     return this.page.evaluate(`(${inPageFn})(...${JSON.stringify(args)})`).catch((e) => { throw /context was destroyed|Cannot find context/.test(messageOf(e)) ? new BusyError() : e; });
@@ -85,6 +86,8 @@ export class ChromiumSurface extends WebSurface {
     return { x: bounds.left + this.inset.x + rect.x, y: bounds.top + this.inset.y + rect.y, width: rect.width, height: rect.height };
   }
   override async clearOwnData() {
+    // 前の項目で起きたことを、次の項目へ持ち越さない
+    this.unsupported = undefined; await this.page.bringToFront();
     // 中身のない 404 を Chrome はエラーにするので、空のページはブラウザの側で返す
     const blank = '**/__anomalyhunt_blank__';
     await this.context!.route(blank, (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));

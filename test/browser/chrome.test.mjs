@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { ChromiumSurface } from '../../dist/surfaces/chromium.js';
 import { brokenRun, checkFrame, sampleRuns, unsafeRun } from '../surface-checks.mjs';
@@ -5,3 +7,14 @@ import { brokenRun, checkFrame, sampleRuns, unsafeRun } from '../surface-checks.
 const OWNERS = ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Google Chrome for Testing'];
 for (const view of ['pc', 'mobile']) test(`${view}: 枠が対象とずれない`, () => checkFrame(new ChromiumSurface(view), OWNERS, 'anomalyhunt-frame-test'));
 sampleRuns('pc', 'dev'); sampleRuns('mobile', 'built'); brokenRun('pc'); unsafeRun('pc');
+test('pc: ダイアログと新しいタブは失敗として知らせ、次へ持ち越さない', async (t) => {
+  const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end('<meta charset=utf-8><button onclick="alert(1)">警告</button><a href="/other" target="_blank">別タブ</a>'); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`; const s = new ChromiumSurface('pc');
+  t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); });
+  await s.launch({ url, area: { x: 0, y: 30, width: 1200, height: 900 } });
+  for (const [name, message] of [['警告', /ダイアログ/], ['別タブ', /新しいタブ/]]) {
+    await s.open(url); const [f] = await s.find({ any: name }); await s.tap({ x: f.rect.x + 5, y: f.rect.y + 5 }); await new Promise((r) => setTimeout(r, 700));
+    await assert.rejects(s.settle(), message); await s.settle(); await s.open(url); await s.tap({ x: f.rect.x + 5, y: f.rect.y + 5 }); await new Promise((r) => setTimeout(r, 700)); await s.clearOwnData(); await s.settle();
+  }
+  assert.equal(s.context.pages().length, 1);
+});

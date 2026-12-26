@@ -27,6 +27,7 @@ export abstract class WebSurface implements Surface {
     await this.clearCookies();
   }
   async recalibrate() {}
+  abstract settle(): Promise<void>;
   protected abstract clearCookies(): Promise<void>;
   abstract preflight(): Promise<void>;
   abstract launch(o: { url: string; area: Rect }): Promise<void>;

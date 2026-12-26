@@ -28,7 +28,7 @@ export class FakeSurface {
   view = 'pc'; isolated = true; log = []; elements = { 押す: {}, 欄: { value: '' } };
   constructor(o = {}) { Object.assign(this, o); }
   async preflight() {} async launch() { this.log.push('launch'); } async close() { this.log.push('close'); }
-  async open(u) { this.log.push(`open ${new URL(u).pathname}`); } async back() {} async reload() {} async recalibrate() {}
+  async open(u) { this.log.push(`open ${new URL(u).pathname}`); } async back() {} async reload() {} async recalibrate() {} async settle() {}
   async find(t) { const e = this.elements[t.any ?? t.label ?? t.name]; return e ? [{ rect: { x: 10, y: 10, width: 50, height: 20 }, inView: true, disabled: false, ...e }] : []; }
   async reveal() {} async tap() { this.log.push('tap'); this.onTap?.(); } async clearFocused() { this.elements.欄.value = ''; }
   async type(c) { this.elements.欄.value += c; } async select() {} async screenshot() { return Buffer.from('png'); }

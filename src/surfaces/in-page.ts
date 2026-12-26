@@ -155,7 +155,8 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     const checkable = ['checkbox', 'radio'].includes(el.type);
     return {
       rect: { x: r.x - ox, y: r.y - oy, width: r.width, height: r.height }, inView, coveredBy,
-      secret: el.type === 'password',
+      // ラベルなどを指していても、実際に入力を受ける欄で判断する
+      secret: (el.closest?.('label')?.control ?? el).type === 'password' || !!el.querySelector?.('input[type=password]'),
       disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || !!el.closest?.('fieldset:disabled'),
       value: checkable ? String(el.checked) : el.tagName === 'SELECT' ? norm(el.selectedOptions[0]?.label) : 'value' in el && typeof el.value === 'string' ? el.value : el.isContentEditable ? el.innerText : undefined,
     };

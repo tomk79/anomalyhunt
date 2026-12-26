@@ -98,16 +98,16 @@ test('接続先を確認できないと、操作もリセットもせずに中�
 test('「異変！」で記録し、確認画面で見た内容だけを送る', async (t) => {
   const bin = await tempDir(t); const gh = path.join(bin, 'fake-gh');
   await writeFile(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > "${bin}/args"\ncat > "${bin}/body"\necho https://example.invalid/1\n`); await chmod(gh, 0o755);
-  let copied; const { s, ui, dir } = await session(t, [fine], { config: { issue: { repo: 'o/r' } }, deps: { gh, copy: async (x) => { copied = x; } }, port: 4894 });
+  let copied; const { s, ui, dir } = await session(t, [fine], { config: { issue: { repo: 'o/r', labels: ['ui-bug'] } }, deps: { gh, copy: async (x) => { copied = x; } }, port: 4894 });
   await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 2); await s.handle({ type: 'anomaly' });
   assert.equal(ui.last.mode, 'pause'); const { record } = ui.last;
   await s.handle({ type: 'send', title: 'x', body: 'x' }); assert.match(ui.last.notice, /確認画面/); await assert.rejects(readFile(path.join(bin, 'args')));
   await s.handle({ type: 'draft', kind: 'issue', memo: '一覧がちらつく' });
   const saved = JSON.parse(await readFile(path.join(dir, record.dir, 'record.json'), 'utf8'));
   assert.equal(saved.itemId, '1-2'); assert.equal(saved.operation, '入れる'); assert.equal(saved.expect, '入る'); assert.equal(saved.memo, '一覧がちらつく'); assert.equal(await readFile(path.join(dir, saved.screenshot), 'utf8'), 'png');
-  const { draft } = ui.last; assert.equal(draft.title, '[1-2] 一覧がちらつく'); assert.ok(!draft.body.includes(dir), '手元の絶対パスを含めない'); await assert.rejects(readFile(path.join(bin, 'args')), '確認画面の時点では送らない');
+  const { draft } = ui.last; assert.equal(draft.title, '[1-2] 一覧がちらつく'); assert.ok(draft.notes.some((n) => n.includes('ui-bug')), 'ラベルも確認画面に出す'); assert.ok(!draft.body.includes(dir), '手元の絶対パスを含めない'); await assert.rejects(readFile(path.join(bin, 'args')), '確認画面の時点では送らない');
   await s.handle({ type: 'send', title: '直した件名', body: '直した本文' });
-  assert.deepEqual((await readFile(path.join(bin, 'args'), 'utf8')).trim().split('\n'), ['issue', 'create', '--repo', 'o/r', '--title', '直した件名', '--body-file', '-']);
+  assert.deepEqual((await readFile(path.join(bin, 'args'), 'utf8')).trim().split('\n'), ['issue', 'create', '--repo', 'o/r', '--title', '直した件名', '--body-file', '-', '--label', 'ui-bug']);
   assert.equal(await readFile(path.join(bin, 'body'), 'utf8'), '直した本文'); assert.match(ui.last.notice, /登録しました/);
   await s.handle({ type: 'draft', kind: 'agent', memo: 'm' }); await s.handle({ type: 'send', title: '', body: '依頼' }); assert.equal(copied, '依頼');
 });
@@ -126,4 +126,41 @@ test('外部サービスを選んだものだけ起動し、つまずいたら�
   const defs = { A: { sandbox: { env: { A: 'https://sandbox.example.com' } }, local: stub('A') }, B: { local: stub('B'), broken: stub('B', true) } };
   const s = await startServices(defs, { A: 'sandbox', B: 'local' }); assert.deepEqual(s.env, { A: 'https://sandbox.example.com', B: 'stub' }); assert.deepEqual(log, ['start B']); await s.stop(); assert.deepEqual(log.splice(0), ['start B', 'stop B']);
   await assert.rejects(startServices(defs, { A: 'local', B: 'broken' }), /だめ/); assert.deepEqual(log, ['start A', 'start B', 'stop A']);
+});
+test('伏せた値は、後の失敗の理由にも出ない', async (t) => {
+  const surface = new FakeSurface(); surface.type = async (c) => { surface.elements.欄.value += `${c}x`; };
+  const bad = (id, f) => item(id, 'x', async (c) => { await c.step('入れる', '入る', async () => { await c.fill('欄', 'hunter2', { secret: true }); await f(c); }); });
+  const { s, ui } = await session(t, [bad('1-1', (c) => c.seeValue('欄', 'hunter2')), bad('1-2', (c) => c.see('hunter2')), bad('1-3', (c) => c.check('hunter2 が届く', () => { throw new Error('hunter2'); }))], { surface, port: 4892 });
+  for (const id of ['1-1', '1-2', '1-3']) { await s.handle({ type: 'start', selectors: [id] }); await ui.until((x) => x.phase === 'failed' && x.current.id === id); await s.handle({ type: 'anomaly' }); await s.handle({ type: 'draft', kind: 'agent', memo: '' }); }
+  assert.ok(!/hunter|hxux/.test(JSON.stringify(ui.states))); assert.match(ui.last.problem.message, /伏せた値/);
+});
+test('ラベルなど、入力欄と確かめられないものへの入力は伏せる', async (t) => {
+  const surface = new FakeSurface(); surface.elements.見出し = {};
+  const { s, ui } = await session(t, [item('1-1', 'x', async (c) => { await c.step('入れる', '入る', () => c.fill('見出し', 'hunter2')); })], { surface, port: 4891 });
+  await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'finished'); assert.ok(!/hunter/.test(JSON.stringify(ui.states)));
+});
+test('終了が重なっても、片付けが終わるまでどれも戻らない', async (t) => {
+  const surface = new FakeSurface(); surface.close = async () => { await new Promise((r) => setTimeout(r, 400)); surface.log.push('close'); };
+  const { s, ui, dir } = await session(t, [fine], { surface, port: 4890 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'running');
+  void s.handle({ type: 'quit' }); await s.close(); assert.equal(surface.log.filter((l) => l === 'close').length, 1);
+  await assert.rejects(fetch('http://127.0.0.1:4890/')); await assert.rejects(readFile(path.join(dir, '.anomalyhunt', 'run.lock')));
+});
+test('「始める」が続けて届いても、実行は1つだけ', async (t) => {
+  const surface = new FakeSurface(); let now = 0, most = 0; const slow = surface.clearOwnData.bind(surface); surface.clearOwnData = async () => { now++; most = Math.max(most, now); await new Promise((r) => setTimeout(r, 200)); await slow(); now--; };
+  const { s, ui } = await session(t, [push, fine], { surface, port: 4889 }); surface.elements.変化 = {};
+  for (const x of ['1-1', '1-2', '1-1', '1-2']) void s.handle({ type: 'start', selectors: [x] });
+  await ui.until((x) => x.phase === 'finished'); assert.equal(most, 1); assert.deepEqual(results(ui.last), { '1-1': 'stopped', '1-2': 'passed' });
+});
+test('記録を閉じるとメモが残り、画面は閉じたままになる', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4888 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  await s.handle({ type: 'anomaly' }); const { record } = ui.last; void s.handle({ type: 'saveMemo', memo: 'a' }); await s.handle({ type: 'closeRecord', memo: 'b' });
+  assert.equal(ui.last.record, undefined); assert.equal(JSON.parse(await readFile(path.join(dir, record.dir, 'record.json'), 'utf8')).memo, 'b');
+});
+test('アプリのフォルダが間違っていても、理由を出して中止する', async () => {
+  await assert.rejects(new AppProcess({ command: 'true', url: 'http://127.0.0.1:4887/' }, '/nonexistent-anomalyhunt', {}).start(), (e) => e.name === 'AbortError' && e.hints.some((h) => h.includes('nonexistent')));
+});
+test('エージェントのコマンドには、確認した依頼文だけが渡る', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { config: { agent: { command: 'cat > got.txt' } }, port: 4886 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  await s.handle({ type: 'anomaly' }); await s.handle({ type: 'draft', kind: 'agent', memo: 'm' }); await assert.rejects(readFile(path.join(dir, 'got.txt')));
+  await s.handle({ type: 'send', title: '', body: '直した依頼' }); await new Promise((r) => setTimeout(r, 500)); assert.equal(await readFile(path.join(dir, 'got.txt'), 'utf8'), '直した依頼');
 });

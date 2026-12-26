@@ -47,12 +47,15 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 
 /** 前回の異常終了で残った safaridriver があると、新しいセッションを作れない。控えと一致する、自分が起動したものだけを止める */
 const DRIVER_NOTE = path.join(os.tmpdir(), 'anomalyhunt-safaridriver.json');
+const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function stopLeftoverDriver() {
   try {
-    const { pid, port } = JSON.parse(await readFile(DRIVER_NOTE, 'utf8')) as { pid: number; port: number };
+    const { pid, port, owner } = JSON.parse(await readFile(DRIVER_NOTE, 'utf8')) as { pid: number; port: number; owner: number };
     const { stdout } = await run('ps', ['-o', 'command=', '-p', String(pid)]);
-    if (stdout.trim().endsWith(`safaridriver -p ${port}`)) { process.kill(pid); await delay(500); }
-  } catch { /* 控えがないか、すでに終わっている */ }
+    if (stdout.trim().endsWith(`safaridriver -p ${port}`)) {
+      if (owner !== process.pid && isAlive(owner)) throw new AbortError('専用シミュレーターを、ほかの異変探しテストが使っています', [`先に、動いているほうを閉じてください（PID ${owner}）`], 'preflight');
+      process.kill(pid); await delay(500); }
+  } catch (e) { if (e instanceof AbortError) throw e; /* 控えがないか、すでに終わっている */ }
   await rm(DRIVER_NOTE, { force: true });
 }
 
@@ -100,13 +103,11 @@ export class IosSimulatorSurface extends WebSurface {
     const port = await freePort();
     this.driver = spawn('safaridriver', ['-p', String(port)], { stdio: 'ignore' });
     process.once('exit', this.killDriver);
-    await writeFile(DRIVER_NOTE, JSON.stringify({ pid: this.driver.pid, port }));
+    await writeFile(DRIVER_NOTE, JSON.stringify({ pid: this.driver.pid, port, owner: process.pid }));
     this.base = `http://127.0.0.1:${port}`;
     for (let i = 0; ; i++) { try { await this.api('GET', '/status'); break; } catch (e) { if (i > 50) throw e; await delay(100); } }
     try {
-      // UDID を必ず指定する。省くと、普段使いのデバイスが起動されることがある
-      const v = await this.api('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'Safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': udid } } });
-      this.session = v.sessionId;
+      await this.openSession();
     } catch (e) {
       throw new AbortError(`シミュレーターの Safari を操作できません（${messageOf(e)}）`, [
         ...(/already paired/.test(messageOf(e)) ? ['ほかの WebDriver（safaridriver）が、このシミュレーターを使っています。それを終わらせてください'] : []),
@@ -114,6 +115,24 @@ export class IosSimulatorSurface extends WebSurface {
         `シミュレーターの iOS（${this.device.runtime.split('.').pop()}）が、Mac の Safari より新しい世代だと操作できません`], 'preflight');
     }
     await this.calibrate();
+  }
+
+  private async openSession() {
+    // UDID を必ず指定する。省くと、普段使いのデバイスが起動されることがある
+    const v = await this.api('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'Safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': this.device.udid } } });
+    this.session = v.sessionId;
+  }
+  /** 保存データはセッションごとに分かれている。作り直せば、アプリのコードを動かさずに空の状態になる */
+  override async clearOwnData() {
+    await this.s('DELETE', '').catch(() => {});
+    this.session = '';
+    await this.openSession();
+  }
+  async settle() {
+    const text = await this.s('GET', '/alert/text').catch(() => null);
+    if (text === null) return;
+    await this.s('POST', '/alert/dismiss', {}).catch(() => {});
+    throw new CheckError(`ダイアログ「${text}」が開きました（この版では操作できないため、閉じました）`);
   }
 
   private async showWindow() {
@@ -127,7 +146,7 @@ export class IosSimulatorSurface extends WebSurface {
   /** 製品とは別の、目印だけのページを撮影して、表示領域の位置を求めます。 */
   private async calibrate() {
     await this.s('POST', '/url', { url: MARKER_PAGE });
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 30; i++) {
       await delay(300);
       // 開いた直後はツールバーを含む高さになるので、撮るたびに実際の大きさを読み直す
       const [mw, mh] = await this.s('POST', '/execute/sync', { script: 'const r = document.querySelector("div").getBoundingClientRect(); return [r.width, r.height]', args: [] });
@@ -136,10 +155,14 @@ export class IosSimulatorSurface extends WebSurface {
       for (const w of windows) {
         const img = await captureWindow(w.id).catch(() => null); if (!img) continue;
         const m = findMarker(img, mw / mh); if (!m) continue;
+        // 起動の直後は、ウィンドウの大きさが後から変わる。落ち着くまで確定しない
+        await delay(700);
+        const later = (await listWindows()).find((x) => x.id === w.id)?.bounds;
+        if (later?.width !== w.bounds.width || later.height !== w.bounds.height) break;
         const px = img.width / w.bounds.width; const scale = (m.width / mw + m.height / mh) / 2 / px;
         this.map = { x: m.x / px - MARKER_INSET * scale, y: m.y / px - MARKER_INSET * scale, scale, width: w.bounds.width, height: w.bounds.height };
         if (this.tracker?.window.id !== w.id) { this.tracker?.stop(); this.tracker = new WindowTracker(w); }
-        this.tracker.bounds = w.bounds;
+        this.tracker.bounds = later;
         return;
       }
     }
@@ -186,7 +209,8 @@ export class IosSimulatorSurface extends WebSurface {
     try { const f = path.join(dir, 's.png'); await simctl('io', this.device.udid, 'screenshot', f); return await readFile(f); }
     finally { await rm(dir, { recursive: true, force: true }); }
   }
-  protected async clearCookies() { await this.s('DELETE', '/cookie'); }
+  /** セッションごと作り直すので、個別には消さない */
+  protected async clearCookies() {}
   async alive() { try { await this.s('GET', '/url'); return true; } catch { return false; } }
   async close() {
     this.tracker?.stop();

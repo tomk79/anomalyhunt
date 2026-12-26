@@ -24,9 +24,10 @@ export class AppProcess {
     }
     this.child = spawn(this.launchOptions.command, { shell: true, detached: true, cwd: this.cwd, env: { ...process.env, ...this.launchOptions.env, ...this.env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const s of [this.child.stdout!, this.child.stderr!]) s.on('data', (d) => { this.log = (this.log + d).slice(-4000); });
+    let failed: Error | undefined; this.child.once('error', (e) => { failed = e; });
     const deadline = Date.now() + (this.launchOptions.timeout ?? 60_000);
     for (;;) {
-      if (!this.running) throw new AbortError('アプリが起動せずに終わりました', [`コマンド: ${this.launchOptions.command}`, this.log.trim()]);
+      if (failed || !this.running) throw new AbortError('アプリが起動せずに終わりました', [`コマンド: ${this.launchOptions.command}`, `フォルダ: ${this.cwd}`, failed?.message ?? '', this.log.trim()]);
       if (await fetch(url, { signal: AbortSignal.timeout(3000), redirect: 'manual' }).then(() => true, () => false)) return;
       if (Date.now() > deadline) { await this.stop(); throw new AbortError(`アプリが時間内に ${url.href} で応答しませんでした`, [this.log.trim()]); }
       await delay(200);

@@ -40,6 +40,8 @@ export interface Surface {
   screenshot(): Promise<Buffer>;
   /** 表示領域の中の位置を、OS の画面上の位置に直します。分からなければ null */
   toScreen(rect: Rect): Promise<Rect | null>;
+  /** 項目の終わりに、予想外のもの（ダイアログ・新しいタブ）が残っていれば CheckError を投げ、片付けます */
+  settle(): Promise<void>;
   /** 項目の始めに、位置の求め方を整え直します */
   recalibrate(): Promise<void>;
   /** この画面が持つ保存データ（Cookie など）だけを消します */

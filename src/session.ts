@@ -36,7 +36,8 @@ export interface PanelState {
 }
 export type Command =
   | { type: 'start'; selectors: string[]; options?: RunOptions }
-  | { type: 'pause' | 'resume' | 'step' | 'stop' | 'retry' | 'next' | 'anomaly' | 'cancelDraft' | 'closeRecord' | 'quit' }
+  | { type: 'pause' | 'resume' | 'step' | 'stop' | 'retry' | 'next' | 'anomaly' | 'cancelDraft' | 'quit' }
+  | { type: 'closeRecord'; memo: string }
   | { type: 'speed'; speed: number }
   | { type: 'saveMemo'; memo: string }
   | { type: 'draft'; kind: Draft['kind']; memo: string }
@@ -62,6 +63,8 @@ export class Session {
   private recent: string[] = [];
   private failure?: string;
   private stopping = false;
+  private queue: Promise<void> = Promise.resolve();
+  private closing?: Promise<void>;
 
   constructor(private project: Project, private ui: UiPort, initial: Partial<RunOptions> = {}, private deps: SessionDeps = {}) {
     const { config, categories } = project;
@@ -95,6 +98,14 @@ export class Session {
 
   /** パネルからの命令。失敗はパネルに表示し、外へは投げません。 */
   async handle(c: Command): Promise<void> {
+    if (c.type === 'quit') return this.close();
+    // すぐ効くべきものは待たせない。状態を作り替えるものは、1つずつ順番に行う
+    if (['pause', 'resume', 'step', 'speed', 'retry', 'next'].includes(c.type)) return this.attempt(c);
+    if (c.type === 'anomaly' && (this.state.phase === 'running' || this.state.phase === 'preparing')) this.gate.pause();
+    return this.queue = this.queue.then(() => this.attempt(c));
+  }
+  private async attempt(c: Command) {
+    if (this.closing) return;
     try { await this.dispatch(c); }
     catch (e) { this.changed({ notice: [messageOf(e), ...(e instanceof AbortError ? e.hints : [])].join('\n') }); }
   }
@@ -113,12 +124,11 @@ export class Session {
       case 'draft': {
         await this.saveMemo(c.memo);
         const { issue, agent } = this.project.config;
-        return this.changed({ draft: await createDraft(c.kind, this.project.dir, this.record(), { repo: issue?.repo, agentCommand: agent?.command }) });
+        return this.changed({ draft: await createDraft(c.kind, this.project.dir, this.record(), { repo: issue?.repo, labels: issue?.labels, agentCommand: agent?.command }) });
       }
       case 'cancelDraft': return this.changed({ draft: undefined });
       case 'send': return this.send(c.title, c.body);
-      case 'closeRecord': return this.changed({ record: undefined, draft: undefined });
-      case 'quit': return this.close();
+      case 'closeRecord': if (this.state.record) await this.saveMemo(c.memo); return this.changed({ record: undefined, draft: undefined });
     }
   }
 
@@ -126,6 +136,7 @@ export class Session {
     const items = selectItems(this.project.categories, selectors);
     const next = options ? this.validate(options) : this.state.options;
     await this.stop();
+    if (this.closing) return;
     this.gate.reset(); if (this.gate.mode !== 'run') this.gate.resume();
     for (const c of this.state.catalog) for (const i of c.items) if (items.some((x) => x.id === i.id)) delete i.result;
     this.changed({ options: next, record: undefined, draft: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
@@ -188,6 +199,7 @@ export class Session {
         frame: (r) => this.ui.frame(r),
       },
     }));
+    await env.surface.settle();
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
   }
 
@@ -242,12 +254,12 @@ export class Session {
     const e = this.environment; this.environment = undefined;
     if (e) { await e.surface.close(); await e.app.stop(); await e.stopServices(); await e.unlock(); }
   }
-  async close() { await this.stop(); await this.teardown(); }
+  /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
+  close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); await this.teardown(); })(); }
 
   private async anomaly() {
-    const { current, options, phase } = this.state;
+    const { current, options } = this.state;
     if (!current || !this.environment || this.state.record) return;
-    if (phase === 'running' || phase === 'preparing') this.gate.pause();
     // 押した瞬間の状況を、撮影を待つ前に控える
     const moment = { itemId: current.id, itemTitle: current.title, stepIndex: current.stepIndex, operation: current.operation, expect: current.expect, recentOperations: [...this.recent], failure: this.failure, project: this.state.project, view: VIEWS[options.view], app: options.app, services: options.services, speed: this.gate.speed, at: new Date().toISOString() };
     const shot = await this.environment.surface.screenshot().catch(() => null);

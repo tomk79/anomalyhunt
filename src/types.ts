@@ -49,7 +49,7 @@ export interface TestContext {
   seeValue(target: Target, value: string): Promise<void>;
   /** 見えている数を確かめます。 */
   seeCount(target: Target, count: number): Promise<void>;
-  /** 自由な判定。true を返すか、例外を出さなくなるまで待ちます。 */
+  /** 自由な判定。関数が true を返すまで待ちます。例外は「まだ満たさない」とみなします。 */
   check(description: string, test: () => unknown): Promise<void>;
   /** 動きを人に見せるための間。速度の設定に従います。 */
   watch(ms: number): Promise<void>;

@@ -16,6 +16,9 @@ const normalize = (t: Target): SurfaceTarget => typeof t === 'string' ? { any: t
 export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number }): TestContext {
   const { surface, gate, hooks } = o;
   let stepIndex = 0, inStep = false;
+  // 伏せると決めた値と、その入力先。以後の表示・失敗の理由・記録のどこにも出さない
+  const secretTexts = new Set<string>(), secretTargets = new Set<string>();
+  const mask = (s: string) => [...secretTexts].reduce((a, x) => a.replaceAll(x, '（伏せた値）'), s);
 
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
   async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>): Promise<T> {
@@ -61,7 +64,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     const { rect } = await point(target);
     await surface.tap({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
   }
-  const op = async (text: string, body: () => Promise<void>) => { needStep(text); await gate.pass(); hooks.onOperation(text); await body(); };
+  const op = async (text: string, body: () => Promise<void>) => { needStep(text); await gate.pass(); hooks.onOperation(mask(text)); await body(); };
 
   return {
     env: o.env,
@@ -70,11 +73,14 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       if (!operation?.trim() || !expect?.trim()) throw new Error('t.step には、操作と期待する結果の両方を書いてください');
       await gate.pass();
       inStep = true;
-      hooks.onStep(operation, expect, ++stepIndex);
+      hooks.onStep(mask(operation), mask(expect), ++stepIndex);
       try {
         await gate.sleep(readingTime(operation + expect));
         await body();
         await gate.sleep(readingTime(expect));
+      } catch (e) {
+        if (e instanceof Error) e.message = mask(e.message);
+        throw e;
       } finally { inStep = false; }
       gate.stepEnded();
     },
@@ -84,7 +90,8 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       const t = normalize(target);
       // 普通の入力欄だと分かったときだけ、値を見せる
       const f = await surface.find(t).catch(() => []);
-      const visible = !options?.secret && f.length > 0 && f.every((x) => !x.secret);
+      const visible = !options?.secret && f.length > 0 && f.every((x) => !x.secret && x.value !== undefined);
+      if (!visible && f.length + Number(!!options?.secret) > 0) { secretTargets.add(JSON.stringify(t)); if (text) secretTexts.add(text); }
       return op(visible ? `${describeTarget(t)}に「${text}」と入力する` : `${describeTarget(t)}に入力する（値は伏せています）`, async () => {
         await press(t);
         await surface.clearFocused();
@@ -107,7 +114,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     async seeCount(target, count) { const t = normalize(target); needStep('t.seeCount'); await until(async () => { const n = (await surface.find(t)).length; return n === count ? { ok: true, value: undefined } : { ok: false, why: `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です` }; }); },
     async seeValue(target, value) {
       const t = normalize(target); needStep('t.seeValue');
-      await until(async () => { const f = await surface.find(t); const d = describeTarget(t); return f.length !== 1 ? { ok: false, why: f.length ? `${d}が ${f.length} 個あります` : `${d}が見つかりません` } : f[0].value === value ? { ok: true, value: undefined } : { ok: false, why: f[0].secret ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f[0].value ?? ''}」です` }; });
+      await until(async () => { const f = await surface.find(t); const d = describeTarget(t); return f.length !== 1 ? { ok: false, why: f.length ? `${d}が ${f.length} 個あります` : `${d}が見つかりません` } : f[0].value === value ? { ok: true, value: undefined } : { ok: false, why: f[0].secret || secretTargets.has(JSON.stringify(t)) ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f[0].value ?? ''}」です` }; });
     },
     async check(description, test) {
       needStep('t.check');

@@ -12,7 +12,7 @@ $('all').addEventListener('click', () => start(['all']));
 $('save').addEventListener('click', () => cmd('saveMemo', { memo: $('memo').value }));
 $('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', memo: $('memo').value }));
 $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', memo: $('memo').value }));
-document.querySelector('[data-close]').addEventListener('click', () => { cmd('saveMemo', { memo: $('memo').value }); cmd('closeRecord'); });
+document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', { memo: $('memo').value }));
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });
 
 function chosen() {
