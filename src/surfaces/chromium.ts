@@ -69,6 +69,17 @@ export class ChromiumSurface extends WebSurface {
     this.guard();
     return this.page.evaluate(`(${inPageFn})(...${JSON.stringify(args)})`).catch((e) => { throw /context was destroyed|Cannot find context/.test(messageOf(e)) ? new BusyError() : e; });
   }
+  /** 内側を公開しない部品は、ページの中からは見つけられない。ブラウザの側から探し、あれば見えているとみなす */
+  override async shows(texts: string[]) {
+    if (await super.shows(texts)) return true;
+    const { root } = await this.cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+    const stack = [root];
+    for (let n = stack.pop(); n; n = stack.pop()) {
+      if (n.shadowRootType === 'closed') return true;
+      stack.push(...n.children ?? [], ...n.shadowRoots ?? [], ...n.contentDocument ? [n.contentDocument] : []);
+    }
+    return false;
+  }
   async open(url: string) { this.guard(); await this.page.goto(url, { waitUntil: 'load', timeout: 30_000 }); }
   async back() { this.guard(); await this.page.goBack({ waitUntil: 'load' }); }
   async reload() { this.guard(); await this.page.reload({ waitUntil: 'load' }); }

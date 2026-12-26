@@ -35,6 +35,8 @@ test('pc: 伏せる値が見えているかを、いろいろな現れ方で見�
     [true, '<div contenteditable>hun</div>'], [true, '<div contenteditable>x hunter2</div>'], [true, '<p>HUNTER2</p>'], [true, '<p>hun-ter 2</p>'], [true, '<p>ｈｕｎｔｅｒ２</p>'], [true, '<b>hunt</b><i>er2</i>'], [true, '<input value=ter2>'], [true, '<textarea>hunte</textarea>'],
     [true, '<button>hunter2</button>'], [true, '<input type=submit value=hunter2>'], [true, '<select><option>hunter2</select>'], [true, shadow('<button>hunter2</button>')], [true, '<iframe srcdoc="<p>hunter2"></iframe>'], [true, `<iframe src="http://localhost:${port}/"></iframe>`],
     [true, shadow('hunter2')], [true, shadow('hunt<b>er2</b>')], [true, `<x-c></x-c><script>customElements.define('x-c',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'closed'}).innerHTML='<p>x</p>'}})</script>`],
+    [true, '<div id=h style="display:contents"></div><script>h.attachShadow({mode:"open"}).innerHTML="hunter2"</script>'], [true, '<div id=h style="width:0;height:0"></div><script>h.attachShadow({mode:"open"}).innerHTML="<b>hunter2</b>"</script>'],
+    [true, '<div id=h></div><script>h.attachShadow({mode:"closed"}).innerHTML="hunter2"</script>'], [true, '<x-d><template shadowrootmode=closed>hunter2</template></x-d>'], [false, '<video controls></video><input type=date>'],
     [false, shadow('別の<b>内容</b>')], [false, '<app-root><p>登録のない名前</p></app-root>'],
     [false, '<p>こんにちは</p>'], [false, '<div contenteditable></div>'], [false, '<input type=password value=hunter2>'], [false, '<p hidden>hunter2</p>'], [false, '<iframe srcdoc="<p>別の内容"></iframe>'], [false, '<input type=checkbox value=h checked>'], [false, '<input value=牛乳>'],
   ];

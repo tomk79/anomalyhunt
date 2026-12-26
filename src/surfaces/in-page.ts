@@ -141,15 +141,15 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     // 入力欄では、入力の途中や書きかけも見えているので、値の一部だけの一致も含める
     const partly = (x: any) => { const b = base(x), r = bare(x); return whole(x) || secrets.some(([sb, sr]) => has(sb, b) || has(sr, r)); };
     const look = (doc: Document): boolean => all(doc).some((e: any) => {
+      // 部品の内側に直接書かれた文字は、どの要素の文字としても現れない。部品そのものが大きさを持たないこともあるので、大きさは見ない
+      if (e.shadowRoot && whole([...e.shadowRoot.childNodes].map((n: any) => n.nodeType === 3 ? n.data : n.nodeType === 1 ? n.innerText ?? n.textContent : '').join(''))) return true;
+      // 内側を外へ見せない部品は、確かめられない
+      if (!e.shadowRoot && e.localName.includes('-') && e.ownerDocument.defaultView?.customElements.get(e.localName) && (shown(e) || getComputedStyle(e).display === 'contents')) return true;
       if (!shown(e)) return false;
       if (['IFRAME', 'FRAME', 'OBJECT', 'EMBED'].includes(e.tagName)) {
         let inner: Document | null = null; try { inner = e.contentDocument; } catch { /* 別のオリジン */ }
         return inner ? look(inner) : true; // 中を確かめられないものは、見えているとみなす
       }
-      // 部品の内側に直接書かれた文字は、どの要素の文字としても現れない
-      if (e.shadowRoot && whole([...e.shadowRoot.childNodes].map((n: any) => n.nodeType === 3 ? n.data : n.nodeType === 1 && shown(n) ? n.innerText ?? n.textContent : '').join(''))) return true;
-      // 内側を外へ見せない部品は、確かめられない
-      if (!e.shadowRoot && e.localName.includes('-') && e.ownerDocument.defaultView?.customElements.get(e.localName)) return true;
       if (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'range', 'color', 'file'].includes(e.type))) return e.type !== 'password' && (partly(e.value) || whole(e.placeholder));
       if (e.isContentEditable && partly(e.innerText)) return true;
       return whole(e.innerText ?? e.textContent) || (e.tagName === 'INPUT' && whole(e.value)) || (e.tagName === 'SELECT' && whole(e.selectedOptions[0]?.label));
