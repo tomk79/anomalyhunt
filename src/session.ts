@@ -195,7 +195,7 @@ export class Session {
       env: { ...this.state.options, url: env.ctx.url },
       hooks: {
         onStep: (operation, expect, stepIndex) => this.changed({ current: { id: it.id, title: it.title, stepIndex, operation, expect, detail: '' } }),
-        onOperation: (detail) => { this.recent = [...this.recent, detail].slice(-10); this.changed({ current: { ...this.state.current!, detail } }); },
+        onOperation: (detail, refined) => { this.recent = [...(refined ? this.recent.slice(0, -1) : this.recent), detail].slice(-10); this.changed({ current: { ...this.state.current!, detail } }); },
         frame: (r) => this.ui.frame(r),
       },
     });
