@@ -65,8 +65,9 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     return actionable(target);
   }
   async function press(target: SurfaceTarget) {
-    const { rect } = await point(target);
+    const found = await point(target); const { rect } = found;
     await surface.tap({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+    return found;
   }
   const op = async (text: string, body: () => Promise<void>) => { needStep(text); await gate.pass(); hooks.onOperation(mask(text)); await body(); };
 
@@ -86,16 +87,16 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       gate.stepEnded();
     },
     open: (path) => op(`「${path}」を開く`, () => surface.open(new URL(path, o.env.url).href)),
-    tap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を押す`, () => press(t)); },
+    tap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を押す`, async () => { await press(t); }); },
     async fill(target, text, options) {
       const t = normalize(target);
       const hide = () => { secretTargets.add(JSON.stringify(t)); if (text) secretTexts.add(text); };
       if (options?.secret) hide();
       return op(`${describeTarget(t)}に入力する`, async () => {
-        await press(t);
-        // 実際に押した後の欄を見て、普通の入力欄だと確かめられたときだけ、値を見せる
+        const before = await press(t);
+        // 押す前も後も、普通の入力欄だと確かめられたときだけ、値を見せる
         const now = await surface.find(t);
-        if (options?.secret || now.length !== 1 || now[0].secret || now[0].value === undefined) hide();
+        if (options?.secret || now.length !== 1 || [before, now[0]].some((x) => x.secret || x.value === undefined)) hide();
         hooks.onOperation(mask(secretTargets.has(JSON.stringify(t)) ? `${describeTarget(t)}に入力する（値は伏せています）` : `${describeTarget(t)}に「${text}」と入力する`), true);
         await surface.clearFocused();
         for (const ch of text) { await surface.type(ch); await gate.sleep(KEY_MS); }

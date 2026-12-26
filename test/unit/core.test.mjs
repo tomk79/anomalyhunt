@@ -176,3 +176,8 @@ test('普通の欄がパスワード欄に変わっても、文字列の例外�
   await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); assert.ok(!/hunter/.test(JSON.stringify(ui.states))); assert.match(ui.last.problem.message, /使えません/);
   await s.handle({ type: 'anomaly' }); assert.deepEqual(ui.last.record.recentOperations, ['「欄」に入力する（値は伏せています）']);
 });
+test('押すとパスワード欄が普通の欄に変わっても、値を伏せる', async (t) => {
+  const surface = new FakeSurface(); surface.elements.欄.secret = true; surface.onTap = () => { surface.elements.欄.secret = false; };
+  const { s, ui } = await session(t, [item('1-1', 'x', async (c) => { await c.step('入れる', '入る', async () => { await c.fill('欄', 'hunter2'); await c.seeValue('欄', 'ちがう'); }); })], { surface, port: 4883 });
+  await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); assert.ok(!/hunter/.test(JSON.stringify(ui.states)));
+});
