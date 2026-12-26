@@ -146,6 +146,10 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
         let inner: Document | null = null; try { inner = e.contentDocument; } catch { /* 別のオリジン */ }
         return inner ? look(inner) : true; // 中を確かめられないものは、見えているとみなす
       }
+      // 部品の内側に直接書かれた文字は、どの要素の文字としても現れない
+      if (e.shadowRoot && whole([...e.shadowRoot.childNodes].map((n: any) => n.nodeType === 3 ? n.data : n.nodeType === 1 && shown(n) ? n.innerText ?? n.textContent : '').join(''))) return true;
+      // 内側を外へ見せない部品は、確かめられない
+      if (!e.shadowRoot && e.localName.includes('-') && e.ownerDocument.defaultView?.customElements.get(e.localName)) return true;
       if (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'range', 'color', 'file'].includes(e.type))) return e.type !== 'password' && (partly(e.value) || whole(e.placeholder));
       if (e.isContentEditable && partly(e.innerText)) return true;
       return whole(e.innerText ?? e.textContent) || (e.tagName === 'INPUT' && whole(e.value)) || (e.tagName === 'SELECT' && whole(e.selectedOptions[0]?.label));

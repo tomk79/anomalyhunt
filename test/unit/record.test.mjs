@@ -80,3 +80,8 @@ test('次の項目の準備中でも、前の画面に残る伏せた値を、�
   assert.equal(ui.last.current.id, '1-2'); await s.handle({ type: 'anomaly' }); assert.equal(ui.last.record.screenshot, null); assert.match(ui.last.record.noScreenshot, /伏せる値/);
   await s.handle({ type: 'closeRecord', memo: '' }); release(); await s.handle({ type: 'resume' }); await ui.until((x) => x.phase === 'running' && x.current.id === '1-2'); await s.handle({ type: 'anomaly' }); assert.ok(ui.last.record.screenshot, '前の画面が消えた後は、撮れる');
 });
+test('await を付け忘れた操作の例外からも、値を伏せる', async (t) => {
+  let caught; const it = item('1-1', 'x', async (c) => { await c.step('入れる', '入る', async () => { await c.fill('欄', 'hunter2', { secret: true }); const lost = c.check('値は hunter2', () => false); await lost.catch((e) => { caught = e; }); }); });
+  const { s, ui } = await session(t, [it], { port: 4871 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'finished');
+  assert.ok(caught); assert.ok(!/hunter/.test(caught.message), caught.message); assert.match(caught.message, /伏せた値/);
+});

@@ -23,7 +23,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
   const limit = <T extends object>(x: T, watch = (r: unknown) => r): T => new Proxy(x, { get(target, key) { const v = Reflect.get(target, key, target); return typeof v === 'function' ? (...a: unknown[]) => { live(); return watch(v.apply(target, a)); } : v; } });
   const surface = limit(o.surface, track), gate = limit(o.gate), hooks = limit(o.hooks);
   let stepIndex = 0, inStep = false;
-  const guard = async (body: () => Promise<void>) => {
+  const guard = async (body: () => Promise<unknown> | unknown) => {
     try { await body(); } catch (e) { if (!(e instanceof Error)) throw new Error(mask(messageOf(e))); e.message = mask(e.message); throw e; }
   };
   // 伏せると決めた値と、その入力先。以後の表示・失敗の理由・記録のどこにも出さない
@@ -137,5 +137,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     },
     watch: (ms) => gate.sleep(ms),
   };
+  // await を付け忘れた操作の例外は、項目の外へ直接出る。操作ごとにも伏せておく
+  for (const [k, f] of Object.entries(t)) if (typeof f === 'function') (t as any)[k] = (...a: unknown[]) => guard(() => (f as Function)(...a));
   return { t, guard, secretTexts, end: () => { ended = true; abort.abort(); return withTimeout(Promise.allSettled([...inflight]).then(() => true), 3000, '').catch(() => false); } };
 }
