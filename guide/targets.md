@@ -48,7 +48,7 @@ export default defineConfig({
 | `path` | `electron` 以外のアプリでは必須 | `.app` か `.apk` の場所。`electron` では、配布と同じ形を動かすときだけ書く |
 | `entry` | `electron` | ソースから起動するときの、アプリのフォルダ。既定は `.` |
 | `build` | アプリ | 実行の前に、毎回動かすビルドのコマンド |
-| `app` | すべて | 設定の `app` の `dev` か `built`。`chrome`・`safari-ios` では必須。アプリでは、画面を開発サーバーから読む場合だけ |
+| `app` | すべて | 設定の `app` の `dev` か `built`。`chrome`・`safari-ios` では必須。アプリでは、画面を開発サーバーから読む場合か、アプリが使う API サーバーも一緒に起動する場合だけ（[5.](#アプリが使うサーバーも一緒に起動する)） |
 | `env` | アプリ | アプリへ渡す環境変数。Android では、起動の Intent の文字列の extra になる |
 | `args` | `electron`・`mac-app`・`ios-app` | 起動の引数 |
 | `activity` | `android-app` | 起動する画面。普通は省く |
@@ -100,6 +100,72 @@ npx anomalyhunt all --target android
 
 動かせない実行先がある項目には、`skipOn: ['android']` のように**実行先の名前**を書きます。
 条件を分けるときは、`t.env.target`（名前）か `t.env.view`（種類）を見ます。
+
+## 5. 複数の製品を含むプロジェクト
+
+1つのリポジトリに、ウェブサービス・デスクトップアプリ・モバイルアプリなどが入っているときは、**製品ごとに設定ファイルを分けます。**
+`app` に書けるのは1つのアプリの起動方法（`dev` と `built`）だけで、`scenarios` と `features` は、その設定のすべての `targets` で共通だからです。
+
+| 場合 | 設定 |
+|---|---|
+| 別々のウェブサービス | 分ける |
+| 画面や機能が違うウェブとアプリ | 分ける |
+| 画面と機能がほぼ同じ iOS と Android | 1つにまとめ、`targets` に並べる |
+| ウェブと同じ画面を表示するアプリ | 1つにまとめてもよい。ウェブも `views` ではなく、`targets` の `chrome` で書く |
+
+迷ったら、同じシナリオがほとんど `skipOn` なしで動くかどうかで決めます。
+
+```
+repo/
+├── package.json     … @tomk79/anomalyhunt は、ここに1回だけ入れる
+└── apps/
+    ├── web-a/       … それぞれに anomalyhunt.config.mjs と anomalyhunt/ を置く
+    ├── web-b/
+    ├── desktop/
+    └── mobile/      … targets に ios と android
+```
+
+```json
+"scripts": {
+  "anomalyhunt:web-a": "anomalyhunt --config apps/web-a/anomalyhunt.config.mjs",
+  "anomalyhunt:mobile": "anomalyhunt --config apps/mobile/anomalyhunt.config.mjs"
+}
+```
+
+`npm run anomalyhunt:mobile -- all --target android` のように動かします。複数の設定をまとめて動かす機能はありません。
+`check` と `doctor` も、設定ごとに `--config` を付けて動かします。
+[次のエージェントへの案内](README.md#次のエージェントへの案内を残す)には、すべての設定の場所と、どの製品のものかを書きます。
+
+**設定を分けたら、次のものも設定ごとに分けます。**
+
+- **データベースなどの保存先**：同時に動かないように守られるのは、設定ファイルのあるフォルダごとです。
+  別のフォルダの設定が同じ保存先を使うと、一方のリセットが、もう一方の実行中のデータを消します。
+- **ポート**：使われていないかを確かめるのは、`app` の `url` のポートだけです。
+  1つのコマンドで複数のサーバーを起動するときは、ほかのポートが普段の開発用と重ならないことを、自分で確かめます。
+
+専用のシミュレーターとエミュレーターは、Mac に1台ずつです。設定を分けても、同じものを使うテストは同時に動かせません。
+
+### アプリが使うサーバーも一緒に起動する
+
+アプリが同じリポジトリの API サーバーを使うなら、アプリの設定の `app` にサーバーを書き、実行先から指します。
+
+```js
+// apps/mobile/anomalyhunt.config.mjs
+app: {
+  dev: { command: 'npm run dev -- --port 4891', url: 'http://127.0.0.1:4891/', cwd: '../web-a' },
+},
+targets: {
+  ios:     { kind: 'ios-app',     app: 'dev', path: '…/App.app',       build: 'npm run build:ios:test' },
+  android: { kind: 'android-app', app: 'dev', path: '…/app-debug.apk', build: 'npm run build:android:test' },
+},
+storage: customStorage({ /* storage.md */ }),
+```
+
+- サーバー、ビルド、アプリの順に始めます。`storage` と `services` の `env` は、そのすべてに渡ります。
+- iOS と Android のアプリからも、`http://127.0.0.1:4891/` でこのサーバーにつながります。
+- **接続先をビルドのときに埋め込むアプリは、テスト用の接続先でビルドします。** 実行のときに `env` を渡しても変わりません。
+- アプリが本当にこのサーバーを使っているかは、**画面越しに**確かめます（[storage.md](storage.md#サーバーに保存するアプリそのものを動かす場合)）。
+- Electron では、`start` と `t.open` に書いたページを、このサーバーから開きます。API だけのサーバーなら、どちらも使いません。
 
 ## 普段のデータを守るしくみ
 

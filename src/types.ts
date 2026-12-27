@@ -15,7 +15,7 @@ interface WebTarget extends TargetCommon { /** 設定の app の、どちらを�
 interface AppTarget extends TargetCommon {
   /** 実行の前に、アプリをビルドするコマンド */
   build?: string;
-  /** 画面を開発サーバーから読むアプリの場合だけ。設定の app の、どちらを起動しておくか */
+  /** 画面を開発サーバーから読む場合か、アプリが使う API サーバーも一緒に起動する場合だけ。設定の app の、どちらを起動しておくか */
   app?: AppMode;
   /** アプリへ渡す環境変数。Android では、起動の Intent の文字列の extra として渡します */
   env?: Record<string, string>;
