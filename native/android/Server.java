@@ -69,13 +69,13 @@ public class Server extends Instrumentation {
       }
       case "screen": { // 画像に写りうるもの全部。通知など OS の表示も含める。中身を読めないウィンドウがあれば null
         ui.setServiceInfo(ui.getServiceInfo()); // 手元に残った、前の画面の情報を捨てる
-        JSONArray roots = new JSONArray(); boolean unread = false;
+        missing = false; JSONArray roots = new JSONArray(); boolean unread = false;
         for (AccessibilityWindowInfo w : ui.getWindows()) {
           AccessibilityNodeInfo root = w.getRoot(); boolean ime = w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD;
           if (root == null && !ime) { unread = true; continue; } if (root != null && getContext().getPackageName().contentEquals(String.valueOf(root.getPackageName()))) continue;
           Rect b = new Rect(); w.getBoundsInScreen(b); if (ime) roots.put(new JSONObject().put("role", "keyboard").put("name", "").put("id", "").put("enabled", true).put("children", new JSONArray()).put("rect", new JSONArray(new int[] { b.left, b.top, b.width(), b.height() }))); else roots.put(node(root).put("package", String.valueOf(root.getPackageName())));
         }
-        return unread ? JSONObject.NULL : roots;
+        return unread || missing ? JSONObject.NULL : roots;
       }
       case "marker": {
         if (marker == null || marker.isDestroyed() || !marker.hasWindowFocus()) { Marker.shown = null; marker = startActivitySync(new android.content.Intent(getTargetContext(), Marker.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); }
@@ -125,6 +125,8 @@ public class Server extends Instrumentation {
     MotionEvent e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0); e.setSource(InputDevice.SOURCE_TOUCHSCREEN); ui.injectInputEvent(e, true); e.recycle();
   }
   private static String s(CharSequence c) { return c == null ? "" : c.toString(); }
+  /** 読めなかった部品があったか。画面が切り替わる途中などに起こる */
+  private boolean missing;
   private JSONObject node(AccessibilityNodeInfo n) throws Exception {
     Rect b = new Rect(); n.getBoundsInScreen(b); String role = role(n); boolean hint = n.isShowingHintText();
     String text = hint ? "" : s(n.getText()), desc = s(n.getContentDescription()), id = s(n.getViewIdResourceName());
@@ -140,7 +142,7 @@ public class Server extends Instrumentation {
     JSONArray kids = new JSONArray();
     // ウェブの選択欄は、閉じていても選択肢を子に持つ。開くと別のウィンドウに出るので、ここでは読まない
     boolean closed = role.equals("combobox") && !n.getExtras().getString("AccessibilityNodeInfo.chromeRole", "").isEmpty();
-    for (int i = 0; !closed && i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) kids.put(node(c)); }
+    for (int i = 0; !closed && i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) kids.put(node(c)); else missing = true; }
     return o.put("children", kids);
   }
   private static String role(AccessibilityNodeInfo n) {

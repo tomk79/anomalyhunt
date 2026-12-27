@@ -150,7 +150,7 @@ export class IosAppSurface extends NativeSurface {
   protected override async pickWheel(text: string) { return this.ask<boolean>('wheel', { text }).catch(() => false); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }
   /** 画像には画面全体が写るので、シートや警告の後ろと、アプリに重なる OS の表示（通知など）も確かめる。確かめられなければ、見えているとみなす */
-  override async shows(texts: string[]) { try { const all = await this.ask<UiNode[] | null>('screen'), roots = await this.tree(); return !all || webDialog(roots) || showsInTree([...roots, ...all], texts); } catch { return true; } }
+  override async shows(texts: string[]) { try { const all = await this.ask<UiNode[] | null>('screen'), roots = await this.tree(); if (!all) return true; const seen = [...roots, ...all.map((r) => webRoles(r))]; return webDialog(seen) || showsInTree(seen, texts); } catch { return true; } }
   async screenshot() {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
     try { const f = path.join(dir, 's.png'); await simctl('io', this.device.udid, 'screenshot', f); return await readFile(f); } finally { await rm(dir, { recursive: true, force: true }); }

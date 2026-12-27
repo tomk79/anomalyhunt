@@ -164,9 +164,12 @@ test('モバイルの画像には画面全体が写るので、ほかのウィ�
   const web = { ...root(n('webview', '', {}, n('dialog', '確認', {}, n('button', 'はい')))), package: 'app' }; assert.equal(await see([web], bars + w(3, 'app')), true, 'ウェブのダイアログの後ろ');
   assert.equal(await see([app], ''), true); assert.equal(await see(null, bars + w(3, 'app')), true, '読めないとき'); a.rpc = { call: async () => { throw new Error('x'); } }; assert.equal(await a.shows(['ひみつ']), true);
   const i = new IosAppSurface({ kind: 'ios-app', path: 'x.app' }, '/'); let over; i.ask = async (op) => op === 'tree' ? [win('メモ帳')] : over && [win(over)];
-  over = '時計'; assert.equal(await i.shows(['ひみつ']), false); const ask = i.ask; i.ask = async (op) => op === 'tree' ? [root(n('webview', '', {}, n('', '', { value: '' }, n('', '確認, Webダイアログ', { value: '' }, n('button', 'はい')))))] : ask(op); assert.equal(await i.shows(['ひみつ']), true, 'ウェブのダイアログの後ろ'); i.ask = ask; over = '通知: ひみつ'; assert.equal(await i.shows(['ひみつ']), true); over = null; assert.equal(await i.shows(['ひみつ']), true);
+  over = '時計'; assert.equal(await i.shows(['ひみつ']), false); const ask = i.ask; i.ask = async (op) => op === 'tree' ? [root(n('webview', '', {}, n('', '', { value: '' }, n('', '確認, Webダイアログ', { value: '' }, n('button', 'はい')))))] : ask(op); assert.equal(await i.shows(['ひみつ']), true, 'ウェブのダイアログの後ろ'); i.ask = ask;
+  const web2 = () => root(n('webview', '', {}, n('', '', { value: '' }, n('', '確認, Webダイアログ', { value: '' }, n('button', 'はい'))))); i.ask = async (op) => op === 'tree' ? [root(n('dialog', '許可しますか'))] : [web2()]; assert.equal(await i.shows(['ひみつ']), true, 'OS の警告の後ろの、ウェブのダイアログ'); i.ask = ask; over = '通知: ひみつ'; assert.equal(await i.shows(['ひみつ']), true); over = null; assert.equal(await i.shows(['ひみつ']), true);
 });
 test('macOS のウェブの画面でダイアログが開いている間は、後ろを読めないので、見えているとみなす', async () => {
   const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let role; s.tree = async () => [{ ...root(n('webview', '', {}, n(role, '確認', {}, n('button', 'はい')))), role: 'window' }];
   role = ''; assert.equal(await s.shows(['ひみつ']), false); role = 'dialog'; assert.equal(await s.shows(['ひみつ']), true);
+  const zero = (kid) => [{ ...root(n('webview', '', {}, { ...n('dialog', '確認', {}, { ...n('button', 'はい'), rect: kid }), rect: [0, 0, 0, 0] })), role: 'window' }];
+  s.tree = async () => zero([10, 10, 50, 20]); assert.equal(await s.shows(['ひみつ']), true, '大きさのない入れ物'); s.tree = async () => zero([0, 0, 0, 0]); assert.equal(await s.shows(['ひみつ']), false, '閉じたまま残っているもの');
 });
