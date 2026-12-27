@@ -1,7 +1,7 @@
-import { writeFile } from 'node:fs/promises';
+import { lstat, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { run } from '../platform/mac.js';
-import { AbortError } from './errors.js';
+import { AbortError, messageOf } from './errors.js';
 import { workDir } from './storage.js';
 
 /** 「異変！」を押した瞬間の状況 */
@@ -30,10 +30,61 @@ export async function createRecord(projectDir: string, moment: Moment, screensho
   await saveRecord(projectDir, record);
   return record;
 }
+/** リンクをたどって、記録の外を読み書きしない。まだないファイルは、かまわない */
+async function assertPlain(file: string) {
+  const s = await lstat(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+  if (s && !s.isFile()) throw new AbortError(`通常のファイルではないため、中止しました: ${file}`, [], 'safety');
+}
 export async function saveRecord(projectDir: string, r: AnomalyRecord) {
+  for (const name of ['record.json', 'report.md']) await assertPlain(path.join(projectDir, r.dir, name));
   await writeFile(path.join(projectDir, r.dir, 'record.json'), JSON.stringify(r, null, 2) + '\n');
   await writeFile(path.join(projectDir, r.dir, 'report.md'), `# ${draftTitle(r)}\n\n${draftBody(r)}`);
 }
+
+/** 一覧の1行。読めない記録も、気づいて消せるように、理由を添えて並べます */
+export interface RecordSummary { id: string; at?: string; itemId?: string; title: string; broken?: string; /** 消す前の確認で知らせる、あとから置かれたファイル */ others?: string[] }
+/** createRecord が付ける名前。この形でないフォルダは、人が置いたものかもしれないので、並べも消しもしない */
+const RECORD_ID = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-(\d{3})-(\d+-\d+)$/;
+export const recordId = (r: { dir: string }) => path.basename(r.dir);
+
+async function recordFolder(projectDir: string, id: string): Promise<string> {
+  const dir = path.join(await workDir(projectDir, 'records'), id);
+  // リンクをたどって、記録の外を読み書きしない
+  if (!RECORD_ID.test(id) || !await lstat(dir).then((s) => s.isDirectory(), () => false)) throw new AbortError(`記録がありません: ${id}`);
+  return dir;
+}
+/** 記録を読みます。人が直していることもあるので、使う前に形を確かめます。 */
+export async function readRecord(projectDir: string, id: string): Promise<AnomalyRecord> {
+  const folder = await recordFolder(projectDir, id);
+  const bad = (why: string) => new AbortError(`記録を読めません（${why}）: ${id}`);
+  let r: any; try { await assertPlain(path.join(folder, 'record.json')); r = JSON.parse(await readFile(path.join(folder, 'record.json'), 'utf8')); } catch (e: any) { throw bad(e.code === 'ENOENT' ? 'record.json がありません' : e instanceof SyntaxError ? 'record.json の形が正しくありません' : messageOf(e)); }
+  const text = (...keys: string[]) => keys.every((k) => typeof r[k] === 'string'), optional = (...keys: string[]) => keys.every((k) => r[k] === undefined || typeof r[k] === 'string');
+  if (!r || typeof r !== 'object' || !text('itemId', 'itemTitle', 'operation', 'expect', 'view', 'app', 'at', 'memo') || !optional('failure', 'noScreenshot', 'target') || Number.isNaN(Date.parse(r.at)) || typeof r.stepIndex !== 'number'
+    || !Array.isArray(r.recentOperations) || !r.recentOperations.every((x: unknown) => typeof x === 'string') || !r.services || typeof r.services !== 'object' || !Object.values(r.services).every((x) => typeof x === 'string')
+    // 依頼文のコマンドに入るので、この記録の項番と、実行先に使える名前だけを通す
+    || r.itemId !== RECORD_ID.exec(id)![8] || (r.target !== undefined && !/^[A-Za-z][\w-]*$/.test(r.target))) throw bad('record.json の項目が足りないか、形が違います');
+  // 場所は、中身に書かれたものではなく、実際のフォルダから決める。次の保存で、別の場所へ書かないため
+  const dir = path.join('.anomalyhunt', 'records', id), image = await lstat(path.join(folder, 'screenshot.png')).then((s) => s.isFile(), () => false);
+  return { ...r, dir, screenshot: image ? path.join(dir, 'screenshot.png') : null, noScreenshot: image ? undefined : r.noScreenshot ?? '画像のファイルがないため' };
+}
+async function summarize(projectDir: string, id: string): Promise<RecordSummary> {
+  try { const r = await readRecord(projectDir, id); return { id, at: r.at, itemId: r.itemId, title: r.memo.trim().split('\n')[0].slice(0, 120) || `（メモなし）${r.itemTitle}` }; }
+  catch (e) { return { id, title: id, broken: messageOf(e) }; }
+}
+/** 残してある記録を、新しい順に並べます */
+export async function listRecords(projectDir: string): Promise<RecordSummary[]> {
+  const entries = await readdir(await workDir(projectDir, 'records'), { withFileTypes: true });
+  const list = await Promise.all(entries.filter((e) => e.isDirectory() && RECORD_ID.test(e.name)).map((e) => summarize(projectDir, e.name)));
+  // 名前のミリ秒は撮影の後の時刻なので、同じ秒の中では順番が入れ替わる。読めた記録は、押した日時で並べる
+  const time = (r: RecordSummary) => { if (r.at) return Date.parse(r.at); const [y, mo, d, h, mi, s, ms] = RECORD_ID.exec(r.id)!.slice(1, 8).map(Number); return +new Date(y, mo - 1, d, h, mi, s, ms); };
+  return list.sort((a, b) => time(b) - time(a) || b.id.localeCompare(a.id));
+}
+/** 消す前の確認に出す1件 */
+export async function findRecord(projectDir: string, id: string): Promise<RecordSummary> {
+  const names = await readdir(await recordFolder(projectDir, id));
+  return { ...await summarize(projectDir, id), others: names.filter((n) => !['record.json', 'report.md', 'screenshot.png', 'agent.log', '.DS_Store'].includes(n)).sort() };
+}
+export async function removeRecord(projectDir: string, id: string) { await rm(await recordFolder(projectDir, id), { recursive: true }); }
 
 export const draftTitle = (r: AnomalyRecord) => `[${r.itemId}] ${r.memo.split('\n')[0].trim().slice(0, 60) || `異変: ${r.itemTitle}`}`;
 /** 失敗の理由には、製品の画面にあった文字が入る。改行や記号で文書の形を崩せないように、短い1行にする */

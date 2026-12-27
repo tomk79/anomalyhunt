@@ -6,7 +6,7 @@ import { createContext } from './core/context.js';
 import { AbortError, NotStartedError, StopError, maskError, maskWith, messageOf, withTimeout } from './core/errors.js';
 import { Gate, type GateMode } from './core/gate.js';
 import { selectItems, type Project } from './core/load.js';
-import { copyText, createDraft, createRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft } from './core/records.js';
+import { copyText, createDraft, createRecord, findRecord, listRecords, readRecord, recordId, removeRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft, type RecordSummary } from './core/records.js';
 import { Safety } from './core/safety.js';
 import { assertFinished, lockProject, markUnfinished } from './core/storage.js';
 import { destination, targetTitle, VIEWS, type Destination } from './core/targets.js';
@@ -31,11 +31,18 @@ export interface PanelState {
   problem?: { title: string; message: string; hints: string[] };
   record?: AnomalyRecord & { screenshotUrl: string | null; saved: boolean };
   draft?: Draft;
+  /** 記録の一覧。開いている間だけ入ります */
+  records?: RecordSummary[];
+  /** 削除してよいかを、人に確かめている記録 */
+  removing?: RecordSummary;
   notice?: string;
 }
 export type Command =
-  | { type: 'start'; selectors: string[]; options?: RunOptions }
-  | { type: 'pause' | 'resume' | 'step' | 'stop' | 'retry' | 'next' | 'anomaly' | 'cancelDraft' | 'quit' }
+  /** memo は、開いている記録の、書きかけのメモ。記録を閉じて進むので、先に保存します */
+  | { type: 'start'; selectors: string[]; options?: RunOptions; memo?: string }
+  | { type: 'retry' | 'next'; memo?: string }
+  | { type: 'pause' | 'resume' | 'step' | 'stop' | 'anomaly' | 'cancelDraft' | 'openRecords' | 'closeRecords' | 'cancelRemove' | 'remove' | 'quit' }
+  | { type: 'openRecord' | 'askRemove'; id: string }
   | { type: 'closeRecord'; memo: string }
   | { type: 'speed'; speed: number }
   | { type: 'saveMemo'; memo: string }
@@ -112,8 +119,9 @@ export class Session {
   async handle(c: Command): Promise<void> {
     if (c.type === 'quit') return this.close();
     // すぐ効くべきものは待たせない。状態を作り替えるものは、1つずつ順番に行う
-    if (['pause', 'resume', 'step', 'speed', 'retry', 'next'].includes(c.type)) return this.attempt(c);
-    if (c.type === 'anomaly' && (this.state.phase === 'running' || this.state.phase === 'preparing')) this.gate.pause();
+    if (['pause', 'resume', 'step', 'speed'].includes(c.type)) return this.attempt(c);
+    // 一覧や記録を読んでいる間は眺められないので、進めない
+    if ((c.type === 'anomaly' || c.type === 'openRecords') && (this.state.phase === 'running' || this.state.phase === 'preparing')) this.gate.pause();
     return this.queue = this.queue.then(() => this.attempt(c));
   }
   private async attempt(c: Command) {
@@ -124,13 +132,13 @@ export class Session {
   private async dispatch(c: Command) {
     if (this.state.notice) this.changed({ notice: undefined });
     switch (c.type) {
-      case 'start': return this.restart(c.selectors, c.options);
+      case 'start': await this.keepMemo(c.memo); return this.restart(c.selectors, c.options);
       case 'pause': return this.gate.pause();
       case 'resume': return this.gate.resume();
       case 'step': return this.gate.stepOnce();
       case 'speed': return this.gate.setSpeed(c.speed);
       case 'stop': return this.stop();
-      case 'retry': case 'next': this.decide?.(c.type); return;
+      case 'retry': case 'next': await this.keepMemo(c.memo); this.decide?.(c.type); return;
       case 'anomaly': return this.anomaly();
       case 'saveMemo': return this.saveMemo(c.memo);
       case 'draft': {
@@ -140,7 +148,13 @@ export class Session {
       }
       case 'cancelDraft': return this.changed({ draft: undefined });
       case 'send': return this.send(c.title, c.body);
-      case 'closeRecord': if (this.state.record) await this.saveMemo(c.memo); return this.changed({ record: undefined, draft: undefined });
+      case 'closeRecord': if (this.state.record) await this.saveMemo(c.memo); return this.changed({ record: undefined, draft: undefined, ...await this.relist() });
+      case 'openRecords': return this.changed({ records: await listRecords(this.project.dir) });
+      case 'closeRecords': return this.changed({ records: undefined });
+      case 'openRecord': if (this.state.record) return; return this.changed({ record: this.shown(await this.orRelist(c.id, readRecord(this.project.dir, c.id)), true) });
+      case 'askRemove': return this.changed({ removing: await this.orRelist(c.id, findRecord(this.project.dir, c.id)) });
+      case 'cancelRemove': return this.changed({ removing: undefined });
+      case 'remove': return this.remove();
     }
   }
 
@@ -151,7 +165,7 @@ export class Session {
     if (this.closing) return;
     this.gate.reset(); if (this.gate.mode !== 'run') this.gate.resume();
     for (const c of this.state.catalog) for (const i of c.items) if (items.some((x) => x.id === i.id)) delete i.result;
-    this.changed({ options: next, record: undefined, draft: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
+    this.changed({ options: next, record: undefined, draft: undefined, records: undefined, removing: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
     this.running = this.runAll(items).finally(() => { this.running = undefined; });
   }
   /** いまの実行が終わるまで待ちます */
@@ -182,7 +196,7 @@ export class Session {
           this.changed({ phase: 'failed', problem: { title: '期待した結果になりませんでした', message: this.failure, hints: [] } });
           const decision = await d; this.decide = undefined;
           if (decision === 'stop') throw new StopError();
-          this.gate.resume(); this.changed({ record: undefined, draft: undefined });
+          this.gate.resume(); this.changed({ record: undefined, draft: undefined, records: undefined, removing: undefined });
           if (decision === 'next') i++;
         }
       }
@@ -326,7 +340,25 @@ export class Session {
     const moment = { itemId: current.id, itemTitle: current.title, stepIndex: current.stepIndex, operation: current.operation, expect: current.expect, recentOperations: [...this.recent], failure: this.failure, project: this.state.project, view: this.to.title, app: this.to.server ?? '', target: options.target, services: options.services, speed: this.gate.speed, at: new Date().toISOString() };
     const { shot, reason } = await this.capture(this.environment.surface);
     const r = await createRecord(this.project.dir, { ...moment, noScreenshot: reason }, shot);
-    this.changed({ record: { ...r, screenshotUrl: r.screenshot ? pathToFileURL(path.join(this.project.dir, r.screenshot)).href : null, saved: false } });
+    this.changed({ record: this.shown(r, false), records: undefined, removing: undefined });
+  }
+  private shown(r: AnomalyRecord, saved: boolean) { return { ...r, screenshotUrl: r.screenshot ? pathToFileURL(path.join(this.project.dir, r.screenshot)).href : null, saved }; }
+  /** 一覧を開いていれば、いまの中身に合わせます */
+  private async relist(): Promise<Partial<PanelState>> { return this.state.records ? { records: await listRecords(this.project.dir) } : {}; }
+  /** 外で消されるなどして失敗したら、一覧を作り直します。開いている記録がもうないときは、閉じます */
+  private async orRelist<T>(id: string, work: Promise<T>): Promise<T> {
+    try { return await work; } catch (e) {
+      const list = await listRecords(this.project.dir), { record } = this.state;
+      this.changed({ ...(this.state.records ? { records: list } : {}), ...(record && recordId(record) === id && !list.some((r) => r.id === id) ? { record: undefined, draft: undefined } : {}) });
+      throw e;
+    }
+  }
+  /** 確認を出しているときだけ動きます。消すのは、人が確認で見た1件だけです。 */
+  private async remove() {
+    const { removing, record } = this.state; if (!removing) throw new Error('削除する記録を選んでください');
+    this.changed({ removing: undefined });
+    await this.orRelist(removing.id, removeRecord(this.project.dir, removing.id));
+    this.changed({ ...(record && recordId(record) === removing.id ? { record: undefined, draft: undefined } : {}), ...await this.relist(), notice: '記録を削除しました' });
   }
   /** 伏せる値が写る画像は残しません。写っていないと確かめられないときも同じです。 */
   private async capture(surface: Surface): Promise<{ shot: Buffer | null; reason?: string }> {
@@ -344,10 +376,16 @@ export class Session {
     const { screenshotUrl: _u, saved: _s, ...record } = r; return record;
   }
   private async saveMemo(memo: string) {
-    const record = { ...this.record(), memo };
-    await saveRecord(this.project.dir, record);
+    const before = this.record();
+    // 開いて閉じただけで、人が直した report.md を作り直さない
+    if (memo !== before.memo) {
+      try { await saveRecord(this.project.dir, { ...before, memo }); }
+      catch (e) { throw new AbortError(`メモを保存できませんでした: ${messageOf(e)}`, ['書いた文字は、まだメモの欄にあります。必要なら控えてください']); }
+    }
     this.changed({ record: { ...this.state.record!, memo, saved: true } });
   }
+  /** 記録を閉じて進む前に、書きかけのメモを残します。残せなければ、例外で止めて進めません */
+  private async keepMemo(memo?: string) { if (memo !== undefined && this.state.record) await this.saveMemo(memo); }
   /** 確認画面を開いているときだけ動きます。送るのは、人が画面で見た内容そのものです。 */
   private async send(title: string, body: string) {
     const { draft } = this.state; const r = this.record(); const { config, dir } = this.project;

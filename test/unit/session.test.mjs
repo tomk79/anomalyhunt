@@ -109,7 +109,7 @@ test('準備が例外で終わったら、印を残さず、直してすぐや�
 test('初回の確認が時間切れになったら、終わるまで、ほかの起動にも保存先を渡さない', async (t) => {
   let looks = 0, release; const base = browserStorage({ reason: 'x' });
   const storage = { ...base, open: async (d) => { const o = await base.open(d); return { ...o, browserOnly: false, seenByApp: () => ++looks === 1 ? new Promise((r) => { release = () => r(o.marker); }) : Promise.resolve(o.marker) }; } };
-  const o = { config: { storage }, deps: { verifyLimit: 200 } }; const a = await session(t, [fine], { ...o, port: 4872 }); const b = await session(t, [fine], { ...o, port: 4870, dir: a.dir });
+  const o = { config: { storage }, deps: { verifyLimit: 200 } }; const a = await session(t, [fine], { ...o, port: 4859 }); const b = await session(t, [fine], { ...o, port: 4870, dir: a.dir });
   const start = (x) => x.s.handle({ type: 'start', selectors: ['1-2'] });
   await start(a); await a.ui.until((x) => x.phase === 'aborted'); assert.match(a.ui.last.problem.message, /時間内に答えがありません/);
   await start(b); await b.ui.until((x) => x.phase === 'aborted'); assert.match(b.ui.last.problem.message, /すでに動いています/); assert.equal(looks, 1); assert.equal(b.surface.log.length, 0);

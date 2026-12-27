@@ -17,13 +17,27 @@
 <section id="controls">
   <div class="row"><button id="pause"></button><button id="step" data-cmd="step">1ステップ送り</button><button id="stop" data-cmd="stop">終える</button></div>
   <div class="row speeds" role="group" aria-label="速度"><button data-speed="0.5">ゆっくり</button><button data-speed="1">ふつう</button><button data-speed="2">2倍</button><button data-speed="4">4倍</button></div>
+  <button id="openRecords" data-cmd="openRecords">記録の一覧</button>
+</section>
+<section id="records" aria-labelledby="recordsTitle" hidden>
+  <h2 id="recordsTitle">記録の一覧</h2>
+  <p id="noRecords">まだ記録はありません。</p>
+  <div id="recordList"></div>
+  <div class="row"><button data-cmd="closeRecords">一覧を閉じる</button></div>
+</section>
+<section id="removing" role="alertdialog" aria-labelledby="removingTitle" aria-describedby="removingText removingOthers" hidden>
+  <h2 id="removingTitle">この記録を削除しますか？</h2>
+  <p id="removingName"></p>
+  <p id="removingText">画面の画像、メモ、report.md など、記録のフォルダの中身がすべて消えます。元には戻せません。</p>
+  <p id="removingOthers"></p>
+  <div class="row"><button id="cancelRemove" data-cmd="cancelRemove">やめる</button><button id="remove" class="danger" data-cmd="remove">削除する</button></div>
 </section>
 <section id="record" hidden>
   <h2>異変の記録</h2>
   <img id="shot" alt="押した瞬間の画面"><p id="recordInfo"></p>
   <label>気づいたこと<textarea id="memo" rows="4" placeholder="例：一覧が一瞬消えて、また出た"></textarea></label>
   <p id="saved"></p>
-  <div class="row"><button id="save">メモを保存</button><button data-close>閉じる</button></div>
+  <div class="row"><button id="save">メモを保存</button><button data-close>閉じる</button><button id="removeRecord">削除…</button></div>
   <div class="row"><button id="toIssue">Issue の下書きを作る</button><button id="toAgent">修正の依頼文を作る</button></div>
 </section>
 <section id="draft" hidden>

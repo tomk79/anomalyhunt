@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { item } from '../../dist/index.js';
-import { FakeSurface, fine, session, tempDir, wait } from '../helper.mjs';
+import { FakeSurface, fine, push, session, tempDir, wait } from '../helper.mjs';
 
 test('「異変！」で記録し、確認画面で見た内容だけを送る', async (t) => {
   const bin = await tempDir(t); const gh = path.join(bin, 'fake-gh');
@@ -82,6 +82,89 @@ test('次の項目の準備中でも、前の画面に残る伏せた値を、�
 });
 test('await を付け忘れた操作の例外からも、値を伏せる', async (t) => {
   let caught; const it = item('1-1', 'x', async (c) => { await c.step('入れる', '入る', async () => { await c.fill('欄', 'hunter2', { secret: true }); const lost = c.check('値は hunter2', () => false); await lost.catch((e) => { caught = e; }); }); });
-  const { s, ui } = await session(t, [it], { port: 4871 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'finished');
+  const { s, ui } = await session(t, [it], { port: 4864 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'finished');
   assert.ok(caught); assert.ok(!/hunter/.test(caught.message), caught.message); assert.match(caught.message, /伏せた値/);
+});
+/** 記録を1つ残し、その名前を返します */
+async function leave(s, ui, memo) {
+  await s.handle({ type: 'anomaly' }); const id = path.basename(ui.last.record.dir); await s.handle({ type: 'closeRecord', memo }); return id;
+}
+test('残した記録を新しい順に並べ、開き直してメモを直し、下書きを作れる', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4865 });
+  await s.handle({ type: 'openRecords' }); assert.deepEqual(ui.last.records, []); await s.handle({ type: 'closeRecords' }); assert.equal(ui.last.records, undefined);
+  await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const a = await leave(s, ui, '古い\n2行目'); await wait(5); const b = await leave(s, ui, '');
+  await s.handle({ type: 'resume' }); await s.handle({ type: 'openRecords' }); assert.equal(ui.last.mode, 'pause', '読んでいる間は進めない');
+  assert.deepEqual(ui.last.records.map((r) => [r.id, r.itemId, r.title]), [[b, '1-2', '（メモなし）見る'], [a, '1-2', '古い']]);
+  await s.handle({ type: 'openRecord', id: a }); assert.equal(ui.last.record.memo, '古い\n2行目'); assert.ok(ui.last.record.screenshotUrl.endsWith(`${a}/screenshot.png`));
+  await s.handle({ type: 'draft', kind: 'agent', memo: '直した' }); assert.match(ui.last.draft.body, /直した/); assert.ok(ui.last.draft.body.includes(a));
+  await s.handle({ type: 'cancelDraft' }); await s.handle({ type: 'closeRecord', memo: 'もう一度' }); assert.equal(ui.last.record, undefined); assert.deepEqual(ui.last.records.map((r) => r.title), ['（メモなし）見る', 'もう一度'], '一覧に戻り、直したメモが出る');
+  const saved = JSON.parse(await readFile(path.join(dir, '.anomalyhunt', 'records', a, 'record.json'), 'utf8')); assert.equal(saved.memo, 'もう一度'); assert.ok(!('saved' in saved) && !('screenshotUrl' in saved));
+  await s.handle({ type: 'start', selectors: ['1-2'] }); assert.equal(ui.last.records, undefined, '始めたら一覧を閉じる');
+});
+test('メモを変えずに閉じたら、人が直した report.md を書き換えない', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4869 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'm'); const report = path.join(dir, '.anomalyhunt', 'records', id, 'report.md'); await writeFile(report, '手で直した');
+  await s.handle({ type: 'openRecord', id }); await s.handle({ type: 'closeRecord', memo: 'm' }); assert.equal(await readFile(report, 'utf8'), '手で直した');
+});
+test('記録は、確認を出した1件だけを削除する', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4868 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const a = await leave(s, ui, 'a'); await wait(5); const b = await leave(s, ui, 'b'); const root = path.join(dir, '.anomalyhunt', 'records'); const left = async () => (await readdir(root)).sort();
+  await s.handle({ type: 'openRecords' }); await s.handle({ type: 'remove' }); assert.match(ui.last.notice, /選んで/);
+  await s.handle({ type: 'askRemove', id: a }); assert.equal(ui.last.removing.title, 'a'); assert.deepEqual(await left(), [a, b], '確認の時点では消さない');
+  await s.handle({ type: 'cancelRemove' }); await s.handle({ type: 'remove' }); assert.deepEqual(await left(), [a, b]);
+  await s.handle({ type: 'askRemove', id: a }); await s.handle({ type: 'remove' }); assert.deepEqual(await left(), [b]); assert.deepEqual(ui.last.records.map((r) => r.id), [b]);
+  await s.handle({ type: 'openRecord', id: b }); await s.handle({ type: 'askRemove', id: b }); await s.handle({ type: 'remove' }); assert.equal(ui.last.record, undefined, '開いている記録を消したら閉じる'); assert.deepEqual(await left(), []);
+});
+test('記録の外にあるものと、この道具が作っていないフォルダは、開きも消しもしない', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4867 }); await s.handle({ type: 'openRecords' }); const root = path.join(dir, '.anomalyhunt', 'records');
+  const outside = path.join(dir, 'outside'), link = '20260101-000000-000-1-1'; for (const d of [outside, path.join(root, 'mine')]) { await mkdir(d); await writeFile(path.join(d, 'keep'), ''); } await symlink(outside, path.join(root, link));
+  await s.handle({ type: 'openRecords' }); assert.deepEqual(ui.last.records, []);
+  for (const id of [link, 'mine', '..', '../storage', '', `${link}/../mine`]) for (const type of ['openRecord', 'askRemove']) { await s.handle({ type, id }); assert.match(ui.last.notice, /記録がありません/, id); await s.handle({ type: 'remove' }); assert.equal(ui.last.record, undefined); }
+  for (const d of [outside, path.join(root, 'mine')]) await access(path.join(d, 'keep'));
+});
+test('壊れた記録も並べ、開かずに削除できる。保存先は、中身に書かれた場所を使わない', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4866 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'm'); const root = path.join(dir, '.anomalyhunt', 'records'), file = path.join(root, id, 'record.json'); const good = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...good, dir: 'elsewhere', screenshot: '/etc/hosts' })); await rm(path.join(root, id, 'screenshot.png'));
+  await s.handle({ type: 'openRecord', id }); assert.equal(ui.last.record.screenshotUrl, null); assert.match(ui.last.record.noScreenshot, /ファイルがない/); await s.handle({ type: 'closeRecord', memo: 'n' }); await assert.rejects(access(path.join(dir, 'elsewhere'))); assert.equal(JSON.parse(await readFile(file, 'utf8')).memo, 'n');
+  for (const text of ['{', 'null', '[]', JSON.stringify({ ...good, recentOperations: [1] }), JSON.stringify({ ...good, at: 'いつか' }), JSON.stringify({ ...good, itemId: '1-2; rm' }), JSON.stringify({ ...good, target: 'a b' }), JSON.stringify({ ...good, services: { a: 1 } })]) { await writeFile(file, text); await s.handle({ type: 'openRecords' }); assert.match(ui.last.records[0].broken, /読めません/, text); await s.handle({ type: 'openRecord', id }); assert.equal(ui.last.record, undefined); }
+  await s.handle({ type: 'askRemove', id }); await s.handle({ type: 'remove' }); assert.deepEqual(await readdir(root), []);
+});
+test('あとから置かれたファイルも消えることを、削除の確認で知らせる', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4863 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'm'); await writeFile(path.join(dir, '.anomalyhunt', 'records', id, '調査.md'), 'x'); await s.handle({ type: 'askRemove', id }); assert.deepEqual(ui.last.removing.others, ['調査.md']);
+});
+test('外で消された記録は、削除を押すと閉じ、一覧からも外れる', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4862 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const root = path.join(dir, '.anomalyhunt', 'records'); const a = await leave(s, ui, 'a'); await wait(5); const b = await leave(s, ui, 'b'); await s.handle({ type: 'openRecords' });
+  await s.handle({ type: 'openRecord', id: a }); await rm(path.join(root, a), { recursive: true }); await s.handle({ type: 'askRemove', id: a });
+  assert.equal(ui.last.record, undefined); assert.match(ui.last.notice, /記録がありません/); assert.deepEqual(ui.last.records.map((r) => r.id), [b]);
+  await s.handle({ type: 'askRemove', id: b }); await rm(path.join(root, b), { recursive: true }); await s.handle({ type: 'remove' }); assert.match(ui.last.notice, /記録がありません/); assert.deepEqual(ui.last.records, []);
+});
+test('記録の中のファイルがリンクなら、リンク先を読みも書きもしない', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4861 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'm'); const folder = path.join(dir, '.anomalyhunt', 'records', id), outside = path.join(dir, 'outside');
+  await writeFile(outside, 'keep'); await rm(path.join(folder, 'report.md')); await symlink(outside, path.join(folder, 'report.md'));
+  await s.handle({ type: 'openRecord', id }); await s.handle({ type: 'saveMemo', memo: 'n' }); assert.match(ui.last.notice, /通常のファイルではない/); assert.equal(await readFile(outside, 'utf8'), 'keep'); assert.equal(JSON.parse(await readFile(path.join(folder, 'record.json'), 'utf8')).memo, 'm');
+  await s.handle({ type: 'closeRecord', memo: 'm' }); await writeFile(outside, await readFile(path.join(folder, 'record.json'))); await rm(path.join(folder, 'record.json')); await symlink(outside, path.join(folder, 'record.json')); await s.handle({ type: 'openRecords' }); assert.match(ui.last.records[0].broken, /通常のファイルではない/);
+});
+test('同じ秒の中で名前の並びが前後しても、押した日時の順に並べる', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4860 }); const root = path.join(dir, '.anomalyhunt', 'records'); await mkdir(root, { recursive: true });
+  const put = async (id, at) => { await mkdir(path.join(root, id)); await writeFile(path.join(root, id, 'record.json'), JSON.stringify({ itemId: '1-1', itemTitle: 'x', stepIndex: 1, operation: 'o', expect: 'e', recentOperations: [], view: 'v', app: 'dev', services: {}, at, memo: '' })); };
+  await put('20260101-000005-900-1-1', new Date(2026, 0, 1, 0, 0, 5, 100).toISOString()); await put('20260101-000005-020-1-1', new Date(2026, 0, 1, 0, 0, 5, 800).toISOString());
+  await s.handle({ type: 'openRecords' }); assert.deepEqual(ui.last.records.map((r) => r.id), ['20260101-000005-020-1-1', '20260101-000005-900-1-1']);
+});
+test('記録を開いたまま、やり直す・次へ・始めるを押しても、書きかけのメモが残る', async (t) => {
+  const { s, ui, dir } = await session(t, [push, fine], { port: 4858 }); const memo = async (r) => JSON.parse(await readFile(path.join(dir, r.dir, 'record.json'), 'utf8')).memo;
+  const press = async (c) => { await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); const { record } = ui.last; await s.handle({ ...c, memo: `${c.type} の前` }); await ui.until((x) => !x.record); assert.equal(await memo(record), `${c.type} の前`); };
+  await s.handle({ type: 'start', selectors: ['1-1'] }); await press({ type: 'retry' }); await press({ type: 'start', selectors: ['1-1'] }); await press({ type: 'next' }); await ui.until((x) => x.phase === 'finished');
+});
+test('メモを保存できなければ、進まずに記録を開いたままにする', async (t) => {
+  const { s, ui, dir } = await session(t, [push], { port: 4857 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); const { record } = ui.last; await rm(path.join(dir, record.dir), { recursive: true });
+  for (const c of [{ type: 'retry' }, { type: 'next' }, { type: 'start', selectors: ['1-1'] }]) { await s.handle({ ...c, memo: '大事なメモ' }); await wait(20); assert.equal(ui.last.phase, 'failed', c.type); assert.equal(ui.last.record?.dir, record.dir); assert.match(ui.last.notice, /メモを保存できません/); }
+});
+test('保存の途中で「次の項目へ」を押しても、記録の状態が壊れない', async (t) => {
+  const { s, ui, dir } = await session(t, [push], { port: 4856 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); const { record } = ui.last;
+  await Promise.all([s.handle({ type: 'saveMemo', memo: 'a' }), s.handle({ type: 'next', memo: 'ab' })]); await ui.until((x) => x.phase === 'finished'); assert.equal(ui.last.record, undefined); assert.ok(ui.states.every((x) => !x.record || x.record.itemId)); assert.equal(JSON.parse(await readFile(path.join(dir, record.dir, 'record.json'), 'utf8')).memo, 'ab');
 });

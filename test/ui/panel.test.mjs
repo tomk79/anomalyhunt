@@ -52,6 +52,22 @@ test('失敗するとパネルに理由を出し、「異変！」から送る�
   await panel.click('[data-cmd="cancelDraft"]'); await panel.waitForSelector('#record:not([hidden])');
   const dir = (await text('saved')).split(': ')[1]; t.after(() => rm(path.join(SAMPLE, dir), { recursive: true, force: true }));
   assert.deepEqual((await readdir(path.join(SAMPLE, dir))).sort(), ['record.json', 'report.md', 'screenshot.png']); assert.equal(JSON.parse(await readFile(path.join(SAMPLE, dir, 'record.json'), 'utf8')).memo, '追加を押しても増えない');
+  const memo = async () => JSON.parse(await readFile(path.join(SAMPLE, dir, 'record.json'), 'utf8')).memo;
+  await panel.fill('#memo', '次へ進む前の書きかけ'); await panel.click('[data-cmd="next"]'); await phase('finished'); assert.ok(await panel.isHidden('#record')); assert.equal(await memo(), '次へ進む前の書きかけ');
+  await panel.click('#openRecords'); await panel.click(`[data-record="${path.basename(dir)}"] .open`); await panel.waitForSelector('#record:not([hidden])'); await panel.fill('#memo', '始める前の書きかけ'); await panel.click('[data-pick="1-1"]'); await phase('running'); assert.equal(await memo(), '始める前の書きかけ');
+});
+test('記録の一覧から、開き直してメモを直し、確認してから削除できる', async (t) => {
+  const { panel, phase, shot, text } = await openPanel(t, ['1-1', '--speed', '4'], 'broken.config.mjs'); await phase('failed');
+  await panel.click('#anomaly'); await panel.waitForSelector('#record:not([hidden])'); const dir = (await text('saved')).split(': ')[1]; t.after(() => rm(path.join(SAMPLE, dir), { recursive: true, force: true }));
+  await panel.fill('#memo', '一覧が一瞬消える'); await panel.click('[data-close]'); await panel.waitForSelector('#record', { state: 'hidden' });
+  const row = `[data-record="${path.basename(dir)}"]`; await panel.click('#openRecords'); await panel.waitForSelector(row); assert.match(await panel.textContent(row), /1-1.*一覧が一瞬消える/); assert.ok(await panel.isHidden('#openRecords')); await shot('8-records');
+  assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出さない');
+  await panel.click(`${row} .open`); await panel.waitForSelector('#record:not([hidden])'); assert.equal(await panel.inputValue('#memo'), '一覧が一瞬消える'); assert.ok(await panel.isHidden('#records')); await shot('9-reopened');
+  await panel.fill('#memo', '書きかけ'); await panel.click('#removeRecord'); await panel.waitForSelector('#removing:not([hidden])'); assert.equal(await panel.evaluate(() => document.activeElement.id), 'cancelRemove'); await shot('10-removing');
+  await panel.click('#cancelRemove'); await panel.waitForSelector('#record:not([hidden])'); assert.equal(await panel.inputValue('#memo'), '書きかけ', 'やめたら、書きかけのメモが残る');
+  await panel.click('[data-close]'); await panel.waitForFunction((r) => document.querySelector(r)?.textContent.includes('書きかけ'), row); await access(path.join(SAMPLE, dir));
+  await panel.click(`${row} button:last-child`); assert.ok(await panel.isHidden('#removingOthers')); await panel.dblclick('#remove'); await panel.waitForSelector(row, { state: 'detached' }); assert.equal(await text('notice'), '記録を削除しました', '二度押しても、失敗に見せない'); await assert.rejects(access(path.join(SAMPLE, dir)));
+  await panel.click('[data-cmd="closeRecords"]'); await panel.waitForSelector('#openRecords:not([hidden])');
 });
 test('接続先を確認できないときは、パネルに理由を出して中止する', async (t) => {
   const { phase, shot, text } = await openPanel(t, ['all'], 'unsafe.config.mjs');

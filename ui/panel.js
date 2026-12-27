@@ -3,9 +3,12 @@ const $ = (id) => document.getElementById(id);
 const cmd = (type, more = {}) => api.send({ type, ...more });
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
 const RESULT = { passed: '○ 済み', failed: '× 失敗', skipped: '－ 対象外', stopped: '途中で終了' };
-let state, builtOptions = '', recordDir, draftKey;
+const when = (at) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
+let state, builtOptions = '', recordDir, draftKey, recordsKey, removingId;
 
-document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => cmd(b.dataset.cmd)));
+/** 記録を閉じて進む命令に添える、書きかけのメモ */
+const unsaved = () => state.record ? { memo: $('memo').value } : {};
+document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => cmd(b.dataset.cmd, b.closest('#failButtons') ? unsaved() : {})));
 document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => cmd('speed', { speed: Number(b.dataset.speed) })));
 $('pause').addEventListener('click', () => cmd(state.mode === 'pause' ? 'resume' : 'pause'));
 $('all').addEventListener('click', () => start(['all']));
@@ -13,6 +16,8 @@ $('save').addEventListener('click', () => cmd('saveMemo', { memo: $('memo').valu
 $('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', memo: $('memo').value }));
 $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', memo: $('memo').value }));
 document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', { memo: $('memo').value }));
+$('removeRecord').addEventListener('click', () => cmd('askRemove', { id: state.record.dir.split('/').pop() }));
+$('remove').addEventListener('click', () => { $('remove').disabled = true; }); // 二度押しで、済んだ削除を失敗に見せない
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });
 
 function chosen() {
@@ -21,7 +26,7 @@ function chosen() {
   for (const s of state.choices.services) o.services[s.name] = $(`opt-service-${s.name}`).value;
   return o;
 }
-const start = (selectors) => cmd('start', { selectors, options: chosen() });
+const start = (selectors) => cmd('start', { selectors, options: chosen(), ...unsaved() });
 
 function buildOptions(s) {
   const key = JSON.stringify([s.choices, s.options]); if (key === builtOptions) return; builtOptions = key;
@@ -37,6 +42,16 @@ function buildCatalog(s) {
   };
   $('catalog').replaceChildren(...s.catalog.map((c) => el('div', { className: 'cat' }, row(c.id, c.title, 'head'), ...c.items.map((i) => row(i.id, i.title, '', i.result, s.current?.id === i.id)))));
 }
+function buildRecords(list) {
+  $('noRecords').hidden = list.length > 0;
+  $('recordList').replaceChildren(...list.map((r) => {
+    const name = r.broken ? r.id : `${when(r.at)}　${r.itemId}`;
+    const open = el('button', { className: 'open', disabled: !!r.broken }, el('small', { textContent: name }), el('span', { textContent: r.broken ?? r.title }));
+    open.addEventListener('click', () => cmd('openRecord', { id: r.id }));
+    const remove = el('button', { textContent: '削除…' }); remove.setAttribute('aria-label', `${name} の記録を削除`); remove.addEventListener('click', () => cmd('askRemove', { id: r.id }));
+    const entry = el('div', { className: 'entry' }, open, remove); entry.dataset.record = r.id; return entry;
+  }));
+}
 let lastCatalog = '';
 api.onState((s) => {
   state = s; const c = s.current; const active = s.phase === 'running' || s.phase === 'preparing';
@@ -51,14 +66,20 @@ api.onState((s) => {
   $('notice').hidden = !s.notice; $('notice').textContent = s.notice ?? '';
   $('pause').textContent = s.mode === 'pause' ? '再開' : '一時停止';
   $('pause').disabled = $('step').disabled = !active; $('stop').disabled = !active && s.phase !== 'failed';
-  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted'; $('anomaly').hidden = !!s.record;
+  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted'; $('anomaly').hidden = !!s.record; $('openRecords').hidden = !!(s.record || s.records);
   document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === s.speed)));
 
-  $('record').hidden = !s.record || !!s.draft;
+  $('records').hidden = !s.records || !!(s.record || s.draft || s.removing);
+  if (s.records) { const key = JSON.stringify(s.records); if (key !== recordsKey) { recordsKey = key; buildRecords(s.records); } }
+  $('removing').hidden = !s.removing;
+  if (s.removing) { const r = s.removing; $('removingName').textContent = r.broken ? r.id : `${when(r.at)}　${r.itemId}　${r.title}`; $('removingOthers').hidden = !r.others?.length; $('removingOthers').textContent = `あとから置かれたファイルも消えます: ${r.others?.join('、')}`; }
+  // 誤って Enter で消さないように、「やめる」から始める
+  if (removingId !== s.removing?.id) { removingId = s.removing?.id; $('remove').disabled = false; if (removingId) $('cancelRemove').focus(); }
+  $('record').hidden = !s.record || !!(s.draft || s.removing);
   if (s.record) {
     if (recordDir !== s.record.dir) { recordDir = s.record.dir; $('memo').value = s.record.memo; $('shot').hidden = !s.record.screenshotUrl; if (s.record.screenshotUrl) $('shot').src = s.record.screenshotUrl; if (!s.draft) $('memo').focus(); }
-    $('recordInfo').textContent = `${s.record.itemId} の ${s.record.stepIndex} 番目: ${s.record.operation}`;
-    $('saved').textContent = s.record.saved ? `保存しました: ${s.record.dir}` : s.record.noScreenshot ? `記録しました（${s.record.noScreenshot}、画像は残していません）: ${s.record.dir}` : `画面を記録しました: ${s.record.dir}`;
+    $('recordInfo').textContent = `${when(s.record.at)}　${s.record.itemId} の ${s.record.stepIndex} 番目: ${s.record.operation}`;
+    $('saved').textContent = `${s.record.saved ? '保存しました' : s.record.noScreenshot ? '記録しました' : '画面を記録しました'}${s.record.noScreenshot ? `（${s.record.noScreenshot}、画像は残していません）` : ''}: ${s.record.dir}`;
   } else recordDir = undefined;
   $('draft').hidden = !s.draft;
   if (s.draft) {
