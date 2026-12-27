@@ -13,23 +13,35 @@ async function load(file: string): Promise<any> {
 }
 const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, 'en', { numeric: true });
 
-export async function loadProject(configPath?: string, cwd = process.cwd()): Promise<Project> {
+/** 設定ファイルの場所。まだ書かれていなければ undefined */
+export async function findConfig(configPath?: string, cwd = process.cwd()): Promise<string | undefined> {
   const names = configPath ? [configPath] : ['anomalyhunt.config.mjs', 'anomalyhunt.config.js', 'anomalyhunt.config.mts', 'anomalyhunt.config.ts'];
-  let file: string | undefined;
-  for (const n of names) { const f = path.resolve(cwd, n); if (await access(f).then(() => true, () => false)) { file = f; break; } }
-  if (!file) throw new AbortError(configPath ? `設定ファイルがありません: ${path.resolve(cwd, configPath)}` : 'anomalyhunt.config.mjs が見つかりません', ['書き方: npx anomalyhunt guide']);
+  for (const n of names) { const f = path.resolve(cwd, n); if (await access(f).then(() => true, () => false)) return f; }
+  return undefined;
+}
+
+/** 設定だけを読みます。シナリオがまだなくても使えます。 */
+export async function loadConfig(configPath?: string, cwd = process.cwd()): Promise<{ dir: string; config: Config }> {
+  const file = await findConfig(configPath, cwd);
+  if (!file) throw new AbortError(configPath ? `設定ファイルがありません: ${path.resolve(cwd, configPath)}` : 'anomalyhunt.config.mjs が見つかりません', ['書き方: npx anomalyhunt guide', 'AI エージェントに頼むとき: 「npx anomalyhunt guide で表示される説明書を読んで、このプロジェクトの異変探しテストを作ってください」']);
   const dir = path.dirname(file);
   const config = await load(file) as Config;
   if (!config?.name) throw new AbortError('設定に name がありません');
   if (!config.app?.dev && !config.app?.built) throw new AbortError('設定の app に、dev か built のどちらかを書いてください');
   for (const [mode, a] of Object.entries(config.app)) if (!a?.command || !URL.canParse(a.url)) throw new AbortError(`設定の app.${mode} に、command と url を書いてください`);
-  if (typeof config.storage?.open !== 'function') throw new AbortError('設定に storage がないため、中止しました', ['アプリが普段のデータに書き込まないように、テスト専用の保存先を fileStorage・customStorage・browserStorage のどれかで書いてください', '書き方: npx anomalyhunt guide'], 'safety');
+  if (typeof config.storage?.open !== 'function') throw new AbortError('設定に storage がないため、中止しました', ['アプリが普段のデータに書き込まないように、テスト専用の保存先を fileStorage・customStorage・browserStorage のどれかで書いてください', '書き方: npx anomalyhunt guide storage'], 'safety');
   for (const [name, modes] of Object.entries(config.services ?? {})) {
     if (!Object.keys(modes).length) throw new AbortError(`外部サービス ${name} に、選べるものがありません`);
     for (const [m, s] of Object.entries(modes)) if (s.start && (!s.replaces || !s.notCovered)) throw new AbortError(`外部サービス ${name}.${m} はスタブなので、replaces（置き換えた範囲）と notCovered（確かめられないこと）を書いてください`);
   }
+  return { dir, config };
+}
+
+export async function loadProject(configPath?: string, cwd = process.cwd()): Promise<Project> {
+  const { dir, config } = await loadConfig(configPath, cwd);
+  const hints = ['書き方: npx anomalyhunt guide scenarios'];
   const folder = path.resolve(dir, config.scenarios ?? './anomalyhunt');
-  const files = (await readdir(folder).catch(() => { throw new AbortError(`シナリオのフォルダがありません: ${folder}`); })).filter((f) => /\.scenario\.m?[jt]s$/.test(f)).sort();
+  const files = (await readdir(folder).catch(() => { throw new AbortError(`シナリオのフォルダがありません: ${folder}`, hints); })).filter((f) => /\.scenario\.m?[jt]s$/.test(f)).sort();
   const categories: Category[] = [];
   for (const f of files) {
     const c = await load(path.join(folder, f)) as Category;
@@ -39,7 +51,7 @@ export async function loadProject(configPath?: string, cwd = process.cwd()): Pro
     if (dup) throw new AbortError(`項番 ${dup} が重なっています（${f}）`);
     categories.push({ ...c, items: [...c.items].sort(byId) });
   }
-  if (!categories.length) throw new AbortError(`シナリオがありません: ${folder}/*.scenario.mjs`);
+  if (!categories.length) throw new AbortError(`シナリオがありません: ${folder}/*.scenario.mjs`, hints);
   return { dir, config, categories: categories.sort(byId) };
 }
 

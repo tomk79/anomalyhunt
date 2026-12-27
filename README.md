@@ -21,7 +21,6 @@ macOS、Node.js 22.18 以上、Google Chrome。iOS シミュレーターを使�
 ```sh
 npm install --save-dev @tomk79/anomalyhunt
 npx anomalyhunt doctor   # 準備と権限を確かめる
-npx anomalyhunt          # 操作パネルを開く
 ```
 
 最初の起動では、操作パネルに使う Electron 本体のダウンロードに時間がかかることがあります。
@@ -30,7 +29,17 @@ npx anomalyhunt          # 操作パネルを開く
 
 > `npx anomalyhunt guide` で表示される説明書を読んで、このプロジェクトの異変探しテストを作ってください。
 
-人が書く場合も、同じ[説明書](guide/README.md)が使えます。
+人が書く場合も、同じ[説明書](guide/README.md)が使えます。書き方の見本は [sample/](sample/) にあります。
+
+設定とシナリオができたら、操作パネルを開いて始めます。
+
+```sh
+npx anomalyhunt
+```
+
+あとから機能を変えるエージェントもこのテストに気づけるように、説明書では、`AGENTS.md` や `CLAUDE.md` に
+短い案内を書き足すよう頼んでいます。すでにテストがあるプロジェクトには、
+[案内の文面](guide/README.md#次のエージェントへの案内を残す)をそのまま貼り付けられます。
 
 ### iOS シミュレーターを使う
 

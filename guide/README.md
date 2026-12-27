@@ -4,15 +4,17 @@
 機能の正しさは機械が判定し、人は画面を眺めて、表示崩れ・ちらつき・不自然な動きを探します。
 あなたの仕事は、**設定・シナリオ・機能の対応表**を書くことです。
 
-| 読むもの | 内容 |
-|---|---|
-| この文書 | 始め方と、守ること |
-| [scenarios.md](scenarios.md) | シナリオの書き方、項番とカテゴリの分け方、使える操作 |
-| [coverage.md](coverage.md) | 機能の一覧と対応表、テストしない機能の残し方 |
-| [storage.md](storage.md) | テスト専用のストレージとリセット |
-| [stubs.md](stubs.md) | 外部サービスの切り替えとスタブ |
+説明書は、次のコマンドで本文が表示されます。**書き始める前に、`stubs` 以外をすべて読んでください。**
+`stubs` は、外部サービスを使うアプリの場合に読みます。
 
-動く見本は、パッケージの `sample/` にあります。
+| コマンド | ファイル | 内容 |
+|---|---|---|
+| `npx anomalyhunt guide` | この文書 | 始め方と、守ること |
+| `npx anomalyhunt guide scenarios` | [scenarios.md](scenarios.md) | シナリオの書き方、項番とカテゴリの分け方、使える操作 |
+| `npx anomalyhunt guide coverage` | [coverage.md](coverage.md) | 機能の一覧と対応表、テストしない機能の残し方 |
+| `npx anomalyhunt guide storage` | [storage.md](storage.md) | テスト専用のストレージとリセット |
+| `npx anomalyhunt guide stubs` | [stubs.md](stubs.md) | 外部サービスの切り替えとスタブ |
+| `npx anomalyhunt guide sample` | [sample/](../sample/) | 動く見本。[仕様](../sample/SPEC.md)・[設定](../sample/anomalyhunt.config.mjs)・[シナリオ](../sample/scenarios/)のつながりが分かる |
 
 ## 守ること
 
@@ -28,7 +30,7 @@
 
 ```sh
 npm install --save-dev @tomk79/anomalyhunt
-npx anomalyhunt doctor            # 必要な準備と権限を確かめる
+npx anomalyhunt doctor            # 必要な準備と権限を確かめる（設定ファイルがなくても動く）
 npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だけ。専用のデバイスを1台作る
 ```
 
@@ -38,6 +40,21 @@ npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だ�
 4. `npx anomalyhunt check` で、対応表の抜けを直す
 5. `npx anomalyhunt 1-1 --speed 4` のように1項目ずつ動かし、最後に `npx anomalyhunt all` で通す
 6. `package.json` に `"anomalyhunt": "anomalyhunt"` を足し、眺める人に `npm run anomalyhunt` と伝える
+7. 次の案内を、エージェント向けの指示ファイルに書き足す
+
+### 次のエージェントへの案内を残す
+
+あとで別のエージェントが機能を変えるとき、このテストと説明書があることに気づけるようにします。
+プロジェクトで使っている指示ファイル（`AGENTS.md`・`CLAUDE.md` など）に、次を書き足します。
+すでにある内容は変えません。指示ファイルがなければ、作ってよいかを利用者に尋ねます。書き足したことは、利用者に伝えます。
+
+```md
+## 異変探しテスト（anomalyhunt）
+
+- 機能や画面を変えたら、`anomalyhunt/` のシナリオと、`anomalyhunt.config.mjs` の `features` も見直す。
+- シナリオや設定を書く前に、`npx anomalyhunt guide` で表示される説明書を読む。
+- 書いたら、`npx anomalyhunt check` と `npx anomalyhunt <項番> --speed 4 --exit` で確かめる。
+```
 
 ## 設定
 

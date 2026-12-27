@@ -1,0 +1,25 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { AbortError } from './errors.js';
+
+const ROOT = new URL('../../', import.meta.url);
+/** 説明書の話題と、表示するファイル。guide/ に文書を足したら、ここにも足します。 */
+export const TOPICS: Record<string, { about: string; files: string[] }> = {
+  start: { about: '始め方と、守ること（省略したときはこれ）', files: ['guide/README.md'] },
+  scenarios: { about: 'シナリオの書き方、使える操作と判定', files: ['guide/scenarios.md'] },
+  coverage: { about: '機能の一覧と対応表', files: ['guide/coverage.md'] },
+  storage: { about: 'テスト専用のストレージとリセット', files: ['guide/storage.md'] },
+  stubs: { about: '外部サービスの切り替えとスタブ', files: ['guide/stubs.md'] },
+  sample: { about: '動く見本（仕様・設定・シナリオ）', files: ['sample/SPEC.md', 'sample/anomalyhunt.config.mjs', 'sample/scenarios/1-notes.scenario.mjs', 'sample/scenarios/2-settings.scenario.mjs', 'sample/scenarios/3-quote.scenario.mjs'] },
+};
+
+/** 説明書の本文。ファイルを開けないエージェントにも届くように、場所ではなく中身を返します。 */
+export async function readGuide(topic = 'start'): Promise<string> {
+  const t = Object.hasOwn(TOPICS, topic) ? TOPICS[topic] : undefined;
+  if (!t) throw new AbortError(`説明書に「${topic}」はありません`, Object.entries(TOPICS).map(([k, v]) => `npx anomalyhunt guide ${k} … ${v.about}`));
+  const parts = await Promise.all(t.files.map(async (f) => {
+    const url = new URL(f, ROOT);
+    return `[ファイル: ${fileURLToPath(url)}]\n\n${(await readFile(url, 'utf8')).trimEnd()}`;
+  }));
+  return parts.join('\n\n');
+}
