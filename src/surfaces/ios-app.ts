@@ -15,7 +15,7 @@ import { dedicatedDevice, freePort, showSimulator, simctl, simulatorPreflight, s
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
 import { webRoles } from './ios-web.js';
-import { nest, textOf, type TreeFound, type UiNode } from './tree.js';
+import { nest, showsInTree, textOf, webDialog, type TreeFound, type UiNode } from './tree.js';
 
 /** iOS は、空の欄の値として、プレースホルダーを返すことがある。区別できないものに印を付け、入力欄に順番を振る */
 export function markFields(roots: UiNode[]): UiNode[] {
@@ -149,6 +149,8 @@ export class IosAppSurface extends NativeSurface {
   }
   protected override async pickWheel(text: string) { return this.ask<boolean>('wheel', { text }).catch(() => false); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }
+  /** 画像には画面全体が写るので、シートや警告の後ろと、アプリに重なる OS の表示（通知など）も確かめる。確かめられなければ、見えているとみなす */
+  override async shows(texts: string[]) { try { const all = await this.ask<UiNode[] | null>('screen'), roots = await this.tree(); return !all || webDialog(roots) || showsInTree([...roots, ...all], texts); } catch { return true; } }
   async screenshot() {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
     try { const f = path.join(dir, 's.png'); await simctl('io', this.device.udid, 'screenshot', f); return await readFile(f); } finally { await rm(dir, { recursive: true, force: true }); }

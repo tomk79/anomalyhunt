@@ -2,9 +2,28 @@ import Network
 import XCTest
 
 /// シミュレーターの中で動く操作役。1行の JSON で命令を受け、1行の JSON で答えます。
-/// アプリには何も入れず、XCUITest の公開された機能だけを使います。
+/// アプリには何も入れず、XCUITest の公開された機能だけを使います。例外は、画像に写るものを確かめる `Behind` だけです。
 final class Runner: XCTestCase {
-  private typealias Attributes = [XCUIElement.AttributeName: Any]
+  /// XCUITest は、シートや警告が出ると、その後ろを木から黙って省く。暗くなっても見えているので、画像を残してよいかの判断には足りない。
+  /// 公開された方法では、省かれたことも分からないため、読む間だけ、省かない指定を内部の設定に加える。
+  /// 指定が使われなかったとき（Xcode が変わったときなど）は nil を返し、呼び出した側は「見えている」とみなす
+  private enum Behind {
+    nonisolated(unsafe) static var on = false; nonisolated(unsafe) static var used = false
+    static let ready: Bool = {
+      let name = NSSelectorFromString("defaultParameters"); typealias Original = @convention(c) (AnyObject, Selector) -> NSDictionary?
+      guard let c = NSClassFromString("XCAXClient_iOS"), let m = class_getInstanceMethod(c, name) else { return false }
+      let original = unsafeBitCast(method_getImplementation(m), to: Original.self)
+      let block: @convention(block) (AnyObject) -> NSDictionary? = { me in
+        guard on, let d = original(me, name)?.mutableCopy() as? NSMutableDictionary else { return original(me, name) }
+        used = true; d["snapshotKeyHonorModalViews"] = false; return d
+      }
+      method_setImplementation(m, imp_implementationWithBlock(block)); return true
+    }()
+    static func read(_ body: () throws -> Attributes) rethrows -> Attributes? {
+      guard ready else { return nil }; on = true; used = false; defer { on = false }; let d = try body(); return used ? d : nil
+    }
+  }
+  typealias Attributes = [XCUIElement.AttributeName: Any]
   private let lock = NSLock()
   private var jobs: [([String: Any], (Data) -> Void)] = []
   private var finished = false
@@ -88,6 +107,9 @@ final class Runner: XCTestCase {
       wheel.adjust(toPickerWheelValue: r["text"] as? String ?? ""); return true
     case "open": // OS に開かせると「アプリで開きますか」と尋ねられる。アプリを指定して開けば、尋ねられない
       guard #available(iOS 16.4, *), let url = URL(string: r["url"] as? String ?? "") else { return false }; app.open(url); return true
+    case "screen": // 画像に写りうるもの全部。前面の表示の後ろと、通知など OS の表示も含める。確かめられなければ null
+      guard let own = try Behind.read({ try app.snapshot().dictionaryRepresentation }), let os = try Behind.read({ try self.springboard.snapshot().dictionaryRepresentation }) else { return nil }
+      return [node(own), node(os)]
     case "home": XCUIDevice.shared.press(.home); return nil
     default: throw NSError(domain: "anomalyhunt", code: 1, userInfo: [NSLocalizedDescriptionKey: "知らない命令です"])
     }

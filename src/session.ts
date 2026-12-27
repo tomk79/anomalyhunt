@@ -333,9 +333,9 @@ export class Session {
     const secrets = [...this.secrets ?? []];
     try {
       const visible = async () => secrets.length > 0 && await surface.shows(secrets);
-      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、その候補を出しうるキーボードが開いているため' };
+      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、見えていないことを確かめられないため（キーボードやダイアログが開いているときなど）' };
       const shot = await surface.screenshot();
-      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、その候補を出しうるキーボードが開いているため' };
+      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、見えていないことを確かめられないため（キーボードやダイアログが開いているときなど）' };
       return { shot };
     } catch { return { shot: null, reason: secrets.length ? '伏せる値が写らないことを確かめられなかったため' : '撮影できなかったため' }; }
   }

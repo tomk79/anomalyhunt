@@ -154,6 +154,8 @@ export function findInTree(roots: UiNode[], target: SurfaceTarget): TreeFound[] 
 }
 
 /** 伏せる値が見えているか。キーボードの変換や予測の候補は読めないことがあるので、出ている間は、見えているとみなす。表記の違いを除いて比べる（ウェブの画面の in-page.ts と同じ考え方） */
+/** ウェブの画面の中で、ダイアログが開いているか。WebKit は、開いている間、その後ろを部品として伝えない */
+export const webDialog = (roots: UiNode[]) => { const all = flatten(roots); return all.some((e) => e.n.role === 'dialog' && solid(e.n) && above(e, (a) => a.n.role === 'webview')); };
 export function showsInTree(roots: UiNode[], texts: string[]): boolean {
   const base = (x: string) => x.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu, ''); const bare = (x: string) => base(x).replace(/[\p{P}\p{S}]/gu, '');
   const has = (text: string, part: string) => !!part && text.includes(part);

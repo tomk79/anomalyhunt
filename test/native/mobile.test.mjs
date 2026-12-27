@@ -18,6 +18,10 @@ async function framePosition(t, name) {
   const green = (x, y) => { const [r, g, b] = img.at(Math.round((x - w.bounds.x) * k), Math.round((y - w.bounds.y) * k)); return g > 100 && r < 110 && b < 110; };
   const cx = at.x + at.width / 2, cy = at.y + at.height / 2, d = 3; const edges = (e) => [green(at.x + e, cy), green(at.x + at.width - e, cy), green(cx, at.y + e), green(cx, at.y + at.height - e)];
   assert.deepEqual([edges(d), edges(-d)], [[true, true, true, true], [false, false, false, false]], `${path.basename(dir)}: ${JSON.stringify({ at, window: w.bounds })}`);
+  // ダイアログの後ろに見えているものは、画像には写るのに、部品としては伝わらない。それでも、ないとは答えない
+  const place = ['場所: ホーム'], none = ['画面にない文字']; assert.deepEqual([await s.shows(place), await s.shows(none)], [true, false]);
+  const [del] = await s.find({ role: 'button', name: '削除' }); await s.tap({ x: del.rect.x + del.rect.width / 2, y: del.rect.y + del.rect.height / 2 }); await delay(1500);
+  assert.equal((await s.find({ role: 'button', name: 'やめる' })).length, 1); assert.equal(await s.shows(place), true);
   if (name !== 'android') return;
   // 別のアプリに切り替わったら、その画面を製品の画面とみなさない。伏せる値も、ないとは答えない
   await s.adb.shell('am', 'start', '-W', '-a', 'android.settings.SETTINGS'); await delay(1500);

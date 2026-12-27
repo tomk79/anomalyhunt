@@ -10,7 +10,7 @@ import { changed, LIBRARY, snapshot } from '../platform/snapshot.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
-import { showsInTree, type TreeFound, type UiNode } from './tree.js';
+import { showsInTree, webDialog, type TreeFound, type UiNode } from './tree.js';
 
 const plist = async (file: string, key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', file])).stdout.trim();
 
@@ -92,8 +92,8 @@ export class MacAppSurface extends NativeSurface {
     if (await this.ask<boolean>('shown', { x: x + width / 2, y: y + height / 2, path: f.node.path, above: path?.length })) return found;
     return [{ ...f, inView: false, clips: [...f.clips, clip] }];
   }
-  /** 読み残しがあるか、ウィンドウが1つも読めなければ、映っているとみなす */
-  override async shows(texts: string[]) { try { const roots = await this.tree(true); return !roots.some((r) => r.role !== 'menubar') || showsInTree(roots, texts); } catch { return true; } }
+  /** 読み残しがあるか、ウィンドウが1つも読めないか、ウェブのダイアログの後ろを読めなければ、映っているとみなす */
+  override async shows(texts: string[]) { try { const roots = await this.tree(true); return !roots.some((r) => r.role !== 'menubar') || webDialog(roots) || showsInTree(roots, texts); } catch { return true; } }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
   async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y }); }

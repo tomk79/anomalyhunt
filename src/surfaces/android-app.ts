@@ -11,7 +11,7 @@ import { canCaptureScreen, run } from '../platform/mac.js';
 import { Rpc } from '../platform/rpc.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
-import { nest, type UiNode } from './tree.js';
+import { nest, showsInTree, webDialog, type UiNode } from './tree.js';
 
 /** アプリの途中に、OS が出す画面。許可・共有先・ファイルや写真の選択・サインイン。ほかのアプリ（設定・ブラウザなど）は、製品の画面とはみなさない */
 const OS_PARTS = new Set(['android', 'com.google.android.gms', 'com.android.credentialmanager', ...['permissioncontroller', 'packageinstaller', 'intentresolver', 'documentsui', 'providers.media.module', 'photopicker'].flatMap((n) => [`com.android.${n}`, `com.google.android.${n}`])]);
@@ -20,6 +20,11 @@ function contentSize(root: UiNode): [number, number] {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   const go = (n: UiNode) => { const [x, y, w, h] = n.rect; if ((n.name || n.text) && w * h > 0) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x + w); box[3] = Math.max(box[3], y + h); } n.children.forEach(go); };
   go(root); return box[2] > box[0] ? [box[2] - box[0], box[3] - box[1]] : [0, 0];
+}
+
+/** `dumpsys window windows` から、画面に出ているウィンドウの持ち主を取り出す。OS がいつも出している帯と、別に見るキーボードは除く */
+export function visibleWindows(dump: string): string[] {
+  return dump.split(/\n(?=\s*Window #\d+ )/).filter((b) => /^\s*Window #\d+ /.test(b) && b.match(/\bisVisible=(\w+)/)?.[1] !== 'false' && !/\bty=(NAVIGATION_BAR|NAVIGATION_BAR_PANEL|STATUS_BAR|INPUT_METHOD)\b/.test(b)).map((b) => b.match(/\bpackage=(\S+)/)?.[1] ?? '');
 }
 
 /** 専用エミュレーターに入れたアプリ（Capacitor・React Native・ネイティブ） */
@@ -98,6 +103,15 @@ export class AndroidAppSurface extends NativeSurface {
   /** キーボードが出ているときは、1回目はキーボードを閉じるだけになる */
   override async back() { if (await this.rpc.call<boolean>('keyboard')) { await this.rpc.call('key', { key: 'BACK' }); await delay(400); } await this.rpc.call('key', { key: 'BACK' }); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }
+  /** 画像には画面全体が写る。一方、操作役は、ダイアログの後ろに見えているウィンドウや、ウェブの画面のダイアログの後ろを読めない。
+   * 画面に出ているウィンドウを OS に尋ね、このアプリ以外のものか、読めていないものがあれば、見えているとみなす */
+  override async shows(texts: string[]) {
+    try {
+      const all = await this.rpc.call<UiNode[] | null>('screen'); if (!all || webDialog(all) || showsInTree(all, texts)) return true;
+      const out = visibleWindows(await this.adb.shell('dumpsys', 'window', 'windows')); const mine = all.filter((r) => r.package === this.id);
+      return !out.length || out.some((p) => p !== this.id) || out.length > mine.length;
+    } catch { return true; }
+  }
   async screenshot() { return this.adb.raw('screencap', '-p'); }
   async alive() { return this.rpc.alive && this.rpc.call('ping', {}, 5000).then(() => true, () => false); }
   async close() {

@@ -67,6 +67,16 @@ public class Server extends Instrumentation {
         }
         return roots;
       }
+      case "screen": { // 画像に写りうるもの全部。通知など OS の表示も含める。中身を読めないウィンドウがあれば null
+        ui.setServiceInfo(ui.getServiceInfo()); // 手元に残った、前の画面の情報を捨てる
+        JSONArray roots = new JSONArray(); boolean unread = false;
+        for (AccessibilityWindowInfo w : ui.getWindows()) {
+          AccessibilityNodeInfo root = w.getRoot(); boolean ime = w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD;
+          if (root == null && !ime) { unread = true; continue; } if (root != null && getContext().getPackageName().contentEquals(String.valueOf(root.getPackageName()))) continue;
+          Rect b = new Rect(); w.getBoundsInScreen(b); if (ime) roots.put(new JSONObject().put("role", "keyboard").put("name", "").put("id", "").put("enabled", true).put("children", new JSONArray()).put("rect", new JSONArray(new int[] { b.left, b.top, b.width(), b.height() }))); else roots.put(node(root).put("package", String.valueOf(root.getPackageName())));
+        }
+        return unread ? JSONObject.NULL : roots;
+      }
       case "marker": {
         if (marker == null || marker.isDestroyed() || !marker.hasWindowFocus()) { Marker.shown = null; marker = startActivitySync(new android.content.Intent(getTargetContext(), Marker.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); }
         for (int i = 0; i < 50 && Marker.shown == null; i++) SystemClock.sleep(50);

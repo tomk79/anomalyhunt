@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MacAppSurface } from '../../dist/surfaces/mac-app.js';
+import { AndroidAppSurface } from '../../dist/surfaces/android-app.js';
+import { IosAppSurface } from '../../dist/surfaces/ios-app.js';
 import { webRoles } from '../../dist/surfaces/ios-web.js';
 import { clearStart, findInTree, nest, openArea, showsInTree, textOf } from '../../dist/surfaces/tree.js';
 
@@ -150,4 +152,21 @@ test('大きさが負の、隠れた一覧の上では、画面を送らない',
   const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const sent = []; s.scroll = async (a) => { sent.push(a.y); };
   s.tree = async () => [{ ...root({ ...n('', '', { sideways: true }), rect: [0, 640, 400, -144] }), rect: [0, 0, 400, 800] }, { ...n('keyboard', ''), rect: [0, 517, 400, 283] }];
   await s.seek({ text: 'ない' }); assert.ok(sent.length); assert.ok(sent.every((y) => y > 0 && y < 517), sent.join());
+});
+test('モバイルの画像には画面全体が写るので、ほかのウィンドウや、ダイアログの後ろに伏せる値が見えていても気づく', async () => {
+  const win = (name, p) => ({ ...root(n('text', name)), rect: [0, 0, 400, 800], package: p }); let all, dump;
+  const w = (i, p, ty = 'BASE_APPLICATION', visible = true) => `  Window #${i} Window{a${i} u0 ${p}/x}:\n    mOwnerUid=1 package=${p} appop=NONE\n    mAttrs={(0,0)(fillxfill) ty=${ty} fmt=OPAQUE}\n    isOnScreen=${visible}\n    isVisible=${visible}\n`;
+  const bars = w(0, 'com.android.systemui', 'NAVIGATION_BAR') + w(1, 'com.android.systemui', 'STATUS_BAR') + w(2, 'ime', 'INPUT_METHOD');
+  const a = new AndroidAppSurface({ kind: 'android-app', path: 'x.apk' }, '/'); a.id = 'app'; a.rpc = { call: async (op) => { assert.equal(op, 'screen'); return all; } }; a.adb = { shell: async () => `WINDOW MANAGER WINDOWS\n${dump}` };
+  const see = (list, text) => { all = list; dump = text; return a.shows(['ひみつ']); }; const app = win('メモ帳', 'app');
+  assert.equal(await see([app], bars + w(3, 'app') + w(4, 'other', 'BASE_APPLICATION', false)), false); assert.equal(await see([app, win('通知: ひみつ', 'com.android.systemui')], bars + w(3, 'app')), true);
+  assert.equal(await see([app], bars + w(3, 'app', 'APPLICATION') + w(4, 'app')), true, 'アプリ自身のダイアログの後ろ'); assert.equal(await see([app], bars + w(3, 'other') + w(4, 'app')), true, 'ほかのアプリ');
+  const web = { ...root(n('webview', '', {}, n('dialog', '確認', {}, n('button', 'はい')))), package: 'app' }; assert.equal(await see([web], bars + w(3, 'app')), true, 'ウェブのダイアログの後ろ');
+  assert.equal(await see([app], ''), true); assert.equal(await see(null, bars + w(3, 'app')), true, '読めないとき'); a.rpc = { call: async () => { throw new Error('x'); } }; assert.equal(await a.shows(['ひみつ']), true);
+  const i = new IosAppSurface({ kind: 'ios-app', path: 'x.app' }, '/'); let over; i.ask = async (op) => op === 'tree' ? [win('メモ帳')] : over && [win(over)];
+  over = '時計'; assert.equal(await i.shows(['ひみつ']), false); const ask = i.ask; i.ask = async (op) => op === 'tree' ? [root(n('webview', '', {}, n('', '', { value: '' }, n('', '確認, Webダイアログ', { value: '' }, n('button', 'はい')))))] : ask(op); assert.equal(await i.shows(['ひみつ']), true, 'ウェブのダイアログの後ろ'); i.ask = ask; over = '通知: ひみつ'; assert.equal(await i.shows(['ひみつ']), true); over = null; assert.equal(await i.shows(['ひみつ']), true);
+});
+test('macOS のウェブの画面でダイアログが開いている間は、後ろを読めないので、見えているとみなす', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let role; s.tree = async () => [{ ...root(n('webview', '', {}, n(role, '確認', {}, n('button', 'はい')))), role: 'window' }];
+  role = ''; assert.equal(await s.shows(['ひみつ']), false); role = 'dialog'; assert.equal(await s.shows(['ひみつ']), true);
 });
