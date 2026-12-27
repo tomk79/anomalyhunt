@@ -6,15 +6,13 @@ import type { MacAppTarget, Rect } from '../types.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
 import { canCaptureScreen, captureWindowPng, run } from '../platform/mac.js';
-import { changed, snapshot } from '../platform/snapshot.js';
+import { changed, LIBRARY, snapshot } from '../platform/snapshot.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
 import { showsInTree, type TreeFound, type UiNode } from './tree.js';
 
 const plist = async (file: string, key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', file])).stdout.trim();
-/** 普段のデータが置かれる場所。ここに触れたら、分けられていない */
-const LIBRARY = ['Application Support', 'WebKit', 'Caches', 'HTTPStorages', 'Containers', 'Preferences', 'Saved Application State'];
 
 /** macOS のアプリ（Tauri など）。ホームフォルダをテスト専用のものに差し替えて起動します。 */
 export class MacAppSurface extends NativeSurface {
@@ -87,12 +85,19 @@ export class MacAppSurface extends NativeSurface {
     // メニューバーは、開いている間だけ画面の一部として扱う
     return roots.filter((r) => r.role !== 'menubar' || r.children.some((c) => c.children.length));
   }
+  /** ウェブの画面のスクロール区画は、部品として伝わらない。親からはみ出しているものは、その場所に本当に映っているかを尋ねる */
+  protected override async seen(found: TreeFound[]) {
+    if (found.length !== 1 || !found[0].outside || !found[0].inView) return found;
+    const [f] = found, { x, y, width, height } = f.rect; const { clip, path } = f.outside!;
+    if (await this.ask<boolean>('shown', { x: x + width / 2, y: y + height / 2, path: f.node.path, above: path?.length })) return found;
+    return [{ ...f, inView: false, clips: [...f.clips, clip] }];
+  }
   /** 読み残しがあるか、ウィンドウが1つも読めなければ、映っているとみなす */
   override async shows(texts: string[]) { try { const roots = await this.tree(true); return !roots.some((r) => r.role !== 'menubar') || showsInTree(roots, texts); } catch { return true; } }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
   async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y }); }
-  protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('scroll', { x: from.x, y: (from.y + to.y) / 2, dy: to.y - from.y }); }
+  protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('scroll', { x: from.x, y: from.y, dx: to.x - from.x, dy: to.y - from.y }); }
   async type(text: string) { await this.ask('type', { text }); }
   async key(key: string, modifiers: string[]) { await this.ask('key', { key, modifiers }); }
   async menu(names: string[]) { await this.helper!.menu(this.child!.pid!, names); }
@@ -101,10 +106,10 @@ export class MacAppSurface extends NativeSurface {
   async toScreen(rect: Rect) { return rect; }
   async screenshot() { const [w] = await this.ask<{ id: number }[]>('windows'); if (!w) throw new Error('アプリのウィンドウがありません'); return captureWindowPng(w.id); }
   async alive() { return this.running && !!this.helper?.alive; }
-  async close() {
+  async close(): Promise<string | void> {
     await this.stop(); this.helper?.close();
     // もう中止はできないので、知らせるだけにする
-    if (!this.told) await this.untouched().catch((e) => { console.error(messageOf(e)); });
+    if (!this.told) return this.untouched().then(() => undefined, messageOf);
   }
 }
 /** .app の中の実行ファイル */

@@ -3,6 +3,8 @@ export class AbortError extends Error {
   override name = 'AbortError';
   constructor(message: string, /** 人が次にすること */ readonly hints: string[] = [], readonly kind: 'safety' | 'preflight' | 'setup' = 'setup') { super(message); }
 }
+/** アプリを起動する前なので、画面越しにはまだ確かめられないとき */
+export class NotStartedError extends Error { override name = 'NotStartedError'; }
 /** 自動判定の失敗 */
 export class CheckError extends Error { override name = 'CheckError'; }
 /** ページの切り替え中で、まだ答えられないとき。「対象がない」とは区別します */
@@ -10,6 +12,14 @@ export class BusyError extends Error { override name = 'BusyError'; constructor(
 /** 人がパネルで止めたとき */
 export class StopError extends Error { override name = 'StopError'; constructor() { super('停止しました'); } }
 
+/** 伏せると決めた値を、文から消します */
+export const maskWith = (secrets: Iterable<string>) => (s: string) => [...secrets].sort((a, b) => b.length - a.length).reduce((a, x) => a.replaceAll(x, '（伏せた値）'), s);
+/** 人に見せるところを、すべて伏せます。アプリの出力は、次にすることの欄に入ります */
+export function maskError<T extends Error>(e: T, mask: (s: string) => string): T {
+  e.message = mask(e.message); if (e.stack) e.stack = mask(e.stack);
+  if (e instanceof AbortError) (e.hints as string[]).splice(0, Infinity, ...e.hints.map(mask));
+  return e;
+}
 export const messageOf = (e: unknown): string => e instanceof Error ? e.message : String(e);
 
 export function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {

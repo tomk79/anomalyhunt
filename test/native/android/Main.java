@@ -39,6 +39,12 @@ public class Main extends Activity {
     c.setAccessibilityDelegate(new View.AccessibilityDelegate() { @Override public void onInitializeAccessibilityNodeInfo(View h, AccessibilityNodeInfo i) { super.onInitializeAccessibilityNodeInfo(h, i); i.setViewIdResourceName("jp.tomk79.anomalyhunt.fixture:id/color"); } });
     TextView ct = text(all, ""); c.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() { public void onItemSelected(AdapterView<?> p, View v, int i, long id) { ct.setText("いまの色: " + colors[i]); } public void onNothingSelected(AdapterView<?> p) {} });
     button(all, "許可を求める", () -> requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 1)); permission = text(all, "許可の状態: 未確認");
+    TextView pc = text(all, "暗証は 0 文字"); EditText pin = new EditText(this); pin.setHint("暗証"); pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD); all.addView(pin, new LinearLayout.LayoutParams(-1, -2));
+    pin.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence q, int a, int c, int d) {} public void onTextChanged(CharSequence q, int a, int c, int d) { pc.setText("暗証は " + q.length() + " 文字"); } public void afterTextChanged(android.text.Editable q) {} });
+    TextView ch = text(all, "選んだ札: 0"); HorizontalScrollView hs = new HorizontalScrollView(this); all.addView(hs); LinearLayout hr = row(hs); for (int i = 1; i <= 20; i++) { int k = i; button(hr, "札 " + i, () -> ch.setText("選んだ札: " + k)); }
+    StringBuilder b30 = new StringBuilder(); for (int i = 1; i <= 30; i++) b30.append(i > 1 ? "\n" : "").append(i).append("行目の長い文");
+    TextView lc = text(all, "長い文は " + b30.length() + " 文字"); EditText lo = new EditText(this); lo.setHint("長い文"); lo.setText(b30); lo.setMaxLines(3); all.addView(lo, new LinearLayout.LayoutParams(-1, -2));
+    lo.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence q, int a, int c, int d) {} public void onTextChanged(CharSequence q, int a, int c, int d) { lc.setText("長い文は " + q.length() + " 文字"); } public void afterTextChanged(android.text.Editable q) {} });
     for (int i = 1; i <= 40; i++) text(all, "行 " + i);
     show(); link(getIntent());
   }

@@ -1,7 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFile, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
+import path from 'node:path';
 import type { AppLaunch, ServiceMode } from '../types.js';
 import { AbortError, StopError, delay } from './errors.js';
+import { workDir } from './storage.js';
 
 const listening = (host: string, port: number) => new Promise<boolean>((resolve) => {
   const s = connect({ host, port, timeout: 1000 });
@@ -45,15 +48,28 @@ export class AppProcess {
   }
 }
 
+/** 強制終了でビルドだけが残ることがある。同じ成果物に同時に書かせない */
+export async function assertNoBuild(dir: string) {
+  const note = path.join(await workDir(dir), 'build.pid'); const text = await readFile(note, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+  if (text === null) return; const pid = Number(text);
+  if (!Number.isInteger(pid) || pid < 2) throw new AbortError('前回のビルドが終わったかどうかを確かめられないため、中止しました', [`ビルドが動いていなければ、このファイルを削除してください: ${note}`], 'safety');
+  let on = true; try { process.kill(-pid, 0); } catch (e: any) { on = e.code === 'EPERM'; }
+  if (on) throw new AbortError('前回のビルドが、まだ動いています', ['終わるまで待ってから、もう一度実行してください', `止めるとき: kill -- -${pid}`, `ビルドが動いていなければ、このファイルを削除してください: ${note}`], 'safety');
+  await rm(note, { force: true });
+}
 /** アプリをビルドします。止められたら、始めたビルドも止めます。 */
 export async function runBuild(command: string, cwd: string, env: Record<string, string>, stopping: () => boolean) {
-  const child = spawn(command, { shell: true, detached: true, cwd, env: { ...process.env, ...env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  await assertNoBuild(cwd); const note = path.join(await workDir(cwd), 'build.pid');
+  // 控えは、ビルドを始める前に、ビルドする側のプロセスが自分で書く。こちらがいつ強制終了しても、控えのないビルドは動かない
+  const child = spawn('/bin/sh', ['-c', 'printf %s $$ > "$1.new" && mv -f "$1.new" "$1" || exit 97; exec /bin/sh -c "$2"', 'sh', note, command], { detached: true, cwd, env: { ...process.env, ...env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '', failed = ''; for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log = (log + d).slice(-4000); }); child.once('error', (e) => { failed = e.message; });
   const kill = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* 終わっている */ } };
   for (const until = Date.now() + 1_800_000; child.exitCode === null && child.signalCode === null && !failed; await delay(200)) {
-    if (stopping()) { kill(); throw new StopError(); }
-    if (Date.now() > until) { kill(); throw new AbortError('アプリのビルドが、30分以内に終わりませんでした', [`コマンド: ${command}`]); }
+    if (stopping()) { kill(); await rm(note, { force: true }); throw new StopError(); }
+    if (Date.now() > until) { kill(); await rm(note, { force: true }); throw new AbortError('アプリのビルドが、30分以内に終わりませんでした', [`コマンド: ${command}`]); }
   }
+  if (child.exitCode === 97 && !await readFile(note).catch(() => null)) throw new AbortError('ビルドの控えを書けなかったため、中止しました', [note, log.trim()]);
+  await rm(note, { force: true });
   if (failed || child.exitCode !== 0) throw new AbortError('アプリのビルドに失敗しました', [`コマンド: ${command}`, failed, log.trim().split('\n').slice(-12).join('\n')]);
 }
 

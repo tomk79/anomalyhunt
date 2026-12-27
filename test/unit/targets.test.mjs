@@ -4,7 +4,7 @@ import { appStorage, browserStorage, item } from '../../dist/index.js';
 import { checkFeatures } from '../../dist/core/load.js';
 import { checkTargets, destination } from '../../dist/core/targets.js';
 import { AbortError } from '../../dist/core/errors.js';
-import { FakeSurface, fakeUi, makeSession, results, session, tempDir } from '../helper.mjs';
+import { FakeSurface, fakeUi, freePort, makeSession, results, session, tempDir } from '../helper.mjs';
 
 const app = appStorage({ reason: 'テスト' }), web = browserStorage({ reason: 'テスト' });
 const config = (targets, more = {}) => ({ name: 'x', storage: app, targets, ...more });
@@ -57,6 +57,28 @@ test('画面越しにしか確かめられない保存先では、起動した�
   const seen = []; const storage = { kind: 'custom', name: 'x', env: { A: '1' }, open: async () => ({ dir: '', marker: 'm', env: { A: '1' }, browserOnly: false, readMarker: async () => 'm', seenByApp: async ({ screen }) => { seen.push(!!screen); return await screen.shows('押す') ? 'm' : 'ちがう'; }, reset: async () => { seen.push('reset'); } }) };
   const surface = new FakeApp(); surface.find = async (q) => (q.text ?? q.any) === '押す' ? [{ rect: { x: 1, y: 1, width: 9, height: 9 }, inView: true, disabled: false }] : [];
   const { s, ui } = await run(t, [look('1-1')], surface, { storage }); await s.handle({ type: 'start', selectors: ['all'] }); await ui.until((x) => x.phase === 'finished'); assert.deepEqual(seen, [true, 'reset']);
+});
+test('開発サーバーを使うアプリでも、画面越しの確認は起動した後に行い、URL での確認は起動の前にも行う', async (t) => {
+  const make = (seenByApp) => ({ kind: 'custom', name: 'x', env: {}, open: async () => ({ dir: '', marker: 'm', env: {}, browserOnly: false, readMarker: async () => 'm', seenByApp, reset: async () => {} }) });
+  const go = async (port, seenByApp) => { const url = `http://127.0.0.1:${port}/`; const surface = new FakeApp(); const find = surface.find.bind(surface); surface.find = (q) => find(q.text ? { any: q.text } : q); const { s, ui } = await run(t, [look('1-1')], surface, { app: { dev: { url, command: `node -e "require('http').createServer((q,r)=>r.end('z')).listen(${port},'127.0.0.1')"` } }, targets: { dev: { kind: 'electron', app: 'dev' } }, storage: make(seenByApp) }); await s.handle({ type: 'start', selectors: ['all'] }); return { surface, last: await ui.until((x) => ['finished', 'aborted'].includes(x.phase)) }; };
+  const a = await go(await freePort(), async ({ screen }) => await screen.shows('押す') ? 'm' : 'ちがう'); assert.equal(a.last.phase, 'finished', a.last.problem?.message);
+  const b = await go(await freePort(), async ({ url }) => (await fetch(url)).text()); assert.equal(b.last.phase, 'aborted'); assert.ok(!b.surface.log.includes('launch'));
+});
+test('起動し直しでつまずいたときの、アプリの出力からも、伏せた値を消す', async (t) => {
+  const surface = new FakeApp(); surface.restart = async () => { throw new AbortError('起動せずに終わりました ひみつの言葉', ['出力: ひみつの言葉 が不正です']); };
+  const { s, ui } = await run(t, [item('1-1', 'x', async (t) => { await t.step('入れる', '残る', async () => { await t.fill('欄', 'ひみつの言葉', { secret: true }); await t.restart(); }); })], surface);
+  await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => v.phase === 'aborted'); assert.match(x.problem.hints[0], /出力: （伏せた値）/); assert.doesNotMatch(JSON.stringify(ui.states), /ひみつの言葉/);
+});
+test('次の項目の準備でつまずいたときも、前の項目で伏せた値を出さない', async (t) => {
+  const surface = new FakeApp(); let n = 0; const begin = surface.begin; surface.begin = async (s) => { if (++n === 2) throw new AbortError('起動せずに終わりました', ['ひみつの言葉']); return begin(s); };
+  const { s, ui } = await run(t, [item('1-1', 'x', async (t) => { await t.step('入れる', '残る', () => t.fill('欄', 'ひみつの言葉', { secret: true })); }), look('1-2')], surface);
+  await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => v.phase === 'aborted'); assert.deepEqual(x.problem.hints, ['（伏せた値）']);
+});
+test('前の項目で伏せた値が、別の項目の失敗の文や、終わるときの知らせに出ない', async (t) => {
+  const surface = new FakeApp(); surface.close = async () => '書き換わりました（/x/ひみつの言葉.txt）'; const { s, ui } = await run(t, [item('1-1', 'x', async (t) => { await t.step('入れる', '残る', () => t.fill('欄', 'ひみつの言葉', { secret: true })); }), item('1-2', 'y', async (t) => { await t.step('見る', '違う', () => t.seeValue('欄', 'べつ')); })], surface);
+  const said = []; t.mock.method(console, 'error', (x) => said.push(x));
+  await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => v.phase === 'failed'); assert.match(x.problem.message, /（伏せた値）/); await s.close();
+  assert.deepEqual(said, ['書き換わりました（/x/（伏せた値）.txt）']); assert.doesNotMatch(JSON.stringify(ui.states), /ひみつの言葉/);
 });
 test('--view と --target の取り違えを知らせる', async (t) => {
   const dir = await tempDir(t); const p = { dir, config: config({ dev: { kind: 'electron' } }), categories: [] };

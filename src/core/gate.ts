@@ -35,10 +35,11 @@ export class Gate {
       this.waiters.push(() => { clearTimeout(timer); resolve(); });
     });
   }
-  /** 一時停止中なら、再開まで待ちます */
-  async pass() {
-    while (this.mode === 'pause' && !this.stopped) await this.wait();
+  /** 一時停止中なら、再開まで待ちます。待ったかどうかを返します */
+  async pass(): Promise<boolean> {
+    let waited = false; while (this.mode === 'pause' && !this.stopped) { waited = true; await this.wait(); }
     if (this.stopped) throw new StopError();
+    return waited;
   }
   /** 速度に応じた待ち。途中の一時停止や速度の変更が、すぐに効きます。 */
   async sleep(ms: number) {

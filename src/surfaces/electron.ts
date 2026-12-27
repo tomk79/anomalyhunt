@@ -40,18 +40,41 @@ export class ElectronSurface extends WebSurface {
       process.once('exit', this.kill);
       this.pid = await this.app.evaluate(() => process.pid);
       this.app.on('window', (p) => this.watch(p)); this.app.windows().forEach((p) => this.watch(p));
-      const page = await this.app.firstWindow({ timeout: 30_000 }); await page.waitForLoadState('load');
+      await this.order(); const first = await this.app.firstWindow({ timeout: 30_000 }); await first.waitForLoadState('load');
+      // 準備ができてから表示するアプリがある。出てこなければ、最初のウィンドウを出す
+      for (const until = Date.now() + 10_000; !await this.page().then(() => true, () => false); await delay(100)) if (Date.now() > until) { await (await this.app.browserWindow(first)).evaluate((w) => w.show()); break; }
+      await (await this.page()).waitForLoadState('load');
     } catch (e) {
       await this.halt();
       throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
     }
     const { x, y } = this.options.area;
-    await (await this.app.browserWindow(this.page)).evaluate((w: any, at) => { w.setPosition(at.x, at.y); w.show(); w.focus(); }, { x: Math.round(x), y: Math.round(y) });
+    await (await this.app.browserWindow(await this.page())).evaluate((w: any, at) => { w.setPosition(at.x, at.y); w.show(); w.focus(); }, { x: Math.round(x), y: Math.round(y) });
     if (start !== '/') await this.open(this.appUrl ? new URL(start, this.appUrl).href : start);
   }
   private watch(p: Page) { p.on('dialog', (d) => { if (d.type() === 'beforeunload') return void d.accept().catch(() => {}); this.unsupported = `画面の中の ${d.type()}「${d.message()}」が開きました（操作できないため、閉じました）`; void d.dismiss().catch(() => {}); }); }
-  /** いちばん新しく開いた、閉じられていないウィンドウ */
-  private get page(): Page { const p = this.app?.windows().filter((w) => !w.isClosed()).at(-1); if (!p) throw new CheckError('アプリのウィンドウがありません'); return p; }
+  /** 表示されているウィンドウのうち、最後に開いたか、手前に来たもの。閉じる代わりに隠すアプリもあるので、開いた順だけでは決めない */
+  private async page(): Promise<Page> {
+    const app = this.app; if (!app) throw new CheckError('アプリが終了しました');
+    const at = new Map(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => [w.id, (globalThis as any).anomalyhuntOrder?.get(w.id) ?? 0] as [number, number])));
+    let best: Page | undefined, most = -1;
+    for (const p of app.windows()) {
+      if (p.isClosed()) continue;
+      if (!this.ids.has(p)) { const id = await app.browserWindow(p).then((h) => h.evaluate((w) => w.id)).catch(() => 0); if (id) this.ids.set(p, id); }
+      const k = at.get(this.ids.get(p) ?? 0); if (k !== undefined && k > most) { most = k; best = p; }
+    }
+    if (!best) throw new CheckError('アプリのウィンドウが、画面に出ていません'); return best;
+  }
+  private ids = new WeakMap<Page, number>();
+  /** ウィンドウが開いた順と、手前に来た順を、アプリの側で数えます */
+  private order() {
+    return this.app!.evaluate(({ app, BrowserWindow }) => {
+      const at = new Map<number, number>(); let n = 0; (globalThis as any).anomalyhuntOrder = at; const up = (w: { id: number }) => { at.set(w.id, ++n); };
+      for (const w of BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id)) { up(w); w.on('show', () => up(w)); }
+      const f = BrowserWindow.getFocusedWindow(); if (f) up(f);
+      app.on('browser-window-created', (_e, w) => { up(w); w.on('show', () => up(w)); }); app.on('browser-window-focus', (_e, w) => up(w));
+    });
+  }
   private guard() { if (this.unsupported) { const m = this.unsupported; this.unsupported = undefined; throw new CheckError(m); } }
 
   async verifyIsolation() {
@@ -75,7 +98,7 @@ export class ElectronSurface extends WebSurface {
   }
   protected async runInPage(args: Parameters<typeof inPage>) {
     this.guard();
-    return this.page.evaluate(`(${inPage})(...${JSON.stringify(args)})`).catch((e) => { throw /context was destroyed|Cannot find context|has been closed/.test(messageOf(e)) ? new BusyError() : e; });
+    return (await this.page()).evaluate(`(${inPage})(...${JSON.stringify(args)})`).catch((e) => { throw /context was destroyed|Cannot find context|has been closed/.test(messageOf(e)) ? new BusyError() : e; });
   }
   override async find(target: SurfaceTarget): Promise<Found[]> {
     const open = await this.dialogs();
@@ -89,34 +112,34 @@ export class ElectronSurface extends WebSurface {
   async tap({ x, y }: { x: number; y: number }, signal?: AbortSignal, found?: Found) {
     const node = (found as TreeFound | undefined)?.node;
     if (node) { if (signal?.aborted) throw new StopError(); await this.helper!.call('tap', { pid: this.pid, x, y }); return; }
-    this.guard(); const page = this.page; await page.mouse.move(x, y, { steps: 12 });
+    this.guard(); const page = await this.page(); await page.mouse.move(x, y, { steps: 12 });
     if (signal?.aborted) throw new StopError();
     await page.mouse.click(x, y, { delay: 60 });
   }
-  async longPress({ x, y }: { x: number; y: number }, seconds: number) { const { mouse } = this.page; await mouse.move(x, y); await mouse.down(); await delay(seconds * 1000); await mouse.up(); }
-  async drag(from: { x: number; y: number }, to: { x: number; y: number }) { const { mouse } = this.page; await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }
+  async longPress({ x, y }: { x: number; y: number }, seconds: number) { const { mouse } = await this.page(); await mouse.move(x, y); await mouse.down(); await delay(seconds * 1000); await mouse.up(); }
+  async drag(from: { x: number; y: number }, to: { x: number; y: number }) { const { mouse } = await this.page(); await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }
   /** OS のダイアログの入力欄には、画面の中のキー入力は届かない */
   override async clearFocused(found?: Found) {
     this.inDialog = !!(found as TreeFound | undefined)?.node; if (!this.inDialog) return super.clearFocused();
     if (found?.secret || found?.value) await this.helper!.call('clear', { pid: this.pid });
   }
-  async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text }); else await this.page.keyboard.type(text); }
+  async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text }); else await (await this.page()).keyboard.type(text); }
   async key(key: string, modifiers: string[]) {
     // アプリのメニューに割り当てたショートカットは、OS からのキー入力でないと届かない
-    if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else await this.page.keyboard.press(key);
+    if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else await (await this.page()).keyboard.press(key);
   }
   async menu(names: string[]) { await this.helper!.menu(this.pid, names); }
-  async open(url: string) { if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('この実行先は開発サーバーを使わないので、start と t.open でページを指定できません。画面の操作で進んでください'); await this.page.goto(url, { waitUntil: 'load', timeout: 30_000 }); }
-  async back() { await this.page.goBack({ waitUntil: 'load' }); }
-  async reload() { await this.page.reload({ waitUntil: 'load' }); }
+  async open(url: string) { if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('この実行先は開発サーバーを使わないので、start と t.open でページを指定できません。画面の操作で進んでください'); await (await this.page()).goto(url, { waitUntil: 'load', timeout: 30_000 }); }
+  async back() { await (await this.page()).goBack({ waitUntil: 'load' }); }
+  async reload() { await (await this.page()).reload({ waitUntil: 'load' }); }
   async toScreen(rect: Rect, found?: Found) {
     if ((found as TreeFound | undefined)?.node) return rect;
-    const b = await (await this.app!.browserWindow(this.page)).evaluate((w: any) => w.isMinimized() ? null : w.getContentBounds()) as Rect | null;
+    const b = await (await this.app!.browserWindow(await this.page())).evaluate((w: any) => w.isMinimized() ? null : w.getContentBounds()) as Rect | null;
     return b && { x: b.x + rect.x, y: b.y + rect.y, width: rect.width, height: rect.height };
   }
   async screenshot() {
     if ((await this.dialogs()).length) { const [w] = await this.helper!.call<{ id: number }[]>('windows', { pid: this.pid }); if (w) return captureWindowPng(w.id).catch((e) => { throw new Error(`OS のダイアログが開いている間の画像には、「画面収録」の権限が要ります（${messageOf(e)}）`); }); }
-    return this.page.screenshot();
+    return (await this.page()).screenshot();
   }
   async settle() { this.guard(); }
   async alive() { return !!this.app && this.app.windows().length > 0 && !!this.helper?.alive; }

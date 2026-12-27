@@ -80,11 +80,14 @@ final class Runner: XCTestCase {
     case "drag": point("x", "y").press(forDuration: r["hold"] as? Double ?? 0.05, thenDragTo: point("toX", "toY"), withVelocity: .default, thenHoldForDuration: 0.1); return nil
     case "type": app.typeText(r["text"] as? String ?? ""); return nil
     case "clear":
-      // 末尾へ移ってから消す。選択のメニューは、出方が画面によって違うため使わない
+      // 押した場所は、長い文の途中かもしれない。Cmd+↓ で末尾へ移ってから消す。選択のメニューは、出方が画面によって違うため使わない
+      if #available(iOS 15.0, *) { app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: .command) }
       app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: r["count"] as? Int ?? 0)); return nil
     case "wheel":
       let wheel = app.pickerWheels.firstMatch; guard wheel.waitForExistence(timeout: 2) else { return false }
       wheel.adjust(toPickerWheelValue: r["text"] as? String ?? ""); return true
+    case "open": // OS に開かせると「アプリで開きますか」と尋ねられる。アプリを指定して開けば、尋ねられない
+      guard #available(iOS 16.4, *), let url = URL(string: r["url"] as? String ?? "") else { return false }; app.open(url); return true
     case "home": XCUIDevice.shared.press(.home); return nil
     default: throw NSError(domain: "anomalyhunt", code: 1, userInfo: [NSLocalizedDescriptionKey: "知らない命令です"])
     }
@@ -97,6 +100,7 @@ final class Runner: XCTestCase {
     if let v = d[.value] { out["value"] = v as? String ?? "\(v)" }
     if let p = d[.placeholderValue] as? String { out["placeholder"] = p }
     if type == .secureTextField { out["secret"] = true }
+    if [.scrollView, .table, .collectionView].contains(type) { out["clips"] = true }
     out["children"] = (d[.children] as? [Attributes] ?? []).map(node)
     return out
   }

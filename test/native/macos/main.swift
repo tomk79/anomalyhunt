@@ -10,11 +10,14 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
 }
 let page = """
 <!doctype html><html lang="ja"><meta charset="utf-8"><style>body{font:16px sans-serif;margin:24px}li{margin:8px 0}</style><h1>メモ帳</h1><p>場所: ホーム</p>
-<label>メモの内容 <input id="i"></label> <button id="b">追加</button><ul id="l"></ul><p id="c"></p>
-<label><input type="checkbox" id="n">知らせる</label><p id="nt">知らせません</p><select id="color" aria-label="色"><option>青<option>赤<option>緑</select><p id="ct">いまの色: 青</p><div id="rows"></div>
+<label>メモの内容 <input id="i" placeholder="メモの内容"></label> <button id="b">追加</button><ul id="l"></ul><p id="c"></p>
+<label><input type="checkbox" id="n">知らせる</label><p id="nt">知らせません</p><select id="color" aria-label="色"><option>青<option>赤<option>緑</select><p id="ct">いまの色: 青</p><p id="pc">暗証は 0 文字</p><label>暗証 <input type="password" id="pin"></label><p id="sc">選んだ札: 0</p><div id="cards" style="overflow-x:auto;white-space:nowrap;width:400px"></div><p id="lc"></p><label>長い文 <textarea id="lo" rows="3"></textarea></label><div id="rows"></div>
 <script>const $=(x)=>document.getElementById(x);const read=()=>JSON.parse(localStorage.notes??'["本を返す","電球を買う"]');const save=(n)=>{localStorage.notes=JSON.stringify(n);show()};
 const show=()=>{$('l').replaceChildren(...read().map((t)=>{const li=document.createElement('li');li.textContent=t+' ';const b=document.createElement('button');b.textContent='削除';b.onclick=async()=>{if(await webkit.messageHandlers.ask.postMessage(t))save(read().filter((x)=>x!==t))};li.append(b);return li}));$('c').textContent=read().length+' 件'};
 $('b').onclick=()=>{save([$('i').value,...read()]);$('i').value=''};$('n').onchange=()=>{$('nt').textContent=$('n').checked?'知らせます':'知らせません'};$('color').onchange=()=>{$('ct').textContent='いまの色: '+$('color').value};
+for(let i=1;i<21;i++)$('cards').append(Object.assign(document.createElement('button'),{textContent:'札 '+i,onclick:()=>{$('sc').textContent='選んだ札: '+i}}));
+$('lo').value=Array.from({length:30},(_,i)=>(i+1)+'行目の長い文').join('\\n');$('lo').oninput=()=>{$('lc').textContent='長い文は '+$('lo').value.length+' 文字'};$('lo').oninput();
+$('pin').oninput=()=>{$('pc').textContent='暗証は '+$('pin').value.length+' 文字'};
 for(let i=1;i<41;i++)$('rows').append(Object.assign(document.createElement('p'),{textContent:'行 '+i}));show()</script></html>
 """
 // ホームフォルダの差し替えに従わず、普段の場所に書くアプリの代わり

@@ -7,7 +7,7 @@ import type { Rect } from '../types.js';
 import { AbortError, BusyError, CheckError, StopError, delay, isAlive, messageOf } from '../core/errors.js';
 import { claim } from '../platform/claim.js';
 import { DeviceWindow } from '../platform/device-window.js';
-import { canCaptureScreen, run, type MacWindow } from '../platform/mac.js';
+import { canCaptureScreen, run, userTemp, type MacWindow } from '../platform/mac.js';
 import { inPage } from './in-page.js';
 import { WebSurface } from './web-surface.js';
 
@@ -48,16 +48,16 @@ export const freePort = () => new Promise<number>((resolve, reject) => {
 });
 
 /** 前回の異常終了で残った safaridriver があると、新しいセッションを作れない。控えと一致する、自分が起動したものだけを止める */
-const DRIVER_NOTE = path.join(os.tmpdir(), 'anomalyhunt-safaridriver.json');
+const driverNote = async () => path.join(await userTemp(), 'anomalyhunt-safaridriver.json');
 async function stopLeftoverDriver() {
   try {
-    const { pid, port, owner } = JSON.parse(await readFile(DRIVER_NOTE, 'utf8')) as { pid: number; port: number; owner: number };
+    const { pid, port, owner } = JSON.parse(await readFile(await driverNote(), 'utf8')) as { pid: number; port: number; owner: number };
     const { stdout } = await run('ps', ['-o', 'command=', '-p', String(pid)]);
     if (stdout.trim().endsWith(`safaridriver -p ${port}`)) {
       if (owner !== process.pid && isAlive(owner)) throw new AbortError('専用シミュレーターを、ほかの異変探しテストが使っています', [`先に、動いているほうを閉じてください（PID ${owner}）`], 'preflight');
       process.kill(pid); await delay(500); }
   } catch (e) { if (e instanceof AbortError) throw e; /* 控えがないか、すでに終わっている */ }
-  await rm(DRIVER_NOTE, { force: true });
+  await rm(await driverNote(), { force: true });
 }
 
 /** 専用シミュレーターを使う準備と権限を確かめます */
@@ -115,7 +115,7 @@ export class IosSimulatorSurface extends WebSurface {
     const port = await freePort();
     this.driver = spawn('safaridriver', ['-p', String(port)], { stdio: 'ignore' });
     process.once('exit', this.killDriver);
-    await writeFile(DRIVER_NOTE, JSON.stringify({ pid: this.driver.pid, port, owner: process.pid }));
+    await writeFile(await driverNote(), JSON.stringify({ pid: this.driver.pid, port, owner: process.pid }));
     this.base = `http://127.0.0.1:${port}`;
     for (let i = 0; ; i++) { try { await this.api('GET', '/status'); break; } catch (e) { if (i > 50) throw e; await delay(100); } }
     try {
@@ -186,7 +186,7 @@ export class IosSimulatorSurface extends WebSurface {
   }
   /** safaridriver のキー入力は、シミュレーターでは何も入らない。入力イベントを伴う編集命令で代える */
   async type(text: string) {
-    if (!await this.runInPage(['insertText', undefined, text])) throw new CheckError(`「${text}」を入力できませんでした`);
+    if (!await this.runInPage(['insertText', undefined, text])) throw new CheckError('文字を入力できませんでした') /* 1文字ずつ来るので、伏せる値の一部でも、ここでは分からない */;
   }
   async screenshot() {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
@@ -199,7 +199,7 @@ export class IosSimulatorSurface extends WebSurface {
   async close() {
     this.window.stop();
     if (this.session) await this.s('DELETE', '').catch(() => {});
-    if (this.driver) { this.killDriver(); process.off('exit', this.killDriver); await rm(DRIVER_NOTE, { force: true }); }
+    if (this.driver) { this.killDriver(); process.off('exit', this.killDriver); await rm(await driverNote(), { force: true }); }
     if (this.booted) await simctl('shutdown', this.device.udid).catch(() => {});
     await this.release?.();
   }

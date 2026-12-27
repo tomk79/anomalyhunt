@@ -12,6 +12,14 @@ export interface UiNode {
   /** macOS の操作役が、対象を指し直すための道順 */
   path?: number[];
   package?: string;
+  /** はみ出した中身を切り取る、スクロールの区画 */
+  clips?: boolean;
+  /** 横に送れる一覧。Android は、横に隠れている中身を部品として伝えない */
+  sideways?: boolean;
+  /** iOS の入力欄。画面にある入力欄の何番目か、全部でいくつか */
+  order?: [number, number];
+  /** iOS の入力欄で、値がプレースホルダーと同じため、空かどうかを区別できない */
+  vague?: boolean;
   children: UiNode[];
 }
 interface Entry { n: UiNode; parent?: Entry; root: number }
@@ -23,7 +31,7 @@ const FIELDS = ['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch
 const NAMED_BY_CONTENT = [...PRESSABLE, 'listitem', 'heading', 'dialog'];
 const CHECKABLE = ['checkbox', 'radio', 'switch'];
 const box = ({ rect: [x, y, width, height] }: UiNode): Rect => ({ x, y, width, height });
-const solid = (n: UiNode) => n.rect[2] >= 1 && n.rect[3] >= 1;
+export const solid = (n: UiNode) => n.rect[2] >= 1 && n.rect[3] >= 1;
 
 function flatten(roots: UiNode[]): Entry[] {
   const out: Entry[] = [];
@@ -90,8 +98,7 @@ const outermost = (es: Entry[]) => { const set = new Set(es); return es.filter((
 export const valueOf = (n: UiNode): string | undefined => {
   if (n.secret) return undefined;
   if (CHECKABLE.includes(n.role)) return n.value === undefined ? undefined : String(['1', 'true'].includes(n.value));
-  // iOS は、空の欄の値として、プレースホルダーを返す
-  if (['textbox', 'searchbox'].includes(n.role)) return n.value === undefined || n.value === n.placeholder ? '' : n.value;
+  if (['textbox', 'searchbox'].includes(n.role)) return n.value ?? '';
   return n.value;
 };
 /** 手前で開いているダイアログ。あれば、その外のものは押せない */
@@ -105,27 +112,52 @@ export function openArea(roots: UiNode[]): UiNode['rect'] {
   if (!roots.length) throw new CheckError('アプリの画面がありません');
   const [x, y, w, h] = roots[0].rect, k = keyboardOf(flatten(roots)); return [x, y, w, k && k[1] > y + 100 ? Math.min(h, k[1] - y) : h];
 }
-export interface TreeFound extends Found { node: UiNode }
+/** 上下に travel だけ送るときの、始める位置。複数行の入力欄の上から始めると、その欄の中だけが動くので、避ける */
+export function clearStart(roots: UiNode[], [x, y, w, h]: UiNode['rect'], travel: number, /** できれば、この横の位置から */ prefer?: number, /** できれば、ここは避ける。内側のスクロールの区画など */ avoid?: UiNode['rect']): { x: number; y: number } {
+  const tall = flatten(roots).map((e) => e.n).filter((n) => n.role === 'textbox' && n.rect[3] > w * 0.1);
+  const inside = ([l, t, ww, hh]: UiNode['rect'], c: number, at: number) => c >= l && c <= l + ww && at >= t && at <= t + hh;
+  const usual = y + h / 2 - travel / 2, ok = (at: number) => at >= y + h * 0.1 && at <= y + h * 0.9; // 端から始めると、OS の操作になる
+  const heights = [usual, ...Array.from({ length: 17 }, (_, i) => y + h * (0.1 + i * 0.05)).filter((at) => ok(at) && ok(at + travel)).sort((a, b) => Math.abs(a - usual) - Math.abs(b - usual))];
+  for (const skip of avoid ? [avoid, undefined] : [undefined]) for (const at of heights) for (const c of [...(prefer !== undefined && prefer > x + w * 0.02 && prefer < x + w * 0.98 ? [prefer] : []), ...[0.5, 0.25, 0.75, 0.02, 0.98].map((k) => x + w * k)]) if (!tall.some((n) => inside(n.rect, c, at)) && !(skip && inside(skip, c, at))) return { x: c, y: at };
+  return { x: x + w / 2, y: usual };
+}
+export interface TreeFound extends Found {
+  node: UiNode;
+  /** 対象を切り取りうる区画。外側から順 */
+  clips: UiNode['rect'][];
+  /** ウェブの画面で、真ん中が親の範囲の外にあるとき、その親。切り取られているのか、はみ出して見えているのかは、部品の木だけでは分からない */
+  outside?: { clip: UiNode['rect']; /** macOS の操作役に渡す、その親までの道順 */ path?: number[] };
+}
+export function overlap([a, b, c, d]: UiNode['rect'], [x, y, w, h]: UiNode['rect']): UiNode['rect'] | undefined {
+  const l = Math.max(a, x), t = Math.max(b, y), r = Math.min(a + c, x + w), u = Math.min(b + d, y + h); return r - l >= 1 && u - t >= 1 ? [l, t, r - l, u - t] : undefined;
+}
+/** 画面が動いたかどうかを見分けるための、中身の写し。文字も位置も同じページが続くことがあるので、識別子も含める */
+export const signature = (roots: UiNode[]) => JSON.stringify(flatten(roots).map(({ n }) => [n.id, n.name, n.text, n.value, n.rect]));
 export function findInTree(roots: UiNode[], target: SurfaceTarget): TreeFound[] {
   const all = flatten(roots); const dialog = modal(all);
   const k = keyboardOf(all), keyboard = k && { x: k[0], y: k[1], width: k[2], height: k[3] };
   return search(all, target).map((e) => {
     // iOS の切り替えは、文字を含む行の中に本体がある。行の真ん中を押しても切り替わらない
     const inner = CHECKABLE.includes(e.n.role) ? all.find((x) => x !== e && solid(x.n) && CHECKABLE.includes(x.n.role) && above(x, (a) => a === e)) : undefined;
-    const rect = box((inner ?? e).n), view = box(roots[e.root]); const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
-    const outside = dialog && e !== dialog && !above(e, (a) => a === dialog);
+    const rect = box((inner ?? e).n); const clips: UiNode['rect'][] = []; let outside: TreeFound['outside']; const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    for (let p = e.parent; p; p = p.parent) {
+      if (p.n.clips && solid(p.n)) clips.unshift(p.n.rect);
+      const [x, y, w, h] = p.n.rect; if (!outside && solid(p.n) && above(p, (a) => a.n.role === 'webview') && (cx < x || cx > x + w || cy < y || cy > y + h)) outside = { clip: p.n.rect, path: p.n.path };
+    }
+    const view = clips.reduce<UiNode['rect'] | undefined>((a, b) => a && overlap(a, b), roots[e.root].rect);
+    const apart = dialog && e !== dialog && !above(e, (a) => a === dialog);
     const behind = keyboard && cy > keyboard.y && cy < keyboard.y + keyboard.height && cx > keyboard.x && cx < keyboard.x + keyboard.width;
-    return { node: e.n, rect, disabled: !e.n.enabled, secret: e.n.secret, value: valueOf(e.n),
-      inView: within(rect.x, rect.width, view.x, view.width) && within(rect.y, rect.height, view.y, view.height),
-      coveredBy: outside ? `ダイアログ「${textOf(dialog.n).slice(0, 30)}」` : behind ? '文字入力のキーボード' : undefined };
+    return { node: e.n, rect, clips, outside, disabled: !e.n.enabled, secret: e.n.secret, value: valueOf(e.n),
+      inView: !!view && within(rect.x, rect.width, view[0], view[2]) && within(rect.y, rect.height, view[1], view[3]),
+      coveredBy: apart ? `ダイアログ「${textOf(dialog.n).slice(0, 30)}」` : behind ? '文字入力のキーボード' : undefined };
   });
 }
 
-/** 伏せる値が見えているか。表記の違いを除いて比べる（ウェブの画面の in-page.ts と同じ考え方） */
+/** 伏せる値が見えているか。キーボードの変換や予測の候補は読めないことがあるので、出ている間は、見えているとみなす。表記の違いを除いて比べる（ウェブの画面の in-page.ts と同じ考え方） */
 export function showsInTree(roots: UiNode[], texts: string[]): boolean {
   const base = (x: string) => x.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu, ''); const bare = (x: string) => base(x).replace(/[\p{P}\p{S}]/gu, '');
   const has = (text: string, part: string) => !!part && text.includes(part);
   const whole = (x: string) => texts.some((s) => has(base(x), base(s)) || has(bare(x), bare(s)));
   const partly = (x: string) => whole(x) || texts.some((s) => has(base(s), base(x)) || has(bare(s), bare(x)));
-  return flatten(roots).some(({ n }) => whole(textOf(n)) || whole(n.placeholder ?? '') || (!n.secret && (FIELDS.includes(n.role) && !CHECKABLE.includes(n.role) ? partly(n.value ?? '') : whole(n.value ?? ''))));
+  return flatten(roots).some(({ n }) => n.role === 'keyboard' || whole(textOf(n)) || whole(n.placeholder ?? '') || (!n.secret && (FIELDS.includes(n.role) && !CHECKABLE.includes(n.role) ? partly(n.value ?? '') : whole(n.value ?? ''))));
 }

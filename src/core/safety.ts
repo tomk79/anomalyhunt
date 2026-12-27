@@ -1,6 +1,6 @@
 import type { OpenedStorage, StorageContext } from '../types.js';
 import type { Surface } from '../surfaces/surface.js';
-import { AbortError, messageOf, withTimeout } from './errors.js';
+import { AbortError, NotStartedError, messageOf, withTimeout } from './errors.js';
 
 /**
  * 保存先を消す処理は、すべてここを通ります。
@@ -21,7 +21,10 @@ export class Safety {
       let seen: unknown;
       const work = Promise.resolve().then(read); this.watch(work, '接続先の確認');
       try { seen = await withTimeout(work, this.timeoutMs, '時間内に答えがありませんでした'); }
-      catch (e) { throw this.refuse(`${what}を読めませんでした（${messageOf(e)}）`); }
+      catch (e) {
+        // 画面を使って確かめる書き方では、起動した後の確認に任せる。消すのは、その確認の後だけ
+        if (!started && e instanceof NotStartedError) return;
+        throw this.refuse(`${what}を読めませんでした（${messageOf(e)}）`); }
       if (typeof seen !== 'string' || seen !== expected) throw this.refuse(`${what}が一致しません（期待: ${expected} ／ 実際: ${JSON.stringify(seen) ?? 'なし'}）`);
     };
     await look('保存先にある、テスト専用の目印', () => this.storage.readMarker(this.ctx));

@@ -86,10 +86,11 @@ test('時間切れのリセットや準備が終わるまで、次の実行も�
       const lock = path.join(dir, '.anomalyhunt', 'run.lock'), note = path.join(dir, '.anomalyhunt', 'unfinished'); await writeFile(lock, '999999 old');
       const next = await session(t, [it], { config: { storage }, port: port - 100, dir }); await next.s.handle({ type: 'start', selectors: ['1-2'] }); const { problem } = await next.ui.until((x) => x.phase === 'aborted');
       assert.match(problem.message, /終わらないまま中断/); assert.ok(problem.hints.some((h) => h.includes(note))); assert.equal(calls, 1); assert.equal(next.surface.log.length, 0); assert.match(await readFile(note, 'utf8'), /リセット/);
-      release(); await wait(50); await assert.rejects(readFile(note), { code: 'ENOENT' }, '終わったら印を消す');
+      release(); for (let i = 0; i < 100 && await readFile(note).then(() => true, () => false); i++) await wait(50); await assert.rejects(readFile(note), { code: 'ENOENT' }, '終わったら印を消す'); await wait(50);
       await next.s.handle({ type: 'start', selectors: ['1-2'] }); await next.ui.until((x) => x.phase === 'finished'); await assert.rejects(readFile(note), { code: 'ENOENT' }); continue;
     }
-    release(); await wait(20); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished'); assert.equal(calls, 2);
+    // 片付くのは、未完了の印のファイルを消し終えてから。決まった時間だけ待つと、混んでいるときに間に合わない
+    release(); while (await readFile(path.join(dir, '.anomalyhunt', 'unfinished')).then(() => true, () => false)) await wait(10); await wait(50); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished'); assert.equal(calls, 2);
   }
 });
 test('時間切れの接続先の確認が終わるまで、次の実行を始めない', async (t) => {

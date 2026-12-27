@@ -10,5 +10,5 @@ export default defineConfig({
   },
   scenarios: './scenarios',
   storage: appStorage({ reason: '設定の保存場所か localStorage だけに保存する' }),
-  features: [{ feature: 'メモ', spec: 'test', items: ['1-1', '1-2'] }, { feature: '部品', spec: 'test', items: ['2-1', '2-2', '2-3', '2-4'] }],
+  features: [{ feature: 'メモ', spec: 'test', items: ['1-1', '1-2'] }, { feature: '部品', spec: 'test', items: ['2-1', '2-2', '2-3', '2-4', '2-5', '2-6', '2-7', '2-8'] }],
 });

@@ -8,15 +8,27 @@ import path from 'node:path';
 import type { IosAppTarget, Rect } from '../types.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
 import { claim } from '../platform/claim.js';
-import { run } from '../platform/mac.js';
+import { run, userTemp } from '../platform/mac.js';
 import { Rpc } from '../platform/rpc.js';
 import { buildTool } from '../platform/tools.js';
 import { dedicatedDevice, freePort, showSimulator, simctl, simulatorPreflight, simulatorWindow, type Device } from './ios-simulator.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
 import { webRoles } from './ios-web.js';
-import { nest, type UiNode } from './tree.js';
+import { nest, textOf, type TreeFound, type UiNode } from './tree.js';
 
+/** iOS は、空の欄の値として、プレースホルダーを返すことがある。区別できないものに印を付け、入力欄に順番を振る */
+export function markFields(roots: UiNode[]): UiNode[] {
+  const all: UiNode[] = []; const go = (n: UiNode) => { if (['textbox', 'searchbox'].includes(n.role)) all.push(n); n.children.forEach(go); }; roots.forEach(go);
+  all.forEach((n, i) => {
+    n.order = [i, all.length]; if (!n.value || n.value !== n.placeholder) return;
+    // 伏せた欄に入っている値は、伏せ字だけになる
+    n.vague = !n.secret || /^•+$/.test(n.value); n.value = '';
+  });
+  return roots;
+}
+/** 絵文字などは、いくつもの符号で1文字になり、1回の Backspace で消える。多く送ると、空になった後にも届く。足りない分は、読み直してから送る */
+const letters = new Intl.Segmenter('ja', { granularity: 'grapheme' });
 /** 操作役の記録を置く、一時フォルダの名前の始まり */
 const RESULTS = 'anomalyhunt-ios-runner-';
 
@@ -54,8 +66,9 @@ export class IosAppSurface extends NativeSurface {
     const products = path.join(tool, 'products'); const plan = (await readdir(products)).find((f) => f.endsWith('.xctestrun')); if (!plan) throw new AbortError('画面の操作役のビルドが壊れています', [`このフォルダを削除して、もう一度実行してください: ${tool}`], 'preflight');
     const port = await freePort(), token = randomUUID();
     // xcodebuild が残す記録には、入力した文字が含まれうる。強制終了などで残った分も、始める前に消す（端末は独占しているので、使用中のものはない）
-    for (const f of await readdir(os.tmpdir())) if (f.startsWith(RESULTS)) await rm(path.join(os.tmpdir(), f), { recursive: true, force: true }).catch(() => {});
-    const results = this.results = await mkdtemp(path.join(os.tmpdir(), RESULTS));
+    const temp = await userTemp();
+    for (const f of await readdir(temp)) if (f.startsWith(RESULTS)) await rm(path.join(temp, f), { recursive: true, force: true }).catch(() => {});
+    const results = this.results = await mkdtemp(path.join(temp, RESULTS));
     this.runner = spawn('xcodebuild', ['test-without-building', '-xctestrun', path.join(products, plan), '-destination', `platform=iOS Simulator,id=${udid}`, '-resultBundlePath', path.join(results, 'r.xcresult'), '-derivedDataPath', path.join(results, 'd')], { env: { ...process.env, TEST_RUNNER_AH_PORT: String(port), TEST_RUNNER_AH_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const s of [this.runner.stdout!, this.runner.stderr!]) s.on('data', (d) => { this.log = (this.log + d).slice(-3000); });
     process.once('exit', this.kill);
@@ -76,11 +89,12 @@ export class IosAppSurface extends NativeSurface {
   }
   async open(url: string) {
     if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('アプリの中の場所は、アプリが受け付ける URL（例: myapp://notes/1）で書いてください');
-    const before = (await this.ask<UiNode[]>('tree')).length; await simctl('openurl', this.device.udid, url);
-    // 「アプリで開きますか」と OS が尋ねることがある。人の操作ではないので、ここで答える
+    if (await this.ask<boolean>('open', { url })) return;
+    await simctl('openurl', this.device.udid, url);
+    // iOS 16.3 までは「アプリで開きますか」と OS が尋ねる。人の操作ではないので、ここで答える。ほかのダイアログ（写真の許可など）は、シナリオに任せる
     for (let i = 0; i < 8; i++) {
-      const roots = await this.ask<UiNode[]>('tree'); if (roots.length <= before) { await delay(200); continue; }
-      const buttons: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'button') buttons.push(n); n.children.forEach(go); }; go(roots.at(-1)!);
+      const alert = (await this.ask<UiNode[]>('tree')).find((r) => r.role === 'dialog' && /で開きますか|^Open in /.test(textOf(r))); if (!alert) { await delay(200); continue; }
+      const buttons: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'button') buttons.push(n); n.children.forEach(go); }; go(alert);
       const b = buttons.at(-1); if (b) { const [x, y, w, h] = b.rect; await this.ask('tap', { x: x + w / 2, y: y + h / 2 }); } return;
     }
   }
@@ -93,19 +107,45 @@ export class IosAppSurface extends NativeSurface {
     await simctl('uninstall', udid, this.id); await simctl('keychain', udid, 'reset'); await simctl('privacy', udid, 'reset', 'all', this.id).catch(() => {});
     await simctl('install', udid, this.app);
   }
-  protected async tree() { const roots = await this.inFront(() => this.ask<UiNode[]>('tree')); return roots.map((r) => nest(webRoles(r))); }
+  protected async tree() { const roots = await this.inFront(() => this.ask<UiNode[]>('tree')); return markFields(roots).map((r) => nest(webRoles(r))); }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
   async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y, hold: 0.6 }); }
   protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y, hold: 0.02 }); }
-  async type(text: string) { await this.ask('type', { text }); }
+  /** 空かどうかを区別できないまま、文字を入れ始めた欄 */
+  private vague?: UiNode;
+  async type(text: string) {
+    await this.ask('type', { text }); const was = this.vague; this.vague = undefined; if (!was) return;
+    // 1文字入れると区別できる。前の値に付け足されていたら、消して入れ直す。空の欄に Backspace を送ると、宛先やタグを消すアプリがある
+    const n = await this.again(was), v = [...n.value ?? ''], old = [...was.placeholder ?? ''];
+    const added = v.length === old.length + 1 && (was.secret || v.some((c, i) => c === text && v.toSpliced(i, 1).join('') === was.placeholder));
+    if (added) { await this.erase(n); await this.ask('type', { text }); return; }
+    // 文字数の制限などで受け付けられないと、値が変わらず、まだ区別できない
+    if (was.placeholder !== text && (n.vague || v.join('').includes(was.placeholder!))) throw new CheckError('プレースホルダーと同じ値が入っているかを区別できないため、前の値を消せたかを確かめられません');
+  }
+  /** 同じ入力欄を読み直す。キーボードや拡大で位置は動くので、順番で見分ける */
+  private async again(was: UiNode): Promise<UiNode> {
+    let hit: UiNode | undefined; const go = (n: UiNode) => { if (n.order && n.order.join() === was.order?.join() && !!n.secret === !!was.secret && n.id === was.id) hit = n; n.children.forEach(go); };
+    (await this.tree()).forEach(go); if (!hit) throw new CheckError('入力欄の、前の値が消えたかを確かめられませんでした'); return hit;
+  }
+  /** 欄を空にします。金額の欄の「0」のように、空にならない作りの欄では、それ以上減らなくなるまで消します */
+  private async erase(n: UiNode) {
+    for (let last = ''; n.value && n.value !== last;) {
+      last = n.value; const [x, y, w, h] = n.rect; await this.ask('tap', { x: x + w - 6, y: y + h - Math.min(10, h / 2) });
+      await this.ask('clear', { count: [...letters.segment(last)].length }); n = await this.again(n);
+    }
+    if (n.secret && n.value) throw new CheckError('パスワード欄の、前の値を消せませんでした');
+    return n;
+  }
   async key(key: string, modifiers: string[]) { if (modifiers.length || key !== 'Enter') throw new CheckError('iOS のアプリで送れるキーは Enter だけです'); await this.type('\n'); }
-  async clearFocused(found?: Found) {
-    if (!found) return; const value = found.value ?? ''; const { x, y, width, height } = found.rect;
-    if (!value && !found.secret) return;
-    // 文字の途中にカーソルがあると、後ろが残る。欄の右端を押して末尾へ移す
-    await this.ask('tap', { x: x + width - 6, y: y + height - Math.min(10, height / 2) });
-    await this.ask('clear', { count: found.secret ? 64 : [...value].length });
+  async clearFocused(found?: Found, next = '') {
+    this.vague = undefined; if (!found) return; let n = (found as TreeFound).node;
+    if (n.vague) {
+      // 区別のために文字を入れたり消したりすると、宛先やタグを変えるアプリがある
+      if (!next) throw new CheckError('プレースホルダーと同じ値が入っているかを区別できないため、欄を空にできません。はじめから空なら、この操作は要りません');
+      this.vague = n; return;
+    }
+    n = await this.erase(n);
   }
   protected override async pickWheel(text: string) { return this.ask<boolean>('wheel', { text }).catch(() => false); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }

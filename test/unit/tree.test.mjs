@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MacAppSurface } from '../../dist/surfaces/mac-app.js';
 import { webRoles } from '../../dist/surfaces/ios-web.js';
-import { findInTree, nest, openArea, showsInTree, textOf } from '../../dist/surfaces/tree.js';
+import { clearStart, findInTree, nest, openArea, showsInTree, textOf } from '../../dist/surfaces/tree.js';
 
 let y = 0;
 const n = (role, name, extra = {}, ...children) => ({ role, name, id: '', rect: [10, (y += 40), 100, 20], enabled: true, ...extra, children });
@@ -29,9 +30,9 @@ test('文字入力のキーボードの中は探さず、隠れたものを知�
 });
 test('OS ごとの値の違いをそろえ、空の欄と切り替えの本体を見分ける', () => {
   y = 0; const inner = { ...n('switch', '', { value: '1' }), rect: [300, 40, 50, 20] };
-  const r = [root({ ...n('switch', '知らせる', { value: '1' }, inner), rect: [0, 40, 400, 20] }, n('textbox', '', { placeholder: '名前', value: '名前' }), n('textbox', '暗証', { secret: true, value: '1234' }))];
+  const r = [root({ ...n('switch', '知らせる', { value: '1' }, inner), rect: [0, 40, 400, 20] }, n('textbox', '', { placeholder: '名前', value: '' }), n('textbox', '', { placeholder: '町', value: '町' }), n('textbox', '暗証', { secret: true, value: '1234' }))];
   const s = findInTree(r, { role: 'checkbox', name: '知らせる' }); assert.equal(s.length, 1); assert.equal(s[0].value, 'true'); assert.equal(s[0].rect.x, 300);
-  assert.equal(findInTree(r, { label: '名前' })[0].value, ''); const p = findInTree(r, { label: '暗証' })[0]; assert.equal(p.value, undefined); assert.equal(p.secret, true);
+  assert.equal(findInTree(r, { label: '名前' })[0].value, ''); assert.equal(findInTree(r, { label: '町' })[0].value, '町'); const p = findInTree(r, { label: '暗証' })[0]; assert.equal(p.value, undefined); assert.equal(p.secret, true);
 });
 test('画面の外と、大きさのないものを見分ける', () => {
   const r = [{ ...root({ ...n('text', '下のほう'), rect: [0, 1500, 100, 20] }, { ...n('text', '見えない'), rect: [0, 0, 0, 0] }), rect: [0, 0, 400, 800] }];
@@ -59,4 +60,94 @@ test('React Native が平らにした入れ物を、位置から元の親子に�
   const r = [nest(root(at(n('', '', { id: 'row-1' }), 100, 40), at(n('text', '本を返す'), 105), at(n('button', '削除'), 105), at(n('', '', { id: 'row-2' }), 140, 40), at(n('text', '電球を買う'), 145), at(n('button', '削除', { id: 'b2' }), 145), at(n('text', '2 件'), 200)))];
   assert.equal(findInTree(r, { role: 'button', name: '削除', within: { testId: 'row-2' } })[0].node.id, 'b2'); assert.equal(findInTree(r, { testId: 'row-1', text: '本を返す' }).length, 1);
   assert.equal(findInTree(r, { text: '2 件', within: { testId: 'row-2' } }).length, 0); assert.equal(findInTree(r, { role: 'button', name: '削除' }).length, 2);
+});
+test('キーボードが出ている間は、候補に伏せる値が写りうるので、見えているとみなす', () => {
+  assert.equal(showsInTree([root(n('textbox', '', { value: '' }))], ['ひみつの言葉']), false);
+  assert.equal(showsInTree([root(n('textbox', '', { value: '' })), { ...n('keyboard', ''), rect: [0, 500, 400, 300] }], ['ひみつの言葉']), true);
+});
+test('複数行の入力欄の上からは、画面を送り始めない', () => {
+  const area = [0, 0, 400, 800], at = (rect, travel = -400) => { const p = clearStart([{ ...root({ ...n('textbox', '長い文'), rect }), rect: area }], area, travel); return [p.x, Math.round(p.y)]; };
+  assert.deepEqual(at([20, 100, 360, 90]), [200, 600]); assert.deepEqual(at([20, 560, 360, 90]), [8, 600]); assert.deepEqual(at([150, 560, 240, 90]), [100, 600]); assert.deepEqual(at([20, 590, 360, 20]), [200, 600]);
+  // 横幅いっぱいなら、上下にずらす。どこにも空きがなければ、真ん中から送る
+  assert.deepEqual(at([0, 450, 400, 250]), [200, 720]); assert.deepEqual(at([0, 100, 400, 250], 400), [200, 80]); assert.deepEqual(at([0, 0, 400, 800]), [200, 600]);
+});
+test('macOS のホイールも、複数行の入力欄を避けた場所へ送る', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const sent = []; let down = 900;
+  s.tree = async () => [{ ...root({ ...n('textbox', '長い文'), rect: [0, 450, 400, 250] }, { ...n('button', '送信'), rect: [10, down, 100, 20] }), rect: [0, 0, 400, 800] }];
+  s.ask = async (op, a) => { sent.push([op, a.x, a.y]); if (a.y < 450 || a.y > 700) down += a.dy; };
+  await s.reveal({ role: 'button', name: '送信' }); assert.ok(sent.length); for (const [op, , y] of sent) assert.ok(op === 'scroll' && (y < 450 || y > 700), `${op} ${y}`); assert.ok(down <= 780);
+});
+test('横に送れる一覧の、部品として現れていないものも探し、なければ元に戻す', async () => {
+  const make = () => { const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const st = { at: 0 };
+    s.tree = async () => [{ ...root({ ...n('', '', { sideways: true }, ...[0, 1, 2].map((i) => ({ ...n('button', `札 ${st.at + i}`), rect: [i * 100, 300, 90, 20] }))), rect: [0, 300, 400, 20] }), rect: [0, 0, 400, 800] }];
+    s.scroll = async (a, b) => { if (a.y === b.y) st.at = Math.max(0, Math.min(17, st.at + (a.x > b.x ? 2 : -2))); }; return { s, st }; };
+  const a = make(); await a.s.seek({ role: 'button', name: '札 15' }); assert.equal((await a.s.find({ role: 'button', name: '札 15' })).length, 1);
+  const b = make(); await b.s.seek({ role: 'button', name: 'ない札' }); assert.equal(b.st.at, 0);
+});
+test('隠れている対象は、その対象がある列や行から送る', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const sent = []; let left = 900, top = 300;
+  s.tree = async () => [{ ...root({ ...n('button', '送信'), rect: [left, top, 40, 20] }), rect: [0, 0, 400, 800] }]; s.ask = async (_op, a) => { sent.push(a); left += a.dx; top += a.dy; };
+  await s.reveal({ role: 'button', name: '送信' }); assert.ok(left >= 0 && left <= 360); assert.ok(sent.every((a) => a.y === 310 && a.dy === 0));
+  sent.length = 0; left = 30; top = 1500; await s.reveal({ role: 'button', name: '送信' }); assert.ok(top >= 0 && top <= 780); assert.ok(sent.every((a) => a.x === 50));
+});
+test('スクロールの区画で切り取られているものは、画面の中にあっても、見えていないとみなす', async () => {
+  let left = 500, top = 700; const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const sent = [];
+  s.tree = async () => [{ ...root({ ...n('', '', { clips: true }, { ...n('button', '札'), rect: [left, top, 60, 20] }), rect: [0, top - 10, 400, 40] }), rect: [0, 0, 800, 600] }];
+  s.ask = async (op, a) => { assert.equal(op, 'scroll'); sent.push(a); if (a.dy) top += a.dy; else if (a.y > top - 10 && a.y < top + 30 && a.x < 400) left += a.dx; };
+  assert.equal((await s.find({ role: 'button', name: '札' }))[0].inView, false); await s.reveal({ role: 'button', name: '札' });
+  assert.ok(left >= 0 && left <= 340 && top <= 580, `${left} ${top}`); assert.equal((await s.find({ role: 'button', name: '札' }))[0].inView, true);
+  assert.ok(sent[0].dy && sent.at(-1).dx, '区画を画面に入れてから、区画の中を送る');
+});
+test('ウェブの画面で親からはみ出したものは、本当に映っているかを、道順で尋ねて決める', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let shown; const asked = [];
+  s.tree = async () => [{ ...root({ ...n('webview', '', { path: [0, 0] }, { ...n('', '', { path: [0, 0, 2] }), rect: [0, 0, 400, 40], children: [{ ...n('button', '札', { path: [0, 0, 2, 7] }), rect: [500, 10, 60, 20] }] }), rect: [0, 0, 800, 600] }), rect: [0, 0, 800, 600] }];
+  s.ask = async (op, a) => { asked.push([op, a]); return shown; }; const seen = async () => (await s.find({ role: 'button', name: '札' }))[0].inView;
+  shown = true; assert.equal(await seen(), true); shown = false; assert.equal(await seen(), false); assert.deepEqual(asked[0], ['shown', { x: 530, y: 20, path: [0, 0, 2, 7], above: 3 }]);
+});
+test('内側の区画が末尾まで送ってあれば、外側を送る', async () => {
+  // 画面は 400×800。大きさが同じくらいの区画と、画面より大きい（左右に余白のある）区画の両方で
+  for (const [h, x] of [[600, 0], [1000, 20]]) {
+    const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let top = 350;
+    s.tree = async () => [{ ...root({ ...n('', '', { clips: true }, { ...n('button', '末尾'), rect: [30, top + h - 30, 100, 20] }), rect: [x, top, 400 - x * 2, h] }), rect: [0, 0, 400, 800] }];
+    s.ask = async (op, a) => { if (a.y < top || a.y > top + h || a.x < x || a.x > 400 - x) top += a.dy; }; // 内側は、もう動かない
+    await s.reveal({ role: 'button', name: '末尾' }); assert.equal((await s.find({ role: 'button', name: '末尾' }))[0].inView, true, `${h}: ${top}`);
+  }
+});
+test('一時停止で待った後は、位置を読み直してから操作する', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let swapped = false, open = false, steps = 0; const taps = [];
+  const at = (name, y) => ({ ...n('menuitem', name), rect: [0, y, 100, 20] });
+  s.tree = async () => [{ ...root({ ...n('combobox', '色', { value: '緑' }), rect: [0, 0, 100, 20] }, ...(open ? [at('青', swapped ? 200 : 100), at('赤', swapped ? 100 : 200)] : [])), rect: [0, 0, 400, 800] }];
+  s.ask = async (_op, a) => { taps.push(a.y); open = true; }; const step = async () => { if (++steps !== 2) return false; swapped = true; return true; };
+  await s.select({ role: 'combobox', name: '色' }, '青', step); assert.deepEqual(taps, [10, 210]);
+  // 画面を送る直前に待ったときも、同じ
+  const r = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let y = 1500, n2 = 0; const sent = [];
+  r.tree = async () => [{ ...root({ ...n('button', '送信'), rect: [0, y, 100, 20] }), rect: [0, 0, 400, 800] }]; r.ask = async (_op, a) => { sent.push(a); y += a.dy; };
+  await r.reveal({ role: 'button', name: '送信' }, async () => { if (++n2 !== 2) return false; y = 300; return true; }); assert.equal(sent.length, 0);
+  // 横の一覧を探している間に、キーボードが出て一覧が縮んでも、キーボードの上は送らない
+  const q = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let kb = false, at3 = 0; const drags = [];
+  q.tree = async () => [{ ...root({ ...n('', '', { sideways: true }, { ...n('button', `札 ${at3}`), rect: [0, 300, 90, 20] }), rect: [0, 300, 400, kb ? 100 : 400] }), rect: [0, 0, 400, 800] }, ...(kb ? [{ ...n('keyboard', ''), rect: [0, 400, 400, 400] }] : [])];
+  q.scroll = async (a) => { drags.push(a.y); at3 = Math.min(3, at3 + 1); }; await q.seek({ text: 'ない' }, async () => { if (kb) return false; kb = true; return true; });
+  assert.ok(drags.length); assert.ok(drags.every((v) => v < 400), drags.join());
+  // 待っている間に一覧の縦の位置が変わっても、その一覧を探し直す
+  const u = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let top = 300, at4 = 0;
+  u.tree = async () => [{ ...root({ ...n('', '', { sideways: true }, { ...n('button', `札 ${at4}`), rect: [0, top, 90, 20] }), rect: [0, top, 400, 20] }), rect: [0, 0, 400, 800] }];
+  u.scroll = async (a, b) => { if (a.y === b.y && Math.abs(a.y - top - 10) < 1) at4 = Math.max(0, Math.min(9, at4 + (a.x > b.x ? 1 : -1))); };
+  await u.seek({ role: 'button', name: '札 4' }, async () => { if (top === 100) return false; top = 100; return true; }); assert.equal(at4, 4);
+});
+test('停止したら、画面を送るのをやめる', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let sent = 0, at = 0;
+  s.tree = async () => [{ ...root({ ...n('', '', { sideways: true }, { ...n('button', `札 ${at}`), rect: [0, 300, 90, 20] }), rect: [0, 300, 400, 20] }, { ...n('text', `行 ${at}`), rect: [0, 500, 90, 20] }, { ...n('button', '遠い'), rect: [0, 9000 - at, 90, 20] }), rect: [0, 0, 400, 800] }];
+  s.scroll = async () => { sent++; at++; }; const step = async () => { if (sent >= 2) throw new Error('停止'); return false; };
+  await assert.rejects(s.seek({ text: 'ない' }, step), /停止/); assert.equal(sent, 2); sent = 0; await assert.rejects(s.reveal({ role: 'button', name: '遠い' }, step), /停止/); assert.equal(sent, 2);
+});
+test('文字も位置も同じページが続いても、識別子が違えば、送るのを続ける', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let page = 0;
+  s.tree = async () => [{ ...root({ ...n('', '', { id: `row-${page}` }), rect: [0, 100, 400, 20] }), rect: [0, 0, 400, 800] }]; s.scroll = async (a, b) => { page = Math.max(0, Math.min(9, page + (a.y > b.y ? 1 : -1))); };
+  await s.seek({ testId: 'row-7' }); assert.equal(page, 7);
+});
+test('大きさが負の、隠れた一覧の上では、画面を送らない', async () => {
+  // Android は、キーボードの下などに隠れた部品の範囲を、負の高さで返すことがある
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const sent = []; s.scroll = async (a) => { sent.push(a.y); };
+  s.tree = async () => [{ ...root({ ...n('', '', { sideways: true }), rect: [0, 640, 400, -144] }), rect: [0, 0, 400, 800] }, { ...n('keyboard', ''), rect: [0, 517, 400, 283] }];
+  await s.seek({ text: 'ない' }); assert.ok(sent.length); assert.ok(sent.every((y) => y > 0 && y < 517), sent.join());
 });

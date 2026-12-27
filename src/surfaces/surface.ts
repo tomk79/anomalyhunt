@@ -14,6 +14,9 @@ export interface Found {
 }
 /** アプリそのものを動かす実行先へ渡すもの。url は、開発サーバーを使う場合だけ入ります */
 export interface AppStart { url: string; area: Rect; env: Record<string, string> }
+/** 何度も画面を動かす操作で、動かすたびに呼びます。停止されていれば例外になり、一時停止中は再開まで待ちます。
+ * 待ったら true を返します。その間に画面が変わりうるので、読んであった位置は使わずに、読み直してください */
+export type Step = () => Promise<boolean>;
 export type SurfaceTarget = TargetSpec | { any: string };
 
 /**
@@ -35,7 +38,7 @@ export interface Surface {
   /** 普段のデータから分かれていることを、動いているアプリで確かめます。確かめられなければ AbortError を投げます */
   verifyIsolation?(): Promise<void>;
   /** まだ部品として現れていないものを、画面を送りながら探します */
-  seek?(target: SurfaceTarget): Promise<void>;
+  seek?(target: SurfaceTarget, step?: Step): Promise<void>;
   // ここから5つは、できない実行先では持ちません
   restart?(): Promise<void>;
   longPress?(point: { x: number; y: number }, seconds: number, found?: Found): Promise<void>;
@@ -47,13 +50,14 @@ export interface Surface {
   reload(): Promise<void>;
   find(target: SurfaceTarget): Promise<Found[]>;
   /** 見えるところまで、動きを付けてスクロールします */
-  reveal(target: SurfaceTarget): Promise<void>;
+  reveal(target: SurfaceTarget, step?: Step): Promise<void>;
   /** signal が中断されたら、まだ押していなければ、押さずに StopError を投げます */
   tap(point: { x: number; y: number }, signal?: AbortSignal, found?: Found): Promise<void>;
   /** フォーカスのある入力欄を空にします */
-  clearFocused(found?: Found): Promise<void>;
+  /** next は、この後に入れる文字 */
+  clearFocused(found?: Found, next?: string): Promise<void>;
   type(text: string): Promise<void>;
-  select(target: SurfaceTarget, optionLabel: string): Promise<void>;
+  select(target: SurfaceTarget, optionLabel: string, step?: Step): Promise<void>;
   /** 伏せる値のどれかが、画面に見えているか */
   shows(texts: string[]): Promise<boolean>;
   /** 製品の画面の PNG */
@@ -68,7 +72,8 @@ export interface Surface {
   clearOwnData(): Promise<void>;
   /** 画面が閉じられていないか */
   alive(): Promise<boolean>;
-  close(): Promise<void>;
+  /** 人に知らせることがあれば、その文を返します。伏せる値が入りうるので、自分では表示しません */
+  close(): Promise<string | void>;
 }
 
 /** 眺める人に見せる呼び名。ここにない役割は「もの」と呼びます */

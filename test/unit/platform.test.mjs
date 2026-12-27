@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Adb } from '../../dist/platform/android.js';
+import { assertNoBuild, runBuild } from '../../dist/core/app.js';
+import { userTemp } from '../../dist/platform/mac.js';
 import { claim } from '../../dist/platform/claim.js';
 import { changed, snapshot } from '../../dist/platform/snapshot.js';
 import { tempDir } from '../helper.mjs';
@@ -19,6 +21,39 @@ test('普段のデータの変化に、上書き・追加・削除のどれで�
   let now = await snapshot(places); await writeFile(path.join(deep, 'new'), ''); assert.equal(changed(now, await snapshot(places)), path.join(deep, 'new'));
   now = await snapshot(places); await rm(file); assert.equal(changed(now, await snapshot(places)), file);
   now = await snapshot(places); await mkdir(places[1]); assert.equal(changed(now, await snapshot(places)), places[1]);
+});
+test('普段のデータの場所にあるリンクの先の変化にも気づく', async (t) => {
+  const dir = await tempDir(t); const place = path.join(dir, 'app'), moved = path.join(dir, 'moved'); await mkdir(place); await mkdir(moved); await writeFile(path.join(moved, 'data.db'), '大事');
+  await symlink(moved, path.join(place, 'data')); await symlink(place, path.join(moved, 'back')); await symlink(path.join(dir, 'gone'), path.join(place, 'broken'));
+  const before = await snapshot([place]); assert.equal(changed(before, await snapshot([place])), undefined);
+  await writeFile(path.join(moved, 'data.db'), '変更'); assert.equal(changed(before, await snapshot([place])), path.join(moved, 'data.db'));
+  // サンドボックスの中のリンクは、OS が「書類」などへ張ったもの。利用者がほかで書類を変えても、このアプリのせいにしない
+  const box = path.join(dir, 'Library', 'Containers', 'x', 'Data'), docs = path.join(dir, 'Documents'); await mkdir(box, { recursive: true }); await mkdir(docs); await symlink(docs, path.join(box, 'Documents'));
+  const at = [path.join(dir, 'Library', 'Containers', 'x')], boxed = await snapshot(at); await writeFile(path.join(docs, 'a'), ''); assert.equal(changed(boxed, await snapshot(at)), undefined);
+  // アプリの保存領域にあるリンクは、サンドボックスの中でもたどる。同じ名前の場所を指していても、アプリのデータとみなす
+  for (const rel of ['Library/Application Support/store', 'Library/Fonts2']) {
+    const store = path.join(dir, `real-${path.basename(rel)}`); await mkdir(store); await writeFile(path.join(store, 'db'), '1'); await mkdir(path.dirname(path.join(box, rel)), { recursive: true }); await symlink(store, path.join(box, rel));
+    const was = await snapshot(at); await writeFile(path.join(store, 'db'), '2'); assert.equal(changed(was, await snapshot(at)), path.join(store, 'db'));
+  }
+  const shared = path.join(dir, 'Library', 'Application Support', 'shared'); await mkdir(shared, { recursive: true }); await symlink(shared, path.join(box, 'Library', 'Application Support', 'shared'));
+  const was = await snapshot(at); await writeFile(path.join(shared, 'db'), '2'); assert.equal(changed(was, await snapshot(at)), path.join(shared, 'db'));
+  const whole = path.join(dir, 'Library', 'Containers', 'y'); await mkdir(path.join(whole, 'Data'), { recursive: true }); await symlink(path.join(dir, 'Library'), path.join(whole, 'Data', 'Library'));
+  const all = await snapshot([whole]); await writeFile(path.join(shared, 'db'), '3!'); assert.ok(changed(all, await snapshot([whole])));
+});
+test('ビルドの控えを書けなければ、始めたビルドを止める', async (t) => {
+  const dir = await tempDir(t); await mkdir(path.join(dir, '.anomalyhunt', 'build.pid.new'), { recursive: true });
+  await assert.rejects(runBuild('sleep 1; touch made', dir, {}, () => false), /控えを書けなかった/); await new Promise((r) => setTimeout(r, 1500)); assert.ok(!(await readdir(dir)).includes('made'));
+});
+test('環境変数 TMPDIR が違う実行どうしでも、排他の印を同じ場所に置く', async (t) => {
+  const was = process.env.TMPDIR; t.after(() => { process.env.TMPDIR = was; }); const a = await userTemp(); process.env.TMPDIR = await tempDir(t); assert.equal(await userTemp(), a); assert.ok(path.isAbsolute(a));
+});
+test('強制終了で残ったビルドが動いている間は、次のビルドを始めない', async (t) => {
+  const dir = await tempDir(t); const left = spawn('sleep 30', { shell: true, detached: true, stdio: 'ignore' }); const gone = new Promise((r) => left.once('exit', r)); t.after(() => { try { process.kill(-left.pid, 'SIGKILL'); } catch {} });
+  await mkdir(path.join(dir, '.anomalyhunt')); const note = path.join(dir, '.anomalyhunt', 'build.pid'); await writeFile(note, String(left.pid));
+  await assert.rejects(runBuild('touch made', dir, {}, () => false), (e) => e.kind === 'safety' && e.hints.join().includes(note)); assert.ok(!(await readdir(dir)).includes('made'));
+  await assert.rejects(assertNoBuild(dir), { kind: 'safety' }); await writeFile(note, ''); await assert.rejects(assertNoBuild(dir), { kind: 'safety' }); await writeFile(note, String(left.pid));
+  process.kill(-left.pid, 'SIGKILL'); await gone; await runBuild(`cp "${note}" made`, dir, {}, () => false);
+  assert.match(await readFile(path.join(dir, 'made'), 'utf8'), /^\d+$/); assert.deepEqual((await readdir(path.join(dir, '.anomalyhunt'))).sort(), ['.gitignore']);
 });
 test('専用の端末は、同時に1つの実行だけが使える', async (t) => {
   const dir = await tempDir(t); const file = path.join(dir, 'anomalyhunt-emulator.pid');

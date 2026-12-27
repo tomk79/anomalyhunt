@@ -12,4 +12,10 @@ export default category('1', 'OS のダイアログ', [
       await t.see('結果: anomalyhunt-new');
     });
   }),
+  item('1-2', '閉じる代わりに隠すウィンドウの後も、見えているウィンドウを動かす', async (t) => {
+    for (const k of ['1回目', '2回目']) await t.step(`設定を開いて、隠す（${k}）`, '元のウィンドウに戻る', async () => {
+      await t.tap({ role: 'button', name: '設定を開く' }); await t.see({ role: 'heading', name: '設定' });
+      await t.tap({ role: 'button', name: '隠す' }); await t.see({ role: 'heading', name: '書き出し' });
+    });
+  }),
 ]);

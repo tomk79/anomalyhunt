@@ -91,7 +91,7 @@ storage: appStorage({ reason: 'userData の中だけに保存し、サーバー�
 サーバーのないアプリの `customStorage` では、`seenByApp` で `ctx.url` を使えません。代わりに、画面に目印が出ているかを確かめます。
 
 ```js
-seenByApp: async ({ marker, screen }) => (await screen.shows(marker)) ? marker : undefined,   // screen.restart() で開き直すこともできる
+seenByApp: async ({ marker, screen }) => (await screen.shows(marker)) ? marker : undefined,   // 起動した後に確かめる。screen.restart() で開き直すこともできる
 ```
 
 ## どの場合でも

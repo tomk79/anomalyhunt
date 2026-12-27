@@ -1,9 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import type { AppMode, Item, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
-import { AppProcess, runBuild, startServices } from './core/app.js';
+import { assertNoBuild, AppProcess, runBuild, startServices } from './core/app.js';
 import { createContext } from './core/context.js';
-import { AbortError, StopError, messageOf, withTimeout } from './core/errors.js';
+import { AbortError, NotStartedError, StopError, maskError, maskWith, messageOf, withTimeout } from './core/errors.js';
 import { Gate, type GateMode } from './core/gate.js';
 import { selectItems, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft } from './core/records.js';
@@ -67,7 +67,7 @@ export class Session {
   /** 残った処理が終わるのを待っている、ロックの解除 */
   private releasing?: Promise<void>;
   /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
-  private secrets?: ReadonlySet<string>;
+  private secrets?: ReadonlySet<string>; private everSecret: ReadonlySet<string>[] = [];
   private stopping = false;
   private queue: Promise<void> = Promise.resolve();
   private closing?: Promise<void>;
@@ -172,8 +172,8 @@ export class Session {
         this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
         if (it.skipOn.some((x) => x === this.to.name || x === this.to.view)) { this.result(it.id, 'skipped'); i++; continue; }
         try { await this.runItem(it); this.result(it.id, 'passed'); i++; }
-        catch (e) {
-          if (e instanceof AbortError || e instanceof StopError || this.stopping) throw e;
+        catch (x) {
+          const e = this.hide(x); if (e instanceof AbortError || e instanceof StopError || this.stopping) throw e;
           this.failure = messageOf(e);
           this.result(it.id, 'failed');
           this.ui.frame(null);
@@ -187,7 +187,9 @@ export class Session {
         }
       }
       this.changed({ phase: 'finished', preparing: '' });
-    } catch (e) {
+    } catch (x) {
+      // 項目の外（次の項目の準備など）で起きたつまずきにも、アプリの出力が入ることがある
+      const e = this.hide(x);
       this.ui.frame(null);
       if (e instanceof StopError || this.stopping) {
         const id = this.state.current?.id; if (id && !this.find(id)?.result) this.result(id, 'stopped');
@@ -195,6 +197,9 @@ export class Session {
       } else this.changed({ phase: 'aborted', preparing: '', problem: { title: '中止しました', message: messageOf(e), hints: e instanceof AbortError ? e.hints : [] } });
     }
   }
+  /** これまでに一度でも伏せた値は、別の項目の失敗の文にも出さない */
+  private hide(x: unknown) { const mask = maskWith(this.everSecret.flatMap((s) => [...s])); return x instanceof Error ? maskError(x, mask) : new Error(mask(messageOf(x))); }
+  private async closeSurface(s: Surface) { const note = await s.close(); if (note) console.error(this.hide(note).message); }
   private find(id: string) { return this.state.catalog.flatMap((c) => c.items).find((i) => i.id === id); }
   private result(id: string, r: ItemResult) { const i = this.find(id); if (i) i.result = r; this.changed(); }
 
@@ -213,7 +218,7 @@ export class Session {
         frame: (r) => this.ui.frame(r),
       },
     });
-    this.secrets = secretTexts;
+    this.secrets = secretTexts; this.everSecret.push(secretTexts);
     try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); await env.surface.settle(); }); } finally { if (!await end()) this.stale = true; }
     // 項目の間に、アプリが普段の保存先へ書いていないか。次のリセットを待たずに気づく
     if (env.surface.begin && !this.stale && await env.surface.alive()) await env.surface.verifyIsolation?.();
@@ -278,7 +283,7 @@ export class Session {
     const undo: (() => Promise<void>)[] = [];
     try {
       const unlock = await lockProject(dir); undo.push(() => this.release(unlock));
-      await assertFinished(dir);
+      await assertFinished(dir); await assertNoBuild(dir);
       const storage = await (to.target?.storage ?? config.storage).open(dir);
       prep('外部サービスを用意しています');
       const svc = await startServices(config.services ?? {}, services); undo.push(svc.stop);
@@ -293,21 +298,22 @@ export class Session {
       const build = to.target && 'build' in to.target ? to.target.build : undefined;
       if (build) { prep('アプリをビルドしています（初めては、数分かかることがあります）'); await runBuild(build, dir, env, () => this.stopping); }
       const ctx: StorageContext = { url: launch?.url ?? '', marker: storage.marker, dir: storage.dir, env };
-      if (surface.begin) ctx.screen = { shows: async (text) => (await surface.find({ text })).length > 0, restart: async () => { await surface.restart?.(); } };
+      let launched = false; const needApp = () => { if (!launched) throw new NotStartedError('アプリをまだ起動していません'); };
+      if (surface.begin) ctx.screen = { shows: async (text) => { needApp(); return (await surface.find({ text })).length > 0; }, restart: async () => { needApp(); await surface.restart?.(); } };
       const safety = new Safety(storage, ctx, this.deps.verifyLimit, (work, what) => this.watch(work, what));
       // 画面を開くだけでも書き込むアプリがあるので、開く前にも確かめる
       prep('接続先がテスト専用かを確かめています');
       await safety.verify(surface, !surface.begin);
       prep(/^ios/.test(to.view) ? 'シミュレーターを起動しています（1〜2分かかることがあります）' : to.view === 'android-app' ? 'エミュレーターを起動しています（初めては、数分かかることがあります）' : surface.begin ? 'アプリを起動しています' : 'ブラウザを起動しています');
-      undo.push(() => surface.close());
-      await surface.launch({ url: ctx.url, area: this.ui.area(), env });
+      undo.push(() => this.closeSurface(surface));
+      await surface.launch({ url: ctx.url, area: this.ui.area(), env }); launched = true;
       return this.environment = { key, app, surface, safety, stopServices: svc.stop, unlock, storage, ctx };
     } catch (e) { for (const f of undo.reverse()) await f().catch(() => {}); throw e; }
   }
   private async teardown() {
     const e = this.environment; this.environment = undefined; this.stale = false;
     if (!e) return;
-    await e.surface.close(); await e.app?.stop(); await e.stopServices();
+    await this.closeSurface(e.surface); await e.app?.stop(); await e.stopServices();
     await this.release(e.unlock);
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
@@ -327,9 +333,9 @@ export class Session {
     const secrets = [...this.secrets ?? []];
     try {
       const visible = async () => secrets.length > 0 && await surface.shows(secrets);
-      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているため' };
+      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、その候補を出しうるキーボードが開いているため' };
       const shot = await surface.screenshot();
-      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているため' };
+      if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、その候補を出しうるキーボードが開いているため' };
       return { shot };
     } catch { return { shot: null, reason: secrets.length ? '伏せる値が写らないことを確かめられなかったため' : '撮影できなかったため' }; }
   }

@@ -7,6 +7,8 @@ import type { Rect } from '../types.js';
 import { AbortError } from '../core/errors.js';
 
 export const run = promisify(execFile);
+/** 利用者ごとの一時フォルダ。環境変数 TMPDIR は起動のしかたで変わるので、実行どうしで見せ合うものには使わない */
+export const userTemp = async () => (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'])).stdout.trim();
 const jxa = async (script: string, ...args: string[]) => (await run('osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeout: 15_000 })).stdout.trim();
 
 export interface MacWindow { id: number; owner: string; title: string; bounds: Rect }

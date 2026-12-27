@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, test } from 'node:test';
+import { delay } from '../../dist/core/errors.js';
 import { loadConfig } from '../../dist/core/load.js';
 import { destination } from '../../dist/core/targets.js';
 import { captureWindow, listWindows, pixelRatio } from '../../dist/platform/mac.js';
@@ -17,6 +18,10 @@ async function framePosition(t, name) {
   const green = (x, y) => { const [r, g, b] = img.at(Math.round((x - w.bounds.x) * k), Math.round((y - w.bounds.y) * k)); return g > 100 && r < 110 && b < 110; };
   const cx = at.x + at.width / 2, cy = at.y + at.height / 2, d = 3; const edges = (e) => [green(at.x + e, cy), green(at.x + at.width - e, cy), green(cx, at.y + e), green(cx, at.y + at.height - e)];
   assert.deepEqual([edges(d), edges(-d)], [[true, true, true, true], [false, false, false, false]], `${path.basename(dir)}: ${JSON.stringify({ at, window: w.bounds })}`);
+  if (name !== 'android') return;
+  // 別のアプリに切り替わったら、その画面を製品の画面とみなさない。伏せる値も、ないとは答えない
+  await s.adb.shell('am', 'start', '-W', '-a', 'android.settings.SETTINGS'); await delay(1500);
+  await assert.rejects(s.find({ role: 'list' }), { name: 'BusyError' }); assert.equal(await s.shows(['画面にない文字']), true);
 }
 
 describe('モバイルのアプリ', { concurrency: true }, () => {

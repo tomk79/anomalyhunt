@@ -59,6 +59,7 @@ func node(_ e: AXUIElement, _ path: [Int], _ depth: Int = 0, _ parent: String = 
   if let t = get(e, "AXTitleUIElement") { let l = t as! AXUIElement; let s = text(l, "AXValue"); o["label"] = s.isEmpty ? text(l, "AXTitle") : s }
   if let p = get(e, "AXPlaceholderValue") as? String { o["placeholder"] = p }
   if secret { o["secret"] = true }
+  if text(e, "AXRole") == "AXScrollArea" { o["clips"] = true }
   o["name"] = name
   // 閉じているメニューの中身は、見えていないので読まない
   let closed = text(e, "AXRole") == "AXMenuBarItem" && !(get(e, "AXSelected") as? Bool ?? false)
@@ -67,6 +68,12 @@ func node(_ e: AXUIElement, _ path: [Int], _ depth: Int = 0, _ parent: String = 
   return o
 }
 func roots(_ app: AXUIElement) -> [AXUIElement] { (get(app, "AXWindows") as? [AXUIElement] ?? []).filter { text($0, "AXRole") != "AXApplication" } + (get(app, "AXMenuBar").map { [$0 as! AXUIElement] } ?? []) }
+/// 道順をたどり、途中も含めた部品を、外側から順に返す
+func trail(_ app: AXUIElement, _ path: [Int]) -> [AXUIElement]? {
+  let all = roots(app); guard let first = path.first, all.indices.contains(first) else { return nil }; var out = [all[first]]
+  for i in path.dropFirst() { let c = get(out.last!, "AXChildren") as? [AXUIElement] ?? []; guard c.indices.contains(i) else { return nil }; out.append(c[i]) }
+  return out
+}
 func owner(_ e: AXUIElement) -> pid_t { var p: pid_t = 0; AXUIElementGetPid(e, &p); return p }
 /// ウェブの画面は別のプロセスが持つことがあるので、親をたどった先の窓の持ち主も見る
 func belongs(_ e: AXUIElement, _ pid: pid_t) -> Bool { if owner(e) == pid { return true }; if let w = get(e, "AXWindow") { return owner(w as! AXUIElement) == pid }; return false }
@@ -120,13 +127,17 @@ func perform(_ r: [String: Any]) throws -> Any? {
     unread = false; let all = roots(app).enumerated().filter { !menus || text($1, "AXRole") == "AXMenuBar" }.map { node($1, [$0]) }
     // 伏せる値が映っていないかを調べるときは、読み残しがあれば「ない」と答えさせない
     if unread && r["complete"] as? Bool ?? false { throw Failure("画面を、最後まで読めませんでした") }; return all
+  case "shown": // その場所に映っているのが、道順の先の部品か、そこへ至る途中（above 段より下）の部品か。ほかのアプリが手前にあるときは、押す直前の確認に任せる
+    guard let path = r["path"] as? [Int], let way = trail(app, path) else { return false }; let mine = way.dropFirst(r["above"] as? Int ?? way.count - 1)
+    var hit: AXUIElement?; AXUIElementCopyElementAtPosition(app, Float(at.x), Float(at.y), &hit)
+    for _ in 0..<60 { guard let e = hit else { return false }; if mine.contains(where: { CFEqual($0, e) }) { return true }; hit = get(e, "AXParent").map { $0 as! AXUIElement } }
+    return false
   case "tap": try check(at); let right = r["right"] as? Bool ?? false; restoring { mouse(.mouseMoved, at); usleep(40_000); mouse(right ? .rightMouseDown : .leftMouseDown, at); usleep(60_000); mouse(right ? .rightMouseUp : .leftMouseUp, at) }; return nil
   case "press": try check(at); restoring { mouse(.leftMouseDown, at); usleep(UInt32((r["seconds"] as? Double ?? 1) * 1_000_000)); mouse(.leftMouseUp, at) }; return nil
   case "drag": try check(at); try check(to); restoring { mouse(.leftMouseDown, at); usleep(150_000); for i in 1...30 { let k = CGFloat(i) / 30; mouse(.leftMouseDragged, CGPoint(x: at.x + (to.x - at.x) * k, y: at.y + (to.y - at.y) * k)); usleep(15_000) }; usleep(150_000); mouse(.leftMouseUp, to) }; return nil
-  case "scroll": try check(at); restoring { mouse(.mouseMoved, at); for _ in 0..<12 { let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32((r["dy"] as? Double ?? 0) / 12), wheel2: 0, wheel3: 0); e?.location = at; e?.post(tap: .cghidEventTap); usleep(16_000) } }; return nil
+  case "scroll": try check(at); restoring { mouse(.mouseMoved, at); for _ in 0..<12 { let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32((r["dy"] as? Double ?? 0) / 12), wheel2: Int32((r["dx"] as? Double ?? 0) / 12), wheel3: 0); e?.location = at; e?.post(tap: .cghidEventTap); usleep(16_000) } }; return nil
   case "action":
-    guard let path = r["path"] as? [Int], let first = path.first, roots(app).indices.contains(first) else { throw Failure("対象が見つかりません") }
-    var e = roots(app)[first]; for i in path.dropFirst() { let c = get(e, "AXChildren") as? [AXUIElement] ?? []; guard c.indices.contains(i) else { throw Failure("対象が見つかりません") }; e = c[i] }
+    guard let path = r["path"] as? [Int], let e = trail(app, path)?.last else { throw Failure("対象が見つかりません") }
     // 押した先でダイアログが開くと、閉じるまで答えが返らないことがある。届いてはいるので、失敗とはみなさない
     AXUIElementSetMessagingTimeout(e, 0.5); let x = AXUIElementPerformAction(e, (r["action"] as? String ?? "AXPress") as CFString); guard [.success, .cannotComplete].contains(x) else { throw Failure("操作を受け付けませんでした（\(x.rawValue)）") }; return nil
   // ほかのアプリに文字が入らないように、キーではなく、確かめた部品の値として入れる
@@ -135,7 +146,8 @@ func perform(_ r: [String: Any]) throws -> Any? {
   case "key" where panelFocus(app) != nil: throw Failure("ファイルの保存や選択のダイアログには、キーを送れません。ボタンを押してください")
   case "clear":
     if let e = panelFocus(app) { guard AXUIElementSetAttributeValue(e, "AXValue" as CFString, "" as CFString) == .success else { throw Failure("このダイアログの欄には、入力できませんでした") }; return nil }
-    press(0, .maskCommand); press(51, []); return nil
+    // Cmd+A は「すべてを選択」のメニューがないアプリでは効かない。末尾へ移り、先頭まで選んで消す
+    press(125, .maskCommand); press(126, [.maskCommand, .maskShift]); press(51, []); return nil
   case "type": // 文字は、このアプリだけに送る。ほかのアプリの入力欄には入らない
     for c in r["text"] as? String ?? "" { for down in [true, false] { let u = Array(String(c).utf16); let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down); e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); e?.flags = []; e?.postToPid(pid) }; usleep(4_000) }; return nil
   case "key":

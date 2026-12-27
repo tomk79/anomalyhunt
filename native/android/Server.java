@@ -119,10 +119,11 @@ public class Server extends Instrumentation {
     Rect b = new Rect(); n.getBoundsInScreen(b); String role = role(n); boolean hint = n.isShowingHintText();
     String text = hint ? "" : s(n.getText()), desc = s(n.getContentDescription()), id = s(n.getViewIdResourceName());
     JSONObject o = new JSONObject().put("role", role).put("name", desc.isEmpty() ? (n.isEditable() || role.equals("combobox") ? "" : text) : desc).put("id", id.substring(id.indexOf('/') + 1))
-      .put("rect", new JSONArray(new int[] { b.left, b.top, b.width(), b.height() })).put("enabled", n.isEnabled()).put("focused", n.isFocused()).put("selected", n.isSelected()).put("visible", n.isVisibleToUser());
+      .put("rect", new JSONArray(new int[] { b.left, b.top, Math.max(0, b.width()), Math.max(0, b.height()) }) /* 隠れた部品は、負の大きさで返ることがある */).put("enabled", n.isEnabled()).put("focused", n.isFocused()).put("selected", n.isSelected()).put("visible", n.isVisibleToUser());
     if (n.isCheckable()) o.put("value", String.valueOf(n.isChecked())); else if (n.isEditable() || role.equals("combobox")) o.put("value", text); else if (!desc.isEmpty() && !text.isEmpty()) o.put("text", text);
     if (n.getHintText() != null) o.put("placeholder", s(n.getHintText()));
     if (n.isPassword()) o.put("secret", true);
+    if (n.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT) || n.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT)) o.put("sideways", true);
     // WebView の中の欄は、ラベルをヒントとして伝える
     AccessibilityNodeInfo label = n.getLabeledBy(); String web = n.getExtras().getString("AccessibilityNodeInfo.hint", "");
     if (label != null) o.put("label", s(label.getText())); else if (!web.isEmpty() && (n.isEditable() || role.equals("combobox"))) o.put("label", web);

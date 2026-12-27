@@ -13,6 +13,8 @@ import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
 import { nest, type UiNode } from './tree.js';
 
+/** アプリの途中に、OS が出す画面。許可・共有先・ファイルや写真の選択・サインイン。ほかのアプリ（設定・ブラウザなど）は、製品の画面とはみなさない */
+const OS_PARTS = new Set(['android', 'com.google.android.gms', 'com.android.credentialmanager', ...['permissioncontroller', 'packageinstaller', 'intentresolver', 'documentsui', 'providers.media.module', 'photopicker'].flatMap((n) => [`com.android.${n}`, `com.google.android.${n}`])]);
 /** 文字のある部品だけを囲んだ大きさ */
 function contentSize(root: UiNode): [number, number] {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -80,7 +82,7 @@ export class AndroidAppSurface extends NativeSurface {
   /** つなぎ先が別の端末に入れ替わっていないかを、消す直前にも確かめる */
   async clearOwnData() { await this.verifyIsolation(); const out = await this.adb.shell('pm', 'clear', this.id); if (!out.includes('Success')) throw new AbortError('アプリのデータを消せませんでした', [out.trim()], 'safety'); }
   protected async tree() {
-    const roots = await this.inFront(async () => (await this.rpc.call<UiNode[]>('tree')).filter((r) => r.package !== RUNNER && !/launcher/i.test(r.package ?? '')));
+    const roots = await this.inFront(async () => { const all = (await this.rpc.call<UiNode[]>('tree')).filter((r) => r.package !== RUNNER && !/launcher/i.test(r.package ?? '')); const top = all.find((r) => r.role !== 'keyboard'); return top && top.package !== this.id && !OS_PARTS.has(top.package ?? '') ? [] : all.filter((r) => r.role === 'keyboard' || r.package === this.id || OS_PARTS.has(r.package ?? '')); });
     // 画面いっぱいではないウィンドウは、手前に重なったダイアログ。OS の許可の画面は、ウィンドウは画面いっぱいで中身だけが小さく、後ろのアプリは一覧に出てこない
     const small = (h: number, w: number) => w * h < this.screen[0] * this.screen[1] * 0.85;
     for (const r of roots) if (!r.role && (small(r.rect[2], r.rect[3]) || r.package !== this.id && small(...contentSize(r)))) r.role = 'dialog';
@@ -90,7 +92,7 @@ export class AndroidAppSurface extends NativeSurface {
   async longPress(p: { x: number; y: number }, seconds: number) { await this.rpc.call('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.rpc.call('drag', { ...from, toX: to.x, toY: to.y, hold: 0.6, seconds: 0.8 }); }
   protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.rpc.call('drag', { ...from, toX: to.x, toY: to.y }); }
-  async type(text: string) { this.typed += text; if (!await this.rpc.call<boolean>('text', { text: this.typed })) throw new CheckError(`「${text}」を入力できませんでした`); }
+  async type(text: string) { this.typed += text; if (!await this.rpc.call<boolean>('text', { text: this.typed })) throw new CheckError('文字を入力できませんでした') /* 1文字ずつ来るので、伏せる値の一部でも、ここでは分からない */; }
   async clearFocused(_found?: Found) { this.typed = ''; if (!await this.rpc.call<boolean>('text', { text: '' })) throw new CheckError('押しても入力欄にカーソルが入りませんでした'); }
   async key(key: string, modifiers: string[]) { const name = ({ Enter: 'ENTER', Tab: 'TAB', Escape: 'ESCAPE', Backspace: 'DEL', Space: 'SPACE' } as Record<string, string>)[key]; if (!name || modifiers.length) throw new CheckError('Android のアプリで送れるキーは、Enter・Tab・Escape・Backspace・Space だけです'); await this.rpc.call('key', { key: name }); }
   /** キーボードが出ているときは、1回目はキーボードを閉じるだけになる */

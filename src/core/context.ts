@@ -1,6 +1,6 @@
 import type { Rect, Target, TestContext } from '../types.js';
 import { describeTarget, type Found, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
-import { BusyError, CheckError, StopError, delay, messageOf, withTimeout } from './errors.js';
+import { BusyError, CheckError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
 import type { Gate } from './gate.js';
 
 export interface ContextHooks {
@@ -22,13 +22,14 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
   // 打ち切った後に古い判定が返ってきても、次の実行の画面を触らせない
   const limit = <T extends object>(x: T, watch = (r: unknown) => r): T => new Proxy(x, { get(target, key) { const v = Reflect.get(target, key, target); return typeof v === 'function' ? (...a: unknown[]) => { live(); return watch(v.apply(target, a)); } : v; } });
   const surface = limit(o.surface, track), gate = limit(o.gate), hooks = limit(o.hooks);
+  const step = () => gate.pass();
   let stepIndex = 0, inStep = false;
   const guard = async (body: () => Promise<unknown> | unknown) => {
-    try { await body(); } catch (e) { if (!(e instanceof Error)) throw new Error(mask(messageOf(e))); e.message = mask(e.message); throw e; }
+    try { await body(); } catch (e) { if (!(e instanceof Error)) throw new Error(mask(messageOf(e))); throw maskError(e, mask); }
   };
   // 伏せると決めた値と、その入力先。以後の表示・失敗の理由・記録のどこにも出さない
   const secretTexts = new Set<string>(), secretTargets = new Set<string>();
-  const mask = (s: string) => [...secretTexts].reduce((a, x) => a.replaceAll(x, '（伏せた値）'), s);
+  const mask = maskWith(secretTexts);
 
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
   async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>, noAnswer = '画面の状態を確かめられません'): Promise<T> {
@@ -60,7 +61,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       if (all.length > 1) return { ok: false, why: `${d}が ${all.length} 個あり、どれを指すか決められません` };
       const f = all[0], prev = last; last = f.rect;
       if (!prev || Math.abs(prev.x - f.rect.x) + Math.abs(prev.y - f.rect.y) + Math.abs(prev.width - f.rect.width) + Math.abs(prev.height - f.rect.height) > 1) return { ok: false, why: `${d}の動きが止まりません` };
-      if ((!f.inView || f.coveredBy) && !revealed) { revealed = true; last = undefined; await surface.reveal(target); return { ok: false, why: `${d}までスクロールできません` }; }
+      if ((!f.inView || f.coveredBy) && !revealed) { revealed = true; last = undefined; await surface.reveal(target, step); return { ok: false, why: `${d}までスクロールできません` }; }
       if (f.coveredBy) return { ok: false, why: `${d}が、ほかのもの（${f.coveredBy}）に隠れています` };
       if (f.disabled) return { ok: false, why: `${d}が無効になっています` };
       return { ok: true, value: f };
@@ -112,17 +113,17 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
         const now = await surface.find(t);
         if (options?.secret || now.length !== 1 || [before, now[0]].some((x) => x.secret || x.value === undefined)) hide();
         hooks.onOperation(mask(secretTargets.has(JSON.stringify(t)) ? `${describeTarget(t)}に入力する（値は伏せています）` : `${describeTarget(t)}に「${text}」と入力する`), true);
-        await surface.clearFocused(now[0]);
+        await surface.clearFocused(now[0], text);
         for (const ch of text) { await surface.type(ch); await gate.sleep(KEY_MS); }
       });
     },
-    select: (target, label) => { const t = normalize(target); return op(`${describeTarget(t)}で「${label}」を選ぶ`, async () => { await point(t); await surface.select(t, label); }); },
+    select: (target, label) => { const t = normalize(target); return op(`${describeTarget(t)}で「${label}」を選ぶ`, async () => { await point(t); await surface.select(t, label, step); }); },
     scrollTo: (target) => {
       const t = normalize(target);
       return op(`${describeTarget(t)}までスクロールする`, async () => {
-        if (surface.seek && !(await surface.find(t)).length) await surface.seek(t);
+        if (surface.seek && !(await surface.find(t)).length) await surface.seek(t, step);
         await until(async () => (await surface.find(t)).length ? { ok: true, value: 0 } : { ok: false, why: `${describeTarget(t)}が見つかりません` });
-        await surface.reveal(t); await gate.sleep(600);
+        await surface.reveal(t, step); await gate.sleep(600);
         await until(async () => (await surface.find(t))[0]?.inView ? { ok: true, value: 0 } : { ok: false, why: `${describeTarget(t)}までスクロールできません` });
       });
     },
