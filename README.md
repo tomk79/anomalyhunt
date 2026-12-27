@@ -16,6 +16,9 @@
 macOS、Node.js 22.18 以上、Google Chrome。iOS シミュレーターを使う場合は Xcode。
 ウェブアプリを、PC 表示・モバイル表示・iOS シミュレーターの Safari で動かせます。
 
+**いま対応しているのは、ウェブアプリだけです。** Electron・Tauri・Capacitor・React Native などで作ったアプリそのものは、まだ動かせません。
+画面の部分をブラウザで開けるなら、その範囲だけを試せます（[対応の計画](docs/DESIGN.md#8-実行先の選び方とelectron-への対応設計案未実装)）。
+
 ## 使い方
 
 ```sh

@@ -94,6 +94,7 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 
 ## この版でできないこと
 
+- Electron・Capacitor などで作ったアプリそのものの操作（ブラウザで開ける画面だけが対象）
 - OS のメニューとダイアログ、`alert`・`confirm`、新しいタブ、`iframe` の中の操作
 - ドラッグ、長押し、2本指の操作、ファイルの選択、キーボードショートカット
 - iOS シミュレーターでは、`keydown`・日本語の変換・ソフトウェアキーボードの表示が再現されません。
