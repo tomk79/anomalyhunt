@@ -35,10 +35,12 @@ async function assertPlain(file: string) {
   const s = await lstat(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
   if (s && !s.isFile()) throw new AbortError(`通常のファイルではないため、中止しました: ${file}`, [], 'safety');
 }
+/** 記録の中の、書き込む先。開いた後に差し替えられることもあるので、書くたびに、途中の階層から確かめます */
+async function writable(projectDir: string, dir: string, name: string) { const file = path.join(await recordFolder(projectDir, path.basename(dir)), name); await assertPlain(file); return file; }
 export async function saveRecord(projectDir: string, r: AnomalyRecord) {
-  for (const name of ['record.json', 'report.md']) await assertPlain(path.join(projectDir, r.dir, name));
-  await writeFile(path.join(projectDir, r.dir, 'record.json'), JSON.stringify(r, null, 2) + '\n');
-  await writeFile(path.join(projectDir, r.dir, 'report.md'), `# ${draftTitle(r)}\n\n${draftBody(r)}`);
+  const json = await writable(projectDir, r.dir, 'record.json'), report = await writable(projectDir, r.dir, 'report.md');
+  await writeFile(json, JSON.stringify(r, null, 2) + '\n');
+  await writeFile(report, `# ${draftTitle(r)}\n\n${draftBody(r)}`);
 }
 
 /** 一覧の1行。読めない記録も、気づいて消せるように、理由を添えて並べます */
@@ -129,8 +131,8 @@ export async function sendIssue(o: { repo: string; title: string; body: string; 
   }
 }
 export async function sendToAgent(command: string, text: string, projectDir: string, dir: string): Promise<string> {
-  const { spawn } = await import('node:child_process'); const { openSync, closeSync } = await import('node:fs');
-  const file = path.join(dir, 'agent.log'); const fd = openSync(path.join(projectDir, file), 'a');
+  const { spawn } = await import('node:child_process'); const { openSync, closeSync, constants: c } = await import('node:fs');
+  const file = path.join(dir, 'agent.log'); const fd = openSync(await writable(projectDir, dir, 'agent.log'), c.O_WRONLY | c.O_APPEND | c.O_CREAT | c.O_NOFOLLOW, 0o666);
   try {
     const child = spawn(command, { shell: true, cwd: projectDir, detached: true, stdio: ['pipe', fd, fd] });
     child.on('error', () => {}); child.stdin!.on('error', () => {}); child.stdin!.end(text); child.unref();

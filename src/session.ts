@@ -67,6 +67,8 @@ export class Session {
   private decide?: (d: 'retry' | 'next' | 'stop') => void;
   private recent: string[] = [];
   private failure?: string;
+  /** 保存が途中で失敗し、ファイルの中身がメモとずれているかもしれない記録の場所 */
+  private torn?: string;
   /** 前の実行の操作が終わらずに残っている画面。使い回さず、開き直す */
   private stale = false;
   /** 始めて、まだ終わっていない確認・リセット・準備。終わるまで、同じ保存先では何も始めない */
@@ -76,6 +78,8 @@ export class Session {
   /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
   private secrets?: ReadonlySet<string>; private everSecret: ReadonlySet<string>[] = [];
   private stopping = false;
+  /** 一時停止・再開・1ステップ送りを受け付けた回数。始める命令より後に押されたものを、始めるときに取り消さないため */
+  private pressed = 0;
   private queue: Promise<void> = Promise.resolve();
   private closing?: Promise<void>;
 
@@ -119,27 +123,32 @@ export class Session {
   async handle(c: Command): Promise<void> {
     if (c.type === 'quit') return this.close();
     // すぐ効くべきものは待たせない。状態を作り替えるものは、1つずつ順番に行う
+    if (['pause', 'resume', 'step'].includes(c.type)) this.pressed++;
     if (['pause', 'resume', 'step', 'speed'].includes(c.type)) return this.attempt(c);
-    // 一覧や記録を読んでいる間は眺められないので、進めない
-    if ((c.type === 'anomaly' || c.type === 'openRecords') && (this.state.phase === 'running' || this.state.phase === 'preparing')) this.gate.pause();
-    return this.queue = this.queue.then(() => this.attempt(c));
+    if (c.type === 'anomaly' || c.type === 'openRecords') this.hold();
+    const { pressed } = this;
+    return this.queue = this.queue.then(() => this.attempt(c, pressed));
   }
-  private async attempt(c: Command) {
+  /** 一覧や記録を読んでいる間は眺められないので、進めない */
+  private hold() { if (this.state.phase === 'running' || this.state.phase === 'preparing') this.gate.pause(); }
+  /** 前の一時停止を解いて進みます。命令を受け付けた後に人が押していれば、そちらに従います */
+  private unpause(pressed: number) { if (this.pressed === pressed && this.gate.mode !== 'run') this.gate.resume(); }
+  private async attempt(c: Command, pressed = this.pressed) {
     if (this.closing) return;
-    try { await this.dispatch(c); }
+    try { await this.dispatch(c, pressed); }
     catch (e) { this.changed({ notice: [messageOf(e), ...(e instanceof AbortError ? e.hints : [])].join('\n') }); }
   }
-  private async dispatch(c: Command) {
+  private async dispatch(c: Command, pressed: number) {
     if (this.state.notice) this.changed({ notice: undefined });
     switch (c.type) {
-      case 'start': await this.keepMemo(c.memo); return this.restart(c.selectors, c.options);
+      case 'start': await this.keepMemo(c.memo); return this.restart(c.selectors, c.options, pressed);
       case 'pause': return this.gate.pause();
       case 'resume': return this.gate.resume();
       case 'step': return this.gate.stepOnce();
       case 'speed': return this.gate.setSpeed(c.speed);
       case 'stop': return this.stop();
-      case 'retry': case 'next': await this.keepMemo(c.memo); this.decide?.(c.type); return;
-      case 'anomaly': return this.anomaly();
+      case 'retry': case 'next': await this.keepMemo(c.memo); return this.goOn(c.type, pressed);
+      case 'anomaly': this.hold(); return this.anomaly();
       case 'saveMemo': return this.saveMemo(c.memo);
       case 'draft': {
         await this.saveMemo(c.memo);
@@ -149,7 +158,7 @@ export class Session {
       case 'cancelDraft': return this.changed({ draft: undefined });
       case 'send': return this.send(c.title, c.body);
       case 'closeRecord': if (this.state.record) await this.saveMemo(c.memo); return this.changed({ record: undefined, draft: undefined, ...await this.relist() });
-      case 'openRecords': return this.changed({ records: await listRecords(this.project.dir) });
+      case 'openRecords': this.hold(); /* 順番を待つ間に、始まっていることがある */ return this.changed({ records: await listRecords(this.project.dir) });
       case 'closeRecords': return this.changed({ records: undefined });
       case 'openRecord': if (this.state.record) return; return this.changed({ record: this.shown(await this.orRelist(c.id, readRecord(this.project.dir, c.id)), true) });
       case 'askRemove': return this.changed({ removing: await this.orRelist(c.id, findRecord(this.project.dir, c.id)) });
@@ -158,15 +167,22 @@ export class Session {
     }
   }
 
-  private async restart(selectors: string[], options?: RunOptions) {
+  private async restart(selectors: string[], options: RunOptions | undefined, pressed: number) {
     const items = selectItems(this.project.categories, selectors);
     const next = options ? this.validate(options) : this.state.options;
     await this.stop();
     if (this.closing) return;
-    this.gate.reset(); if (this.gate.mode !== 'run') this.gate.resume();
+    this.gate.reset(); this.unpause(pressed);
     for (const c of this.state.catalog) for (const i of c.items) if (items.some((x) => x.id === i.id)) delete i.result;
-    this.changed({ options: next, record: undefined, draft: undefined, records: undefined, removing: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
+    this.changed({ phase: 'preparing', preparing: '始めています', options: next, record: undefined, draft: undefined, records: undefined, removing: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
     this.running = this.runAll(items).finally(() => { this.running = undefined; });
+  }
+  /** 失敗で止まったところから進みます。続けて届いた命令が一時停止できるように、進む前に状態を移します */
+  private goOn(to: 'retry' | 'next', pressed: number) {
+    const { decide } = this; if (!decide) return;
+    this.decide = undefined; this.unpause(pressed);
+    this.changed({ phase: 'preparing', preparing: '始めています', problem: undefined, record: undefined, draft: undefined, records: undefined, removing: undefined });
+    decide(to);
   }
   /** いまの実行が終わるまで待ちます */
   async done() { await this.running; }
@@ -196,7 +212,6 @@ export class Session {
           this.changed({ phase: 'failed', problem: { title: '期待した結果になりませんでした', message: this.failure, hints: [] } });
           const decision = await d; this.decide = undefined;
           if (decision === 'stop') throw new StopError();
-          this.gate.resume(); this.changed({ record: undefined, draft: undefined, records: undefined, removing: undefined });
           if (decision === 'next') i++;
         }
       }
@@ -378,8 +393,9 @@ export class Session {
   private async saveMemo(memo: string) {
     const before = this.record();
     // 開いて閉じただけで、人が直した report.md を作り直さない
-    if (memo !== before.memo) {
-      try { await saveRecord(this.project.dir, { ...before, memo }); }
+    if (memo !== before.memo || this.torn === before.dir) {
+      this.torn = before.dir;
+      try { await saveRecord(this.project.dir, { ...before, memo }); this.torn = undefined; }
       catch (e) { throw new AbortError(`メモを保存できませんでした: ${messageOf(e)}`, ['書いた文字は、まだメモの欄にあります。必要なら控えてください']); }
     }
     this.changed({ record: { ...this.state.record!, memo, saved: true } });

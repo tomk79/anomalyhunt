@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { item } from '../../dist/index.js';
@@ -167,4 +167,55 @@ test('メモを保存できなければ、進まずに記録を開いたまま�
 test('保存の途中で「次の項目へ」を押しても、記録の状態が壊れない', async (t) => {
   const { s, ui, dir } = await session(t, [push], { port: 4856 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); const { record } = ui.last;
   await Promise.all([s.handle({ type: 'saveMemo', memo: 'a' }), s.handle({ type: 'next', memo: 'ab' })]); await ui.until((x) => x.phase === 'finished'); assert.equal(ui.last.record, undefined); assert.ok(ui.states.every((x) => !x.record || x.record.itemId)); assert.equal(JSON.parse(await readFile(path.join(dir, record.dir, 'record.json'), 'utf8')).memo, 'ab');
+});
+test('保存が途中で失敗した後、メモを元に戻して閉じても、ファイルの中身とそろう', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4855 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'A'); const folder = path.join(dir, '.anomalyhunt', 'records', id), report = path.join(folder, 'report.md'); await chmod(report, 0o444);
+  await s.handle({ type: 'openRecord', id }); await s.handle({ type: 'closeRecord', memo: 'B' }); assert.match(ui.last.notice, /メモを保存できません/); await s.handle({ type: 'closeRecord', memo: 'A' }); assert.ok(ui.last.record, 'そろえられない間は閉じない');
+  await chmod(report, 0o644); await s.handle({ type: 'closeRecord', memo: 'A' }); assert.equal(ui.last.record, undefined); assert.equal(JSON.parse(await readFile(path.join(folder, 'record.json'), 'utf8')).memo, 'A'); assert.match(await readFile(report, 'utf8'), /\] A\n/);
+});
+test('始めた直後に一覧を開いても一時停止し、再開できる', async (t) => {
+  const { s, ui } = await session(t, [fine], { port: 4854 }); void s.handle({ type: 'start', selectors: ['1-2'] }); await s.handle({ type: 'openRecords' });
+  assert.equal(ui.last.mode, 'pause'); assert.equal(ui.last.phase, 'preparing', '再開のボタンを押せる状態'); assert.deepEqual(ui.last.records, []); await wait(1500); assert.equal(ui.last.mode, 'pause'); assert.ok(!ui.states.some((x) => x.current?.stepIndex));
+  await s.handle({ type: 'resume' }); await ui.until((x) => x.phase === 'finished');
+});
+test('開いた後にフォルダがリンクへ差し替えられたら、リンク先へ書かない', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { port: 4853 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'm'); const folder = path.join(dir, '.anomalyhunt', 'records', id), outside = path.join(dir, 'outside'); await mkdir(outside); for (const f of ['record.json', 'report.md']) await writeFile(path.join(outside, f), 'keep');
+  await s.handle({ type: 'openRecord', id }); await rename(folder, path.join(dir, 'moved')); await symlink(outside, folder); await s.handle({ type: 'closeRecord', memo: 'n' }); assert.match(ui.last.notice, /メモを保存できません/);
+  for (const f of ['record.json', 'report.md']) assert.equal(await readFile(path.join(outside, f), 'utf8'), 'keep');
+});
+test('エージェントの出力を、リンク先へ書かない', async (t) => {
+  const { s, ui, dir } = await session(t, [fine], { config: { agent: { command: 'echo out; echo ran > ran.txt' } }, port: 4852 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
+  const id = await leave(s, ui, 'm'); const log = path.join(dir, '.anomalyhunt', 'records', id, 'agent.log'), outside = path.join(dir, 'outside'); await writeFile(outside, 'keep'); await symlink(outside, log);
+  const send = async () => { await s.handle({ type: 'draft', kind: 'agent', memo: 'm' }); await s.handle({ type: 'send', title: '', body: 'x' }); await wait(500); };
+  await s.handle({ type: 'openRecord', id }); await send(); assert.match(ui.last.notice, /通常のファイルではない/); assert.equal(await readFile(outside, 'utf8'), 'keep'); await assert.rejects(access(path.join(dir, 'ran.txt')));
+  await rm(log); await send(); assert.equal(await readFile(log, 'utf8'), 'out\n');
+});
+test('やり直す・次へ進む直後に一覧を開いても、一時停止し、再開できる', async (t) => {
+  const surface = new FakeSurface(); const { s, ui } = await session(t, [push, fine], { surface, port: 4851 }); surface.alive = async () => { await wait(300); return true; };
+  await s.handle({ type: 'start', selectors: ['all'] });
+  for (const type of ['retry', 'next']) {
+    await ui.until((x) => x.phase === 'failed'); const from = ui.states.length; void s.handle({ type }); await s.handle({ type: 'openRecords' });
+    assert.equal(ui.last.mode, 'pause', type); assert.equal(ui.last.phase, 'preparing'); assert.deepEqual(ui.last.records, []); await wait(1000); assert.equal(ui.last.mode, 'pause'); assert.deepEqual(ui.last.records, [], '開いた一覧が、進む処理で閉じない');
+    assert.ok(!ui.states.slice(from).some((x) => x.phase === 'running')); await s.handle({ type: 'resume' });
+  }
+  await ui.until((x) => x.phase === 'finished');
+});
+test('やり直す・次へ・始める直後に「異変！」を押しても、記録を読む間は止まっている', async (t) => {
+  const surface = new FakeSurface(); const { s, ui } = await session(t, [push, fine], { surface, port: 4850 }); surface.alive = async () => { await wait(300); return true; };
+  await s.handle({ type: 'start', selectors: ['all'] });
+  for (const c of [{ type: 'retry' }, { type: 'next' }, { type: 'start', selectors: ['1-2'] }]) {
+    await ui.until((x) => c.type === 'start' ? x.phase === 'running' : x.phase === 'failed'); void s.handle(c); await s.handle({ type: 'anomaly' }); const from = ui.states.length;
+    await wait(1000); assert.equal(ui.last.mode, 'pause', c.type); assert.equal(ui.last.phase, 'preparing', '再開のボタンを押せる状態'); assert.ok(!ui.states.slice(from).some((x) => x.phase === 'running'));
+    if (c.type !== 'start') { assert.ok(ui.last.record); await s.handle({ type: 'closeRecord', memo: '' }); } await s.handle({ type: 'resume' });
+  }
+  await ui.until((x) => x.phase === 'finished');
+});
+test('始めるのを待つ間に押した、一時停止と1ステップ送りが効く。前の一時停止は引き継がない', async (t) => {
+  const slow = item('1-1', 'x', { prepare: () => wait(700) }, async (c) => { await c.step('見る', '見える', () => c.see('押す')); });
+  const { s, ui } = await session(t, [slow, fine], { port: 4849 }); const begin = async () => { await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.preparing.includes('初期状態')); await wait(100); return s.handle.bind(s, { type: 'start', selectors: ['1-2'] }); };
+  let next = (await begin())(); await wait(50); await s.handle({ type: 'pause' }); await next; await wait(500); assert.equal(ui.last.mode, 'pause'); assert.equal(ui.last.phase, 'preparing'); assert.equal(ui.last.current, undefined, '次の項目へ進まない');
+  next = (await begin())(); await wait(50); await s.handle({ type: 'step' }); await next; await ui.until((x) => x.mode === 'pause'); assert.equal(ui.last.current.id, '1-2'); assert.equal(ui.last.current.stepIndex, 1);
+  await s.handle({ type: 'start', selectors: ['1-2'] }); assert.equal(ui.last.mode, 'run'); await ui.until((x) => x.phase === 'finished');
 });
