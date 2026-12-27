@@ -23,3 +23,11 @@ export async function readGuide(topic = 'start'): Promise<string> {
   }));
   return parts.join('\n\n');
 }
+
+/** 長い文書を最後まで書き出してから戻ります。途中で読むのをやめられたとき（head など）だけは、失敗とみなしません。 */
+export function printAll(text: string, out: NodeJS.WritableStream = process.stdout): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const done = (e?: Error | null) => { if (e && (e as NodeJS.ErrnoException).code !== 'EPIPE') reject(new AbortError(`説明書を表示できませんでした: ${e.message}`)); else resolve(); };
+    out.once('error', done); out.write(`${text}\n`, done);
+  });
+}

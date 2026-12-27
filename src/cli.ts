@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import type { AppMode, ViewKind } from './types.js';
 import { AbortError, StopError, messageOf } from './core/errors.js';
-import { readGuide } from './core/guide.js';
-import { checkFeatures, findConfig, loadConfig, loadProject, selectItems, VIEWS } from './core/load.js';
+import { runDoctor } from './core/doctor.js';
+import { printAll, readGuide } from './core/guide.js';
+import { checkFeatures, loadProject, selectItems } from './core/load.js';
 import { ChromiumSurface } from './surfaces/chromium.js';
 import { createDedicatedDevice, IosSimulatorSurface } from './surfaces/ios-simulator.js';
 import { Session } from './session.js';
@@ -39,13 +40,13 @@ async function main(): Promise<number> {
   if (values.help) { console.log(HELP); return 0; }
   if (values.version) { console.log(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version); return 0; }
   const [name, sub] = positionals;
-  if (name === 'guide') { await print(await readGuide(sub)); return 0; } // 書くだけなら、macOS でなくてもできる
+  if (name === 'guide') { await printAll(await readGuide(sub)); return 0; } // 書くだけなら、macOS でなくてもできる
   if (process.platform !== 'darwin') throw new AbortError('この版は macOS だけで動きます');
   if (name === 'simulator') {
     if (sub !== 'create') throw new AbortError('使い方: anomalyhunt simulator create');
     console.log(await createDedicatedDevice()); return 0;
   }
-  if (name === 'doctor') return doctor(values.config);
+  if (name === 'doctor') return runDoctor(values.config, { preflight: (v) => (v === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(v)).preflight(), log: (l) => console.log(l), problem: report });
   const project = await loadProject(values.config);
   if (name === 'list') {
     for (const c of project.categories) { console.log(`${c.id}  ${c.title}`); for (const i of c.items) console.log(`  ${i.id}  ${i.title}`); }
@@ -90,23 +91,6 @@ async function main(): Promise<number> {
   await ui.closed;
   await session.close();
   return 0;
-}
-/** 導入した直後にも使うので、設定ファイルがなくても、すべての表示方法を確かめます。 */
-async function doctor(configPath?: string): Promise<number> {
-  const config = configPath || await findConfig() ? (await loadConfig(configPath)).config : undefined;
-  const views = config?.views ?? (Object.keys(VIEWS) as ViewKind[]);
-  let bad = 0;
-  for (const v of views) {
-    try { await (v === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(v)).preflight(); console.log(`○ ${VIEWS[v]}`); }
-    catch (e) { bad++; report(e, `× ${VIEWS[v]}: `); }
-  }
-  if (config) return bad ? 1 : 0;
-  console.log('\n設定ファイルはまだありません。使わない表示方法の × は、そのままでかまいません。\n次にすること: npx anomalyhunt guide を読んで、設定とシナリオを書く');
-  return bad === views.length ? 1 : 0;
-}
-/** 長い文書を最後まで書き出してから戻ります。途中で読むのをやめられても（head など）、エラーにしません。 */
-function print(text: string): Promise<void> {
-  return new Promise((resolve) => { process.stdout.once('error', () => resolve()); process.stdout.write(`${text}\n`, () => resolve()); });
 }
 // await の付け忘れなどで残った処理が、片付けの前にコマンドごと落とすのを防ぐ
 process.on('unhandledRejection', (e) => { if (!(e instanceof StopError)) report(e, '待たれていない処理のエラー（await の付け忘れがないかを確かめてください）: '); });
