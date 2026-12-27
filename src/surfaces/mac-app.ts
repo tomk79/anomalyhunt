@@ -10,7 +10,7 @@ import { changed, snapshot } from '../platform/snapshot.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found } from './surface.js';
-import type { TreeFound, UiNode } from './tree.js';
+import { showsInTree, type TreeFound, type UiNode } from './tree.js';
 
 const plist = async (file: string, key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', file])).stdout.trim();
 /** 普段のデータが置かれる場所。ここに触れたら、分けられていない */
@@ -81,12 +81,14 @@ export class MacAppSurface extends NativeSurface {
   async clearOwnData() { await this.folder.clear(); }
 
   private ask<T = any>(op: string, args: object = {}) { return this.helper!.call<T>(op, { pid: this.child!.pid, ...args }); }
-  protected async tree() {
+  protected async tree(complete = false) {
     if (!this.running) throw new CheckError('アプリが終了しました');
-    const roots = await this.ask<UiNode[]>('tree');
+    const roots = await this.ask<UiNode[]>('tree', { complete });
     // メニューバーは、開いている間だけ画面の一部として扱う
     return roots.filter((r) => r.role !== 'menubar' || r.children.some((c) => c.children.length));
   }
+  /** 読み残しがあるか、ウィンドウが1つも読めなければ、映っているとみなす */
+  override async shows(texts: string[]) { try { const roots = await this.tree(true); return !roots.some((r) => r.role !== 'menubar') || showsInTree(roots, texts); } catch { return true; } }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
   async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y }); }

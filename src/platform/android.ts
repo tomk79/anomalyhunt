@@ -37,7 +37,12 @@ export async function createEmulator(): Promise<string> {
 export class Adb {
   constructor(private bin: string, readonly serial: string) {}
   run(...args: string[]) { return run(this.bin, ['-s', this.serial, ...args], { timeout: 180_000, maxBuffer: 32 << 20 }).then((r) => r.stdout); }
-  shell(...args: string[]) { return this.run('shell', args.map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(' ')); }
+  /** 環境変数の値などが、プロセスの一覧や、失敗したときのエラーの文に出ないように、命令は標準入力で渡す */
+  shell(...args: string[]) {
+    const p = run(this.bin, ['-s', this.serial, 'shell', 'sh'], { timeout: 180_000, maxBuffer: 32 << 20 });
+    p.child.stdin!.on('error', () => {}); p.child.stdin!.end(`${args.map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(' ')} </dev/null\n`);
+    return p.then((r) => r.stdout);
+  }
   raw(...args: string[]) { return new Promise<Buffer>((ok, ng) => execFile(this.bin, ['-s', this.serial, 'exec-out', ...args], { encoding: 'buffer', maxBuffer: 64 << 20, timeout: 30_000 }, (e, out) => e ? ng(e) : ok(out))); }
   spawn(...args: string[]) { return spawn(this.bin, ['-s', this.serial, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }); }
   /** 署名が違うか古い版が残っていると、上書きできない。専用のエミュレーターなので、そのアプリだけを消して入れ直す */

@@ -4,7 +4,13 @@ import ApplicationServices
 // macOS のアプリの操作役。標準入力で1行の JSON を受け、標準出力へ1行の JSON で答えます。
 // 命令で渡された PID のアプリだけを読み、押す前には、その場所にあるのがそのアプリかを必ず確かめます。
 struct Failure: Error { let message: String; init(_ m: String) { message = m } }
-func get(_ e: AXUIElement, _ k: String) -> AnyObject? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
+/// 「値がない」のではなく「読めなかった」ものがあったか
+var unread = false
+func get(_ e: AXUIElement, _ k: String) -> AnyObject? {
+  var v: CFTypeRef?; let x = AXUIElementCopyAttributeValue(e, k as CFString, &v); if x == .success { return v }
+  // 見出し役の部品への参照は、画面の文字ではない。Electron では、いつも読めない
+  if x != .noValue && x != .attributeUnsupported && k != "AXTitleUIElement" { unread = true }; return nil
+}
 func text(_ e: AXUIElement, _ k: String) -> String { get(e, k) as? String ?? "" }
 func frame(_ e: AXUIElement) -> CGRect {
   var p = CGPoint.zero, s = CGSize.zero
@@ -56,7 +62,8 @@ func node(_ e: AXUIElement, _ path: [Int], _ depth: Int = 0, _ parent: String = 
   o["name"] = name
   // 閉じているメニューの中身は、見えていないので読まない
   let closed = text(e, "AXRole") == "AXMenuBarItem" && !(get(e, "AXSelected") as? Bool ?? false)
-  o["children"] = depth > 60 || closed || (skipWeb && r == "webview") ? [] : (get(e, "AXChildren") as? [AXUIElement] ?? []).enumerated().map { node($1, path + [$0], depth + 1, r) }
+  let kids = closed || (skipWeb && r == "webview") ? [] : get(e, "AXChildren") as? [AXUIElement] ?? []; if depth > 60 && !kids.isEmpty { unread = true }
+  o["children"] = (depth > 60 ? [] : kids).enumerated().map { node($1, path + [$0], depth + 1, r) }
   return o
 }
 func roots(_ app: AXUIElement) -> [AXUIElement] { (get(app, "AXWindows") as? [AXUIElement] ?? []).filter { text($0, "AXRole") != "AXApplication" } + (get(app, "AXMenuBar").map { [$0 as! AXUIElement] } ?? []) }
@@ -76,10 +83,16 @@ let source = CGEventSource(stateID: .privateState)
 func perform(_ r: [String: Any]) throws -> Any? {
   if r["op"] as? String == "trusted" { return AXIsProcessTrusted() }
   if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false { throw Failure("LOCKED") }
-  let pid = pid_t(r["pid"] as? Int ?? 0); guard pid > 0, let running = NSRunningApplication(processIdentifier: pid) else { throw Failure("アプリが動いていません") }
+  let pid = pid_t(r["pid"] as? Int ?? 0); guard pid > 0, kill(pid, 0) == 0 else { throw Failure("アプリが動いていません") }
+  // OS のアプリの一覧は、動いているアプリを一時的に答えないことがある。読むだけなら要らないので、手前に出すときだけ尋ねる
+  func running() throws -> NSRunningApplication {
+    for _ in 0..<30 { if let a = NSRunningApplication(processIdentifier: pid) { return a }; usleep(100_000); RunLoop.current.run(until: Date()) }
+    throw Failure(kill(pid, 0) == 0 ? "アプリは動いていますが、OS のアプリの一覧に見つかりません" : "アプリが動いていません")
+  }
   let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 5)
   let at = CGPoint(x: r["x"] as? Double ?? 0, y: r["y"] as? Double ?? 0), to = CGPoint(x: r["toX"] as? Double ?? 0, y: r["toY"] as? Double ?? 0)
   func check(_ p: CGPoint) throws {
+    let running = try running()
     // 手前にないウィンドウへの最初のクリックは、手前に出すだけで終わる
     for i in 0..<30 where !running.isActive {
       // 手前のアプリが譲らないと、頼むだけでは切り替わらないことがある。続くときは、読み上げの権限で手前に出す
@@ -104,7 +117,9 @@ func perform(_ r: [String: Any]) throws -> Any? {
   switch r["op"] as? String {
   case "tree":
     let menus = r["menus"] as? Bool ?? false; skipWeb = r["skipWeb"] as? Bool ?? false
-    return roots(app).enumerated().filter { !menus || text($1, "AXRole") == "AXMenuBar" }.map { node($1, [$0]) }
+    unread = false; let all = roots(app).enumerated().filter { !menus || text($1, "AXRole") == "AXMenuBar" }.map { node($1, [$0]) }
+    // 伏せる値が映っていないかを調べるときは、読み残しがあれば「ない」と答えさせない
+    if unread && r["complete"] as? Bool ?? false { throw Failure("画面を、最後まで読めませんでした") }; return all
   case "tap": try check(at); let right = r["right"] as? Bool ?? false; restoring { mouse(.mouseMoved, at); usleep(40_000); mouse(right ? .rightMouseDown : .leftMouseDown, at); usleep(60_000); mouse(right ? .rightMouseUp : .leftMouseUp, at) }; return nil
   case "press": try check(at); restoring { mouse(.leftMouseDown, at); usleep(UInt32((r["seconds"] as? Double ?? 1) * 1_000_000)); mouse(.leftMouseUp, at) }; return nil
   case "drag": try check(at); try check(to); restoring { mouse(.leftMouseDown, at); usleep(150_000); for i in 1...30 { let k = CGFloat(i) / 30; mouse(.leftMouseDragged, CGPoint(x: at.x + (to.x - at.x) * k, y: at.y + (to.y - at.y) * k)); usleep(15_000) }; usleep(150_000); mouse(.leftMouseUp, to) }; return nil
@@ -129,9 +144,9 @@ func perform(_ r: [String: Any]) throws -> Any? {
     press(code, flags); return nil
   case "place": // 大きさは変えない。製品の見た目が変わるため
     guard let w = (get(app, "AXWindows") as? [AXUIElement])?.first else { return false }
-    var p = at; AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!); running.activate(); return true
-  case "quit": return running.terminate()
-  case "activate": running.activate(); return nil
+    var p = at; AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!); try running().activate(); return true
+  case "quit": return try running().terminate()
+  case "activate": try running().activate(); return nil
   case "windows":
     return (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).filter { $0["kCGWindowOwnerPID"] as? Int == Int(pid) && $0["kCGWindowLayer"] as? Int == 0 }.map { w in let b = w["kCGWindowBounds"] as? [String: Double] ?? [:]; return ["id": w["kCGWindowNumber"] ?? 0, "rect": [b["X"] ?? 0, b["Y"] ?? 0, b["Width"] ?? 0, b["Height"] ?? 0]] }
   default: throw Failure("知らない命令です")

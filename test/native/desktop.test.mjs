@@ -5,6 +5,8 @@ import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { loadConfig } from '../../dist/core/load.js';
+import { destination } from '../../dist/core/targets.js';
 import { tempDir } from '../helper.mjs';
 import { hunt, TMP } from './cli.mjs';
 import { configFor } from './dirs.mjs';
@@ -40,6 +42,13 @@ test('macOS: 入力・保存・ダイアログ・選択・スクロールが、�
   const { code, out } = await hunt(t, await configFor('mac')); assert.equal(code, 0, out);
 });
 const macApp = path.join(TMP, 'native', 'macos', 'Fixture.app'); const native = { from: path.join(import.meta.dirname, 'anomalyhunt.config.mjs'), scenarios: path.join(import.meta.dirname, 'scenarios') };
+test('macOS: 画面を読めないときは、伏せる値が映っているとみなす', async (t) => {
+  const { dir, config: c } = await loadConfig(await configFor('mac')); const s = destination(c, { target: 'mac' }).create(dir); t.after(() => s.close());
+  await s.preflight(); await s.launch({ url: '', area: { x: 0, y: 30, width: 1400, height: 1000 }, env: {} });
+  assert.equal(await s.shows(['画面にない文字']), false);
+  const { stdout } = await run('pgrep', ['-f', 'Fixture.app/Contents/MacOS/Fixture']); const pids = stdout.trim().split('\n').map(Number); assert.equal(pids.length, 1);
+  process.kill(pids[0], 'SIGSTOP'); try { assert.equal(await s.shows(['画面にない文字']), true); } finally { process.kill(pids[0], 'SIGCONT'); }
+});
 test('macOS: 普段の場所に書くアプリでは、何も消さずに中止する', async (t) => {
   // 本物のホームフォルダには触れない。コマンドに見せるホームフォルダのほうを、一時的なものにする
   const home = await tempDir(t); const usual = path.join(home, 'Library', 'Application Support', 'jp.tomk79.anomalyhunt.fixture'); await mkdir(usual, { recursive: true }); await writeFile(path.join(usual, 'precious.txt'), '大事');

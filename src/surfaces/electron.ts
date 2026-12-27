@@ -69,9 +69,9 @@ export class ElectronSurface extends WebSurface {
   async restart() { await this.halt(); await this.begin(this.start); }
 
   /** OS が描いたダイアログ。開いている間は、画面の中を押せない */
-  private async dialogs(): Promise<UiNode[]> {
+  private async dialogs(complete = false): Promise<UiNode[]> {
     const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog') out.push(n); else n.children.forEach(go); };
-    (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true })).filter((r) => r.role !== 'menubar').forEach(go); return out;
+    (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete })).filter((r) => r.role !== 'menubar').forEach(go); return out;
   }
   protected async runInPage(args: Parameters<typeof inPage>) {
     this.guard();
@@ -84,7 +84,7 @@ export class ElectronSurface extends WebSurface {
     return open.length ? found.map((f) => ({ ...f, coveredBy: f.coveredBy ?? 'OS のダイアログ' })) : found;
   }
   override async shows(texts: string[]) {
-    try { for (const p of this.app!.windows()) if (await p.evaluate(`(${inPage})(...${JSON.stringify(['shows', null, texts])})`)) return true; return showsInTree(await this.dialogs(), texts); } catch { return true; }
+    try { for (const p of this.app!.windows()) if (await p.evaluate(`(${inPage})(...${JSON.stringify(['shows', null, texts])})`)) return true; return showsInTree(await this.dialogs(true), texts); } catch { return true; }
   }
   async tap({ x, y }: { x: number; y: number }, signal?: AbortSignal, found?: Found) {
     const node = (found as TreeFound | undefined)?.node;

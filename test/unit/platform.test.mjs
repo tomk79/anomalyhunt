@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Adb } from '../../dist/platform/android.js';
 import { claim } from '../../dist/platform/claim.js';
 import { changed, snapshot } from '../../dist/platform/snapshot.js';
 import { tempDir } from '../helper.mjs';
@@ -39,4 +40,10 @@ test('残った印を同時に見つけても、使えるのは1つだけ', asyn
     for (const r of all) if (r.status === 'rejected') assert.equal(r.reason.name, 'AbortError');
     for (const r of won) await r.value(); await rm(path.join(dir, 'anomalyhunt-simulator.pid'), { force: true });
   }
+});
+test('端末へ送る値は、コマンドの引数にも、失敗したときの文にも出ない', async (t) => {
+  const dir = await tempDir(t); const bin = path.join(dir, 'adb'); await writeFile(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\ncat > "${dir}/stdin"\nexit 1\n`); await chmod(bin, 0o755);
+  const e = await new Adb(bin, 'emulator-1').shell('am', 'start', '--es', 'KEY', "ひみつ'の値").then(() => null, (x) => x);
+  assert.ok(e); assert.doesNotMatch(`${e.message}${e.cmd}${e.stack}`, /ひみつ/); assert.doesNotMatch(await readFile(path.join(dir, 'args'), 'utf8'), /ひみつ/);
+  assert.equal(await readFile(path.join(dir, 'stdin'), 'utf8'), `'am' 'start' '--es' 'KEY' 'ひみつ'\\''の値' </dev/null\n`);
 });
