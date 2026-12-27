@@ -1,11 +1,11 @@
-import type { Rect, ViewKind } from '../types.js';
+import type { Rect } from '../types.js';
 import { CheckError } from '../core/errors.js';
 import { inPage } from './in-page.js';
-import type { Found, Surface, SurfaceTarget } from './surface.js';
+import type { AppStart, Found, Surface, SurfaceTarget } from './surface.js';
 
 /** ウェブを映す画面に共通の部分。要素の検索はページの外から実行します。 */
 export abstract class WebSurface implements Surface {
-  abstract readonly view: ViewKind;
+  abstract readonly view: string;
   readonly isolated: boolean = true;
   protected appUrl = '';
   protected abstract runInPage(args: Parameters<typeof inPage>): Promise<any>;
@@ -31,14 +31,14 @@ export abstract class WebSurface implements Surface {
   abstract settle(): Promise<void>;
   protected abstract clearCookies(): Promise<void>;
   abstract preflight(): Promise<void>;
-  abstract launch(o: { url: string; area: Rect }): Promise<void>;
+  abstract launch(o: AppStart): Promise<void>;
   abstract open(url: string): Promise<void>;
   abstract back(): Promise<void>;
   abstract reload(): Promise<void>;
-  abstract tap(p: { x: number; y: number }, signal?: AbortSignal): Promise<void>;
+  abstract tap(p: { x: number; y: number }, signal?: AbortSignal, found?: Found): Promise<void>;
   abstract type(text: string): Promise<void>;
   abstract screenshot(): Promise<Buffer>;
-  abstract toScreen(rect: Rect): Promise<Rect | null>;
+  abstract toScreen(rect: Rect, found?: Found): Promise<Rect | null>;
   abstract alive(): Promise<boolean>;
   abstract close(): Promise<void>;
 }

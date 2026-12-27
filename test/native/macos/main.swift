@@ -1,0 +1,26 @@
+import AppKit
+import WebKit
+
+// Tauri と同じく、WKWebView に画面を映し、確認には OS のダイアログを使うアプリ
+final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
+  @MainActor func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) async -> (Any?, String?) {
+    let a = NSAlert(); a.messageText = "「\(m.body)」を削除しますか"; a.addButton(withTitle: "削除する"); a.addButton(withTitle: "やめる")
+    return (await a.beginSheetModal(for: m.webView!.window!) == .alertFirstButtonReturn, nil)
+  }
+}
+let page = """
+<!doctype html><html lang="ja"><meta charset="utf-8"><style>body{font:16px sans-serif;margin:24px}li{margin:8px 0}</style><h1>メモ帳</h1><p>場所: ホーム</p>
+<label>メモの内容 <input id="i"></label> <button id="b">追加</button><ul id="l"></ul><p id="c"></p>
+<label><input type="checkbox" id="n">知らせる</label><p id="nt">知らせません</p><select id="color" aria-label="色"><option>青<option>赤<option>緑</select><p id="ct">いまの色: 青</p><div id="rows"></div>
+<script>const $=(x)=>document.getElementById(x);const read=()=>JSON.parse(localStorage.notes??'["本を返す","電球を買う"]');const save=(n)=>{localStorage.notes=JSON.stringify(n);show()};
+const show=()=>{$('l').replaceChildren(...read().map((t)=>{const li=document.createElement('li');li.textContent=t+' ';const b=document.createElement('button');b.textContent='削除';b.onclick=async()=>{if(await webkit.messageHandlers.ask.postMessage(t))save(read().filter((x)=>x!==t))};li.append(b);return li}));$('c').textContent=read().length+' 件'};
+$('b').onclick=()=>{save([$('i').value,...read()]);$('i').value=''};$('n').onchange=()=>{$('nt').textContent=$('n').checked?'知らせます':'知らせません'};$('color').onchange=()=>{$('ct').textContent='いまの色: '+$('color').value};
+for(let i=1;i<41;i++)$('rows').append(Object.assign(document.createElement('p'),{textContent:'行 '+i}));show()</script></html>
+"""
+// ホームフォルダの差し替えに従わず、普段の場所に書くアプリの代わり
+if let to = ProcessInfo.processInfo.environment["AH_ELSEWHERE"] { try? FileManager.default.createDirectory(atPath: to, withIntermediateDirectories: true); try? "x".write(toFile: to + "/new.txt", atomically: true, encoding: .utf8) }
+let app = NSApplication.shared; app.setActivationPolicy(.regular)
+let menu = NSMenu(); let item = NSMenuItem(); menu.addItem(item); let sub = NSMenu(); sub.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); item.submenu = sub; app.mainMenu = menu
+let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 620), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false); window.title = "Fixture"
+let conf = WKWebViewConfiguration(); conf.userContentController.addScriptMessageHandler(Bridge(), contentWorld: .page, name: "ask")
+let web = WKWebView(frame: .zero, configuration: conf); window.contentView = web; web.loadHTMLString(page, baseURL: URL(string: "https://fixture.example/")); window.makeKeyAndOrderFront(nil); app.activate(); app.run()

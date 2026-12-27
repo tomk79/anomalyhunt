@@ -1,0 +1,131 @@
+import Network
+import XCTest
+
+/// シミュレーターの中で動く操作役。1行の JSON で命令を受け、1行の JSON で答えます。
+/// アプリには何も入れず、XCUITest の公開された機能だけを使います。
+final class Runner: XCTestCase {
+  private typealias Attributes = [XCUIElement.AttributeName: Any]
+  private let lock = NSLock()
+  private var jobs: [([String: Any], (Data) -> Void)] = []
+  private var finished = false
+  private var issue: String?
+  private var cover: UIWindow?
+  private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+  /// 操作の失敗を、テストの失敗にせず、命令した側へ返す
+  override func record(_ i: XCTIssue) { issue = i.compactDescription }
+
+  @MainActor func testServe() throws {
+    continueAfterFailure = true
+    let env = ProcessInfo.processInfo.environment
+    guard let port = env["AH_PORT"].flatMap(UInt16.init), let token = env["AH_TOKEN"], !token.isEmpty else { return }
+    let options = NWParameters.tcp; options.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+    let listener = try NWListener(using: options); let queue = DispatchQueue(label: "anomalyhunt")
+    listener.newConnectionHandler = { [weak self] c in c.start(queue: queue); self?.receive(c, Data(), token) }
+    listener.start(queue: queue)
+    while true {
+      lock.lock(); let job = jobs.isEmpty ? nil : jobs.removeFirst(); let end = finished; lock.unlock()
+      if let (request, reply) = job { reply(answer(request)) } else if end { break } else { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+    }
+    listener.cancel()
+  }
+  private func receive(_ c: NWConnection, _ rest: Data, _ token: String) {
+    c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, done, error in
+      guard let self else { return }
+      var buffer = rest + (data ?? Data())
+      while let i = buffer.firstIndex(of: 10) {
+        let line = buffer[buffer.startIndex..<i]; buffer = Data(buffer[(i + 1)...])
+        // 合言葉のない命令には応じない。同じ Mac のほかのプログラムに操作させないため
+        guard let r = try? JSONSerialization.jsonObject(with: line) as? [String: Any], r["token"] as? String == token else { c.cancel(); return }
+        self.lock.lock(); self.jobs.append((r, { c.send(content: $0 + Data([10]), completion: .contentProcessed { _ in }) })); self.lock.unlock()
+      }
+      // 命令する側がいなくなったら、残らずに終わる
+      if done || error != nil { self.lock.lock(); self.finished = true; self.lock.unlock() } else { self.receive(c, buffer, token) }
+    }
+  }
+  @MainActor private func answer(_ r: [String: Any]) -> Data {
+    issue = nil; var out: [String: Any] = ["id": r["id"] ?? 0]
+    do { out["value"] = try perform(r) ?? NSNull(); if let issue { out["error"] = issue } } catch { out["error"] = issue ?? "\(error)" }
+    return (try? JSONSerialization.data(withJSONObject: out)) ?? Data("{}".utf8)
+  }
+  @MainActor private func perform(_ r: [String: Any]) throws -> Any? {
+    let app = XCUIApplication(bundleIdentifier: r["app"] as? String ?? "")
+    // 開いているダイアログ自身を基準にする。ほかのものを基準にすると、XCUITest が邪魔なダイアログとみなし、勝手に「やめる」を押して閉じる
+    lazy var base: XCUIElement = [springboard.alerts.firstMatch, app.alerts.firstMatch, app.sheets.firstMatch].first { $0.exists } ?? app
+    func point(_ x: String, _ y: String) -> XCUICoordinate { let o = base.frame.origin; return base.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: (r[x] as? Double ?? 0) - o.x, dy: (r[y] as? Double ?? 0) - o.y)) }
+    switch r["op"] as? String {
+    case "ping": return "pong"
+    case "launch":
+      app.launchEnvironment = r["env"] as? [String: String] ?? [:]; app.launchArguments = r["args"] as? [String] ?? []; app.launch(); return nil
+    case "terminate": app.terminate(); return nil
+    case "state": return app.state == .runningForeground
+    case "tree":
+      var roots: [Any] = []
+      if app.state == .runningForeground { roots.append(node(try app.snapshot().dictionaryRepresentation)) }
+      let alert = springboard.alerts.firstMatch
+      if alert.exists { roots.append(node(try alert.snapshot().dictionaryRepresentation)) }
+      return roots
+    case "marker":
+      // 位置合わせの目印だけの画面。製品のアプリとは別の、この操作役自身のアプリに出す
+      if let id = Bundle.main.bundleIdentifier { let me = XCUIApplication(bundleIdentifier: id); if me.state != .runningForeground { me.activate() } }
+      guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { throw NSError(domain: "anomalyhunt", code: 2, userInfo: [NSLocalizedDescriptionKey: "目印を出せません"]) }
+      let all = scene.screen.bounds, mark = all.insetBy(dx: 30, dy: 120)
+      if cover == nil { let w = UIWindow(windowScene: scene); w.frame = all; w.windowLevel = .alert + 1; let c = UIViewController(); c.view.backgroundColor = .white; let v = UIView(frame: mark); v.backgroundColor = UIColor(red: 1, green: 0, blue: 1, alpha: 1); c.view.addSubview(v); w.rootViewController = c; cover = w }
+      cover?.isHidden = false; cover?.makeKeyAndVisible()
+      // 操作役は起動画面の設定を持てないので、古い端末の大きさに縮めて、中央に表示されることがある。実際の画面での位置に直す
+      let real = springboard.frame, k = min(real.width / all.width, real.height / all.height), left = (real.width - all.width * k) / 2, top = (real.height - all.height * k) / 2
+      return [left + mark.minX * k, top + mark.minY * k, mark.width * k, mark.height * k, real.width, real.height]
+    case "tap": point("x", "y").tap(); return nil
+    case "press": point("x", "y").press(forDuration: r["seconds"] as? Double ?? 1); return nil
+    case "drag": point("x", "y").press(forDuration: r["hold"] as? Double ?? 0.05, thenDragTo: point("toX", "toY"), withVelocity: .default, thenHoldForDuration: 0.1); return nil
+    case "type": app.typeText(r["text"] as? String ?? ""); return nil
+    case "clear":
+      // 末尾へ移ってから消す。選択のメニューは、出方が画面によって違うため使わない
+      app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: r["count"] as? Int ?? 0)); return nil
+    case "wheel":
+      let wheel = app.pickerWheels.firstMatch; guard wheel.waitForExistence(timeout: 2) else { return false }
+      wheel.adjust(toPickerWheelValue: r["text"] as? String ?? ""); return true
+    case "home": XCUIDevice.shared.press(.home); return nil
+    default: throw NSError(domain: "anomalyhunt", code: 1, userInfo: [NSLocalizedDescriptionKey: "知らない命令です"])
+    }
+  }
+  private func node(_ d: Attributes) -> [String: Any] {
+    let type = XCUIElement.ElementType(rawValue: (d[.elementType] as? NSNumber)?.uintValue ?? 0) ?? .other
+    let f = d[.frame] as? [String: Any] ?? [:]; let n = { (k: String) -> Double in let v = (f[k] as? NSNumber)?.doubleValue ?? 0; return v.isFinite ? v : 0 }
+    var out: [String: Any] = ["role": Self.role(type), "name": d[.label] as? String ?? "", "id": d[.identifier] as? String ?? "",
+      "rect": [n("X"), n("Y"), n("Width"), n("Height")], "enabled": d[.enabled] as? Bool ?? true, "focused": d[.hasFocus] as? Bool ?? false, "selected": d[.selected] as? Bool ?? false]
+    if let v = d[.value] { out["value"] = v as? String ?? "\(v)" }
+    if let p = d[.placeholderValue] as? String { out["placeholder"] = p }
+    if type == .secureTextField { out["secret"] = true }
+    out["children"] = (d[.children] as? [Attributes] ?? []).map(node)
+    return out
+  }
+  private static func role(_ t: XCUIElement.ElementType) -> String {
+    switch t {
+    case .button, .toolbarButton, .menuButton: return "button"
+    case .link: return "link"
+    case .textField, .secureTextField, .textView: return "textbox"
+    case .searchField: return "searchbox"
+    case .staticText: return "text"
+    case .image, .icon: return "img"
+    case .switch, .toggle: return "switch"
+    case .checkBox: return "checkbox"
+    case .radioButton: return "radio"
+    case .popUpButton, .comboBox, .picker: return "combobox"
+    case .pickerWheel, .slider: return "slider"
+    case .tab: return "tab"
+    case .tabBar, .tabGroup: return "tablist"
+    case .alert, .sheet, .dialog, .popover: return "dialog"
+    case .cell, .tableRow: return "listitem"
+    case .table, .collectionView: return "list"
+    case .menu: return "menu"
+    case .menuItem: return "menuitem"
+    case .navigationBar: return "navigation"
+    case .progressIndicator, .activityIndicator: return "progressbar"
+    case .webView: return "webview"
+    case .keyboard, .key: return "keyboard"
+    case .window: return "window"
+    default: return ""
+    }
+  }
+}

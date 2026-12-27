@@ -11,7 +11,7 @@ import { Gate } from '../../dist/core/gate.js';
 import { checkFeatures, loadProject, selectItems } from '../../dist/core/load.js';
 import { createDraft, repoFromRemote } from '../../dist/core/records.js';
 import { lockProject } from '../../dist/core/storage.js';
-import { findMarker } from '../../dist/platform/mac.js';
+import { findMarker, pixelRatio } from '../../dist/platform/mac.js';
 import { SAMPLE, tempDir } from '../helper.mjs';
 
 const none = async () => {};
@@ -73,6 +73,8 @@ test('GitHub の URL から登録先を読む', () => {
 test('離れた場所に似た色の点があっても、目印を見つける', () => {
   const img = { width: 200, height: 300, at: (x, y) => (x >= 20 && x < 120 && y >= 50 && y < 250) || (x === 199 && y === 299) ? [244, 15, 255] : [255, 255, 255] };
   assert.deepEqual(findMarker(img, 0.5), { x: 20, y: 50, width: 100, height: 200 }); assert.equal(findMarker(img, 1), null);
+  // 横に付いたウィンドウも写ると、画像の幅だけが広がる。縮尺は変わらない
+  assert.equal(pixelRatio({ width: 442, height: 891 }, { width: 388, height: 891 }), 1); assert.equal(pixelRatio({ width: 884, height: 1782 }, { width: 388, height: 891 }), 2);
 });
 
 test('画面にあった文字が、依頼文の形を崩せない', async () => {

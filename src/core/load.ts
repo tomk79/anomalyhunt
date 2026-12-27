@@ -1,10 +1,10 @@
 import { access, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { Category, Config, Item, ViewKind } from '../types.js';
+import type { Category, Config, Item } from '../types.js';
 import { AbortError, messageOf } from './errors.js';
+import { checkTargets } from './targets.js';
 
-export const VIEWS: Record<ViewKind, string> = { pc: 'PC 表示', mobile: 'モバイル表示', ios: 'iOS シミュレーター' };
 export interface Project { dir: string; config: Config; categories: Category[] }
 
 async function load(file: string): Promise<any> {
@@ -27,9 +27,10 @@ export async function loadConfig(configPath?: string, cwd = process.cwd()): Prom
   const dir = path.dirname(file);
   const config = await load(file) as Config;
   if (!config?.name) throw new AbortError('設定に name がありません');
-  if (!config.app?.dev && !config.app?.built) throw new AbortError('設定の app に、dev か built のどちらかを書いてください');
-  for (const [mode, a] of Object.entries(config.app)) if (!a?.command || !URL.canParse(a.url)) throw new AbortError(`設定の app.${mode} に、command と url を書いてください`);
-  if (typeof config.storage?.open !== 'function') throw new AbortError('設定に storage がないため、中止しました', ['アプリが普段のデータに書き込まないように、テスト専用の保存先を fileStorage・customStorage・browserStorage のどれかで書いてください', '書き方: npx anomalyhunt guide storage'], 'safety');
+  if (!config.targets && !config.app?.dev && !config.app?.built) throw new AbortError('設定の app に、dev か built のどちらかを書いてください', ['Electron・Capacitor・Tauri などのアプリは、targets に書きます: npx anomalyhunt guide targets']);
+  for (const [mode, a] of Object.entries(config.app ?? {})) if (!a?.command || !URL.canParse(a.url)) throw new AbortError(`設定の app.${mode} に、command と url を書いてください`);
+  checkTargets(config);
+  if (typeof config.storage?.open !== 'function' && !(config.targets && Object.values(config.targets).every((t) => typeof t.storage?.open === 'function'))) throw new AbortError('設定に storage がないため、中止しました', ['アプリが普段のデータに書き込まないように、テスト専用の保存先を fileStorage・customStorage・browserStorage・appStorage のどれかで書いてください', '書き方: npx anomalyhunt guide storage'], 'safety');
   for (const [name, modes] of Object.entries(config.services ?? {})) {
     if (!Object.keys(modes).length) throw new AbortError(`外部サービス ${name} に、選べるものがありません`);
     for (const [m, s] of Object.entries(modes)) if (s.start && (!s.replaces || !s.notCovered)) throw new AbortError(`外部サービス ${name}.${m} はスタブなので、replaces（置き換えた範囲）と notCovered（確かめられないこと）を書いてください`);
@@ -79,6 +80,8 @@ export function checkFeatures({ config, categories }: Project): { errors: string
     for (const id of f.items ?? []) { used.add(id); if (!ids.has(id)) errors.push(`「${f.feature}」が指す項目 ${id} がありません`); }
   }
   for (const id of ids) if (!used.has(id)) errors.push(`項目 ${id} が、対応表のどの機能にも載っていません`);
+  const names = config.targets ? [...Object.keys(config.targets), 'pc', 'mobile', 'ios', 'electron', 'mac-app', 'ios-app', 'android-app'] : ['pc', 'mobile', 'ios'];
+  for (const c of categories) for (const i of c.items) for (const s of i.skipOn) if (!names.includes(s)) errors.push(`項目 ${i.id} の skipOn にある「${s}」は、実行先にも表示方法にもありません`);
   for (const c of categories) for (const i of c.items) if (/\bcss\s*:/.test(i.run.toString())) warnings.push(`項目 ${i.id} は css で対象を指しています。ウェブ以外では動きません`);
   return { errors, warnings };
 }

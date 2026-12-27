@@ -1,19 +1,18 @@
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import type { AppMode, Item, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
-import { AppProcess, startServices } from './core/app.js';
+import { AppProcess, runBuild, startServices } from './core/app.js';
 import { createContext } from './core/context.js';
 import { AbortError, StopError, messageOf, withTimeout } from './core/errors.js';
 import { Gate, type GateMode } from './core/gate.js';
-import { selectItems, VIEWS, type Project } from './core/load.js';
+import { selectItems, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft } from './core/records.js';
 import { Safety } from './core/safety.js';
 import { assertFinished, lockProject, markUnfinished } from './core/storage.js';
-import { ChromiumSurface } from './surfaces/chromium.js';
-import { IosSimulatorSurface } from './surfaces/ios-simulator.js';
+import { destination, targetTitle, VIEWS, type Destination } from './core/targets.js';
 import type { Surface } from './surfaces/surface.js';
 
-export interface RunOptions { app: AppMode; view: ViewKind; services: Record<string, string> }
+export interface RunOptions { app: AppMode; view: ViewKind; services: Record<string, string>; /** 設定に targets を書いた場合の、実行先の名前。このとき app と view は使いません */ target?: string }
 export type Phase = 'idle' | 'preparing' | 'running' | 'failed' | 'aborted' | 'finished';
 export type ItemResult = 'passed' | 'failed' | 'skipped' | 'stopped';
 
@@ -24,7 +23,7 @@ export interface PanelState {
   /** 準備中に、いま何をしているか */
   preparing: string;
   catalog: { id: string; title: string; items: { id: string; title: string; result?: ItemResult }[] }[];
-  choices: { app: { value: string; label: string }[]; view: { value: string; label: string }[]; services: { name: string; modes: { value: string; label: string }[] }[] };
+  choices: { target: { value: string; label: string }[]; app: { value: string; label: string }[]; view: { value: string; label: string }[]; services: { name: string; modes: { value: string; label: string }[] }[] };
   options: RunOptions;
   mode: GateMode; speed: number;
   progress: { index: number; total: number };
@@ -49,10 +48,9 @@ export interface UiPort {
   state(s: PanelState): void;
   frame(rect: Rect | null): void;
 }
-export interface SessionDeps { createSurface?: (view: ViewKind) => Surface; gh?: string; copy?: (text: string) => Promise<void>; /** リセットと準備の制限時間（ミリ秒） */ prepareLimit?: number; /** 接続先の確認の制限時間（ミリ秒） */ verifyLimit?: number }
+export interface SessionDeps { createSurface?: (view: ViewKind, to: Destination) => Surface; gh?: string; copy?: (text: string) => Promise<void>; /** リセットと準備の制限時間（ミリ秒） */ prepareLimit?: number; /** 接続先の確認の制限時間（ミリ秒） */ verifyLimit?: number }
 
-const defaultSurface = (view: ViewKind): Surface => view === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(view);
-interface Environment { key: string; app: AppProcess; surface: Surface; safety: Safety; stopServices: () => Promise<void>; unlock: () => Promise<void>; storage: OpenedStorage; ctx: StorageContext }
+interface Environment { key: string; app?: AppProcess; surface: Surface; safety: Safety; stopServices: () => Promise<void>; unlock: () => Promise<void>; storage: OpenedStorage; ctx: StorageContext }
 
 export class Session {
   readonly gate = new Gate(() => this.changed());
@@ -77,24 +75,30 @@ export class Session {
   constructor(private project: Project, private ui: UiPort, initial: Partial<RunOptions> = {}, private deps: SessionDeps = {}) {
     const { config, categories } = project;
     const services = config.services ?? {};
-    const views = config.views ?? (['pc', 'mobile', 'ios'] as ViewKind[]);
-    const apps = (['dev', 'built'] as const).filter((m) => config.app[m]);
+    const targets = Object.entries(config.targets ?? {});
+    const views = targets.length ? [] : config.views ?? (['pc', 'mobile', 'ios'] as ViewKind[]);
+    const apps = targets.length ? [] : (['dev', 'built'] as const).filter((m) => config.app?.[m]);
     this.state = {
       project: config.name, phase: 'idle', preparing: '', mode: 'run', speed: 1, progress: { index: 0, total: 0 },
       catalog: categories.map((c) => ({ id: c.id, title: c.title, items: c.items.map(({ id, title }) => ({ id, title })) })),
       choices: {
+        target: targets.map(([value, t]) => ({ value, label: targetTitle(value, t) })),
         app: apps.map((value) => ({ value, label: value === 'dev' ? 'dev モード' : 'ビルド済み' })),
         view: views.map((value) => ({ value, label: VIEWS[value] })),
         services: Object.entries(services).map(([name, modes]) => ({ name, modes: Object.entries(modes).map(([value, m]) => ({ value, label: m.title ?? (m.start ? `${value}（代替）` : value) })) })),
       },
-      options: this.validate({ app: initial.app ?? apps[0], view: initial.view ?? views[0], services: { ...Object.fromEntries(Object.entries(services).map(([n, m]) => [n, Object.keys(m)[0]])), ...initial.services } }),
+      options: this.validate({ ...(targets.length || initial.target ? { target: initial.target ?? targets[0]?.[0] } : {}), app: initial.app ?? apps[0], view: initial.view ?? views[0], services: { ...Object.fromEntries(Object.entries(services).map(([n, m]) => [n, Object.keys(m)[0]])), ...initial.services } }),
     };
   }
 
   private validate(o: RunOptions): RunOptions {
     const { config } = this.project;
-    if (!config.app[o.app]) throw new AbortError(`app の「${o.app}」は設定にありません`);
-    if (!(config.views ?? Object.keys(VIEWS)).includes(o.view)) throw new AbortError(`view の「${o.view}」は使えません`);
+    if (config.targets) {
+      if (o.view || o.app) throw new AbortError('設定に targets があるので、--view と --app は使えません', [`--target で選んでください: ${Object.keys(config.targets).join(', ')}`]);
+      if (!o.target || !Object.hasOwn(config.targets, o.target)) throw new AbortError(`実行先「${o.target ?? ''}」は設定にありません`, [`選べるもの: ${Object.keys(config.targets).join(', ')}`]);
+    } else if (o.target) throw new AbortError('設定に targets がないので、--target は使えません', ['書き方: npx anomalyhunt guide targets']);
+    else if (!config.app?.[o.app]) throw new AbortError(`app の「${o.app}」は設定にありません`);
+    else if (!(config.views ?? Object.keys(VIEWS)).includes(o.view)) throw new AbortError(`view の「${o.view}」は使えません`);
     for (const [n, m] of Object.entries(o.services)) if (!config.services?.[n]?.[m]) throw new AbortError(`外部サービスの「${n}=${m}」は設定にありません`);
     return o;
   }
@@ -166,7 +170,7 @@ export class Session {
         await this.gate.pass();
         this.recent = []; this.failure = undefined;
         this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
-        if (it.skipOn.includes(this.state.options.view)) { this.result(it.id, 'skipped'); i++; continue; }
+        if (it.skipOn.some((x) => x === this.to.name || x === this.to.view)) { this.result(it.id, 'skipped'); i++; continue; }
         try { await this.runItem(it); this.result(it.id, 'passed'); i++; }
         catch (e) {
           if (e instanceof AbortError || e instanceof StopError || this.stopping) throw e;
@@ -202,7 +206,7 @@ export class Session {
     this.changed({ phase: 'running', preparing: '' });
     const { t, guard, secretTexts, end } = createContext({
       surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
-      env: { ...this.state.options, url: env.ctx.url },
+      env: { target: this.to.name, view: this.to.view, app: this.to.server, services: this.state.options.services, url: env.ctx.url }, start: it.start,
       hooks: {
         onStep: (operation, expect, stepIndex) => this.changed({ current: { id: it.id, title: it.title, stepIndex, operation, expect, detail: '' } }),
         onOperation: (detail, refined) => { this.recent = [...(refined ? this.recent.slice(0, -1) : this.recent), detail].slice(-10); this.changed({ current: { ...this.state.current!, detail } }); },
@@ -211,12 +215,21 @@ export class Session {
     });
     this.secrets = secretTexts;
     try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); await env.surface.settle(); }); } finally { if (!await end()) this.stale = true; }
+    // 項目の間に、アプリが普段の保存先へ書いていないか。次のリセットを待たずに気づく
+    if (env.surface.begin && !this.stale && await env.surface.alive()) await env.surface.verifyIsolation?.();
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
   }
+
+  /** いま選ばれている実行先 */
+  private get to(): Destination { return destination(this.project.config, this.state.options); }
 
   /** 接続先の確認・リセット・事前準備をして、最初のページを開きます */
   private async prepareItem(it: Item): Promise<Environment> {
     const env = await this.ensureEnvironment();
+    // アプリを閉じてから消すので、途中でつまずいた画面は使い回せない
+    try { return await this.resetItem(it, env); } catch (e) { if (env.surface.begin) this.stale = true; throw e; }
+  }
+  private async resetItem(it: Item, env: Environment): Promise<Environment> {
     this.changed({ phase: 'preparing', preparing: '接続先を確かめ、初期状態に戻しています' });
     await env.safety.reset(env.surface, (work, what) => this.within(work, what));
     this.secrets = undefined;
@@ -224,7 +237,8 @@ export class Session {
     if (it.prepare) await this.within(async () => { await it.prepare!(prepare); }, 'prepare');
     await env.surface.recalibrate();
     await this.gate.pass();
-    await env.surface.open(new URL(it.start, env.ctx.url).href);
+    if (env.surface.begin) { await env.surface.begin(it.start); await env.surface.verifyIsolation?.(); }
+    else await env.surface.open(new URL(it.start, env.ctx.url).href);
     return env;
   }
 
@@ -250,44 +264,50 @@ export class Session {
     const [left] = this.pending;
     if (left) throw new AbortError(`前の${left.what}がまだ終わっていないため、始めずに中止しました（後から書き込まれて、結果が変わるのを防ぐため）`, ['少し待ってから、もう一度始めてください', '終わらないときは、このコマンドを終了し、保存先の状態を確かめてから起動し直してください'], 'safety');
     await this.releasing;
-    const { app: mode, view, services } = this.state.options;
-    const key = JSON.stringify([mode, view, services]);
+    const { services } = this.state.options; const to = this.to;
+    const key = JSON.stringify([to.name, to.server, to.view, services]);
     const now = this.environment;
-    if (now?.key === key && !this.stale && now.app.running && await now.surface.alive()) return now;
+    if (now?.key === key && !this.stale && (now.app?.running ?? true) && await now.surface.alive()) return now;
     await this.teardown();
     const prep = (preparing: string) => { if (this.stopping) throw new StopError(); this.changed({ phase: 'preparing', preparing }); };
     const { config, dir } = this.project;
     prep('必要な準備と権限を確かめています');
-    const surface = (this.deps.createSurface ?? defaultSurface)(view);
+    const surface = this.deps.createSurface?.(to.view as ViewKind, to) ?? to.create(dir);
     await surface.preflight();
     // 途中でつまずいても、始めたものだけを逆の順に片付ける
     const undo: (() => Promise<void>)[] = [];
     try {
       const unlock = await lockProject(dir); undo.push(() => this.release(unlock));
       await assertFinished(dir);
-      const storage = await config.storage.open(dir);
+      const storage = await (to.target?.storage ?? config.storage).open(dir);
       prep('外部サービスを用意しています');
       const svc = await startServices(config.services ?? {}, services); undo.push(svc.stop);
-      const launch = config.app[mode]!;
+      const launch = to.server ? config.app![to.server]! : undefined;
       const env = { ...svc.env, ...storage.env };
-      const app = new AppProcess(launch, path.resolve(dir, launch.cwd ?? '.'), env); undo.push(() => app.stop());
-      prep('アプリを起動しています');
-      await app.start();
-      const ctx: StorageContext = { url: launch.url, marker: storage.marker, dir: storage.dir, env };
+      let app: AppProcess | undefined;
+      if (launch) {
+        const started = app = new AppProcess(launch, path.resolve(dir, launch.cwd ?? '.'), env); undo.push(() => started.stop());
+        prep('アプリを起動しています');
+        await app.start();
+      }
+      const build = to.target && 'build' in to.target ? to.target.build : undefined;
+      if (build) { prep('アプリをビルドしています（初めては、数分かかることがあります）'); await runBuild(build, dir, env, () => this.stopping); }
+      const ctx: StorageContext = { url: launch?.url ?? '', marker: storage.marker, dir: storage.dir, env };
+      if (surface.begin) ctx.screen = { shows: async (text) => (await surface.find({ text })).length > 0, restart: async () => { await surface.restart?.(); } };
       const safety = new Safety(storage, ctx, this.deps.verifyLimit, (work, what) => this.watch(work, what));
       // 画面を開くだけでも書き込むアプリがあるので、開く前にも確かめる
       prep('接続先がテスト専用かを確かめています');
-      await safety.verify(surface);
-      prep(view === 'ios' ? 'シミュレーターを起動しています（1〜2分かかることがあります）' : 'ブラウザを起動しています');
+      await safety.verify(surface, !surface.begin);
+      prep(/^ios/.test(to.view) ? 'シミュレーターを起動しています（1〜2分かかることがあります）' : to.view === 'android-app' ? 'エミュレーターを起動しています（初めては、数分かかることがあります）' : surface.begin ? 'アプリを起動しています' : 'ブラウザを起動しています');
       undo.push(() => surface.close());
-      await surface.launch({ url: launch.url, area: this.ui.area() });
+      await surface.launch({ url: ctx.url, area: this.ui.area(), env });
       return this.environment = { key, app, surface, safety, stopServices: svc.stop, unlock, storage, ctx };
     } catch (e) { for (const f of undo.reverse()) await f().catch(() => {}); throw e; }
   }
   private async teardown() {
     const e = this.environment; this.environment = undefined; this.stale = false;
     if (!e) return;
-    await e.surface.close(); await e.app.stop(); await e.stopServices();
+    await e.surface.close(); await e.app?.stop(); await e.stopServices();
     await this.release(e.unlock);
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
@@ -297,7 +317,7 @@ export class Session {
     const { current, options } = this.state;
     if (!current || !this.environment || this.state.record) return;
     // 押した瞬間の状況を、撮影を待つ前に控える
-    const moment = { itemId: current.id, itemTitle: current.title, stepIndex: current.stepIndex, operation: current.operation, expect: current.expect, recentOperations: [...this.recent], failure: this.failure, project: this.state.project, view: VIEWS[options.view], app: options.app, services: options.services, speed: this.gate.speed, at: new Date().toISOString() };
+    const moment = { itemId: current.id, itemTitle: current.title, stepIndex: current.stepIndex, operation: current.operation, expect: current.expect, recentOperations: [...this.recent], failure: this.failure, project: this.state.project, view: this.to.title, app: this.to.server ?? '', target: options.target, services: options.services, speed: this.gate.speed, at: new Date().toISOString() };
     const { shot, reason } = await this.capture(this.environment.surface);
     const r = await createRecord(this.project.dir, { ...moment, noScreenshot: reason }, shot);
     this.changed({ record: { ...r, screenshotUrl: r.screenshot ? pathToFileURL(path.join(this.project.dir, r.screenshot)).href : null, saved: false } });

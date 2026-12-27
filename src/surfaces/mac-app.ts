@@ -1,0 +1,113 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { MacAppTarget, Rect } from '../types.js';
+import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
+import { testFolder, type TestFolder } from '../core/storage.js';
+import { canCaptureScreen, captureWindowPng, run } from '../platform/mac.js';
+import { changed, snapshot } from '../platform/snapshot.js';
+import { MacHelper } from '../platform/mac-helper.js';
+import { NativeSurface } from './native-surface.js';
+import type { AppStart, Found } from './surface.js';
+import type { TreeFound, UiNode } from './tree.js';
+
+const plist = async (file: string, key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', file])).stdout.trim();
+/** 普段のデータが置かれる場所。ここに触れたら、分けられていない */
+const LIBRARY = ['Application Support', 'WebKit', 'Caches', 'HTTPStorages', 'Containers', 'Preferences', 'Saved Application State'];
+
+/** macOS のアプリ（Tauri など）。ホームフォルダをテスト専用のものに差し替えて起動します。 */
+export class MacAppSurface extends NativeSurface {
+  readonly view = 'mac-app';
+  private helper?: MacHelper; private child?: ChildProcess; private folder!: TestFolder;
+  private exe = ''; private bundleId = ''; private appName = ''; private before?: Map<string, string>; private told = false; private log = '';
+  private kill = () => { this.child?.kill('SIGKILL'); };
+  constructor(private target: MacAppTarget, private name: string, private dir: string) { super(); }
+
+  async preflight() {
+    (await MacHelper.open(this.dir)).close();
+    if (!await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（「異変！」を押したときに、アプリの画面を残すため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
+  }
+  async launch(options: AppStart) {
+    this.options = options;
+    const app = path.resolve(this.dir, this.target.path); const info = path.join(app, 'Contents', 'Info.plist');
+    this.bundleId = await plist(info, 'CFBundleIdentifier').catch(() => { throw new AbortError(`アプリがありません: ${app}`, ['targets の path と build を確かめてください']); });
+    this.exe = path.join(app, 'Contents', 'MacOS', await plist(info, 'CFBundleExecutable')); this.appName = path.basename(app, '.app');
+    const { stdout } = await run('codesign', ['-d', '--entitlements', '-', '--xml', app]).catch(() => ({ stdout: '' }));
+    if (/com\.apple\.security\.app-sandbox<\/key>\s*<true/.test(stdout)) throw new AbortError('App Sandbox が有効なアプリは、普段のデータと保存先を分けられないため、中止しました', ['App Sandbox を外した、テスト用のビルドを指定してください'], 'safety');
+    this.folder = await testFolder(this.dir, `app-${this.name}`);
+    this.helper = await MacHelper.open(this.dir);
+    await this.begin('/');
+  }
+  /** 普段のデータの場所の、いまの状態 */
+  private async usual() {
+    const names = [...new Set([this.bundleId, `${this.bundleId}.plist`, `${this.bundleId}.binarycookies`, `${this.bundleId}.savedState`, this.appName])];
+    const now = await snapshot(LIBRARY.flatMap((l) => names.map((n) => path.join(os.homedir(), 'Library', l, n)))).catch((e) => { throw this.refuse(`普段のデータの場所を読めません（${messageOf(e)}）`); });
+    if (!now) throw this.refuse('普段のデータのファイルが多すぎて、書き換わっていないかを確かめられません'); return now;
+  }
+  private refuse(why: string) { return new AbortError(`アプリが、テスト専用の場所だけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を自分で決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください', 'テスト用に、別の識別子（CFBundleIdentifier）でビルドする方法もあります'], 'safety'); }
+  /** 最初の起動の前から、普段のデータが変わっていないか */
+  private async untouched() { const p = this.before && changed(this.before, await this.usual()); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
+  protected async startApp(start: string) {
+    if (start !== '/') throw new CheckError('macOS のアプリでは、start に「/」以外を書けません');
+    this.before ??= await this.usual(); this.log = '';
+    const home = this.folder.dir;
+    this.child = spawn(this.exe, this.target.args ?? [], { cwd: this.dir, env: { ...process.env, ...this.options.env, ...this.target.env, HOME: home, CFFIXED_USER_HOME: home, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    for (const s of [this.child.stdout!, this.child.stderr!]) s.on('data', (d) => { this.log = (this.log + d).slice(-2000); });
+    this.child.on('error', () => {}); process.once('exit', this.kill);
+    for (let i = 0; i < 150; i++) {
+      if (!this.running) throw new AbortError('アプリが起動せずに終わりました', [this.log.trim()]);
+      if (await this.helper!.call('place', { pid: this.child.pid, x: this.options.area.x, y: this.options.area.y }).catch(() => false)) return;
+      await delay(200);
+    }
+  }
+  private get running() { return !!this.child?.pid && this.child.exitCode === null && this.child.signalCode === null; }
+  async verifyIsolation() {
+    if (!this.running) throw this.refuse('アプリが動いていません');
+    await this.untouched();
+    const { stdout } = await run('lsof', ['-nP', '-w', '-p', String(this.child!.pid), '-Fn']).catch((e) => ({ stdout: String(e.stdout ?? '') }));
+    const files = stdout.split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1)); if (!files.length) throw this.refuse('アプリが開いているファイルを確かめられません');
+    const usual = path.join(os.homedir(), 'Library'); const open = files.find((f) => f.startsWith(`${usual}/`) && !f.startsWith(this.folder.dir) && (f.includes(this.bundleId) || f.includes(`/${this.appName}/`)));
+    if (open) throw this.refuse(`普段のデータを開いています（${open}）`);
+  }
+  protected override async leave() { if (this.running && await this.ask<boolean>('quit').catch(() => false)) for (let i = 0; i < 30 && this.running; i++) await delay(100); }
+  /** 終わるときに書かれた分も、何かを消す前に確かめる */
+  async halt() { await this.stop(); await this.untouched(); }
+  private async stop() {
+    process.off('exit', this.kill); const c = this.child; if (!c || !this.running) return;
+    c.kill('SIGTERM'); for (let i = 0; i < 30 && this.running; i++) await delay(100);
+    if (this.running) { c.kill('SIGKILL'); for (let i = 0; i < 30 && this.running; i++) await delay(100); }
+  }
+  async clearOwnData() { await this.folder.clear(); }
+
+  private ask<T = any>(op: string, args: object = {}) { return this.helper!.call<T>(op, { pid: this.child!.pid, ...args }); }
+  protected async tree() {
+    if (!this.running) throw new CheckError('アプリが終了しました');
+    const roots = await this.ask<UiNode[]>('tree');
+    // メニューバーは、開いている間だけ画面の一部として扱う
+    return roots.filter((r) => r.role !== 'menubar' || r.children.some((c) => c.children.length));
+  }
+  async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
+  async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
+  async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y }); }
+  protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('scroll', { x: from.x, y: (from.y + to.y) / 2, dy: to.y - from.y }); }
+  async type(text: string) { await this.ask('type', { text }); }
+  async key(key: string, modifiers: string[]) { await this.ask('key', { key, modifiers }); }
+  async menu(names: string[]) { await this.helper!.menu(this.child!.pid!, names); }
+  async clearFocused(found?: Found) { if (!found?.secret && !(found as TreeFound | undefined)?.value) return; await this.ask('clear'); }
+  async open(): Promise<void> { throw new CheckError('macOS のアプリでは t.open を使えません。画面の操作で進んでください'); }
+  async toScreen(rect: Rect) { return rect; }
+  async screenshot() { const [w] = await this.ask<{ id: number }[]>('windows'); if (!w) throw new Error('アプリのウィンドウがありません'); return captureWindowPng(w.id); }
+  async alive() { return this.running && !!this.helper?.alive; }
+  async close() {
+    await this.stop(); this.helper?.close();
+    // もう中止はできないので、知らせるだけにする
+    if (!this.told) await this.untouched().catch((e) => { console.error(messageOf(e)); });
+  }
+}
+/** .app の中の実行ファイル */
+export async function executableOf(app: string): Promise<string> {
+  if (!app.endsWith('.app')) return app;
+  await readFile(path.join(app, 'Contents', 'Info.plist')).catch(() => { throw new AbortError(`アプリがありません: ${app}`, ['targets の path と build を確かめてください']); });
+  return path.join(app, 'Contents', 'MacOS', await plist(path.join(app, 'Contents', 'Info.plist'), 'CFBundleExecutable'));
+}

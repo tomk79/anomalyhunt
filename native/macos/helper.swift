@@ -1,0 +1,145 @@
+import AppKit
+import ApplicationServices
+
+// macOS のアプリの操作役。標準入力で1行の JSON を受け、標準出力へ1行の JSON で答えます。
+// 命令で渡された PID のアプリだけを読み、押す前には、その場所にあるのがそのアプリかを必ず確かめます。
+struct Failure: Error { let message: String; init(_ m: String) { message = m } }
+func get(_ e: AXUIElement, _ k: String) -> AnyObject? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
+func text(_ e: AXUIElement, _ k: String) -> String { get(e, k) as? String ?? "" }
+func frame(_ e: AXUIElement) -> CGRect {
+  var p = CGPoint.zero, s = CGSize.zero
+  if let v = get(e, "AXPosition") { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
+  if let v = get(e, "AXSize") { AXValueGetValue(v as! AXValue, .cgSize, &s) }
+  return CGRect(origin: p, size: s)
+}
+func role(_ e: AXUIElement) -> String {
+  let sub = text(e, "AXSubrole")
+  switch text(e, "AXRole") {
+  case "AXButton", "AXMenuButton": return sub.hasSuffix("Button") && ["AXCloseButton", "AXMinimizeButton", "AXFullScreenButton", "AXZoomButton"].contains(sub) ? "windowbutton" : "button"
+  case "AXLink": return "link"
+  case "AXTextField", "AXTextArea": return sub == "AXSearchField" ? "searchbox" : "textbox"
+  case "AXStaticText": return "text"
+  case "AXHeading": return "heading"
+  case "AXCheckBox": return sub == "AXSwitch" || sub == "AXToggle" ? "switch" : "checkbox"
+  case "AXRadioButton": return sub == "AXTabButton" ? "tab" : "radio"
+  case "AXPopUpButton", "AXComboBox": return "combobox"
+  case "AXSlider": return "slider"
+  case "AXImage": return "img"
+  case "AXSheet": return "dialog"
+  case "AXWindow": return sub == "AXDialog" || sub == "AXSystemDialog" ? "dialog" : "window"
+  case "AXMenu": return "menu"
+  case "AXMenuItem": return "menuitem"
+  case "AXMenuBar": return "menubar"
+  case "AXMenuBarItem": return "menuitem"
+  case "AXList", "AXOutline", "AXTable": return "list"
+  case "AXRow": return "listitem"
+  case "AXProgressIndicator", "AXBusyIndicator": return "progressbar"
+  case "AXWebArea": return "webview"
+  case "AXGroup": return sub == "AXApplicationDialog" || sub == "AXApplicationAlertDialog" ? "dialog" : text(e, "AXRoleDescription") == "list item" || sub == "AXListItem" ? "listitem" : ""
+  default: return ""
+  }
+}
+var skipWeb = false
+func node(_ e: AXUIElement, _ path: [Int], _ depth: Int = 0, _ parent: String = "") -> [String: Any] {
+  // WebKit は、一覧の行に役割の名前を付けない
+  let own = role(e), r = own.isEmpty && parent == "list" ? "listitem" : own, f = frame(e), secret = text(e, "AXSubrole") == "AXSecureTextField"
+  var name = text(e, "AXTitle"); if name.isEmpty { name = text(e, "AXDescription") }
+  var o: [String: Any] = ["role": r, "id": text(e, "AXDOMIdentifier").isEmpty ? text(e, "AXIdentifier") : text(e, "AXDOMIdentifier"), "rect": [f.minX, f.minY, f.width, f.height], "enabled": get(e, "AXEnabled") as? Bool ?? true, "focused": get(e, "AXFocused") as? Bool ?? false, "selected": get(e, "AXSelected") as? Bool ?? false, "path": path]
+  if let v = get(e, "AXValue") {
+    if ["checkbox", "radio", "switch", "tab"].contains(r) { o["value"] = (v as? Int ?? 0) != 0 ? "true" : "false" }
+    else if r == "text" { if name.isEmpty { name = v as? String ?? "" } }
+    else if let s = v as? String { o["value"] = secret ? "" : s } else if let n = v as? NSNumber { o["value"] = n.stringValue }
+  }
+  if let t = get(e, "AXTitleUIElement") { let l = t as! AXUIElement; let s = text(l, "AXValue"); o["label"] = s.isEmpty ? text(l, "AXTitle") : s }
+  if let p = get(e, "AXPlaceholderValue") as? String { o["placeholder"] = p }
+  if secret { o["secret"] = true }
+  o["name"] = name
+  // 閉じているメニューの中身は、見えていないので読まない
+  let closed = text(e, "AXRole") == "AXMenuBarItem" && !(get(e, "AXSelected") as? Bool ?? false)
+  o["children"] = depth > 60 || closed || (skipWeb && r == "webview") ? [] : (get(e, "AXChildren") as? [AXUIElement] ?? []).enumerated().map { node($1, path + [$0], depth + 1, r) }
+  return o
+}
+func roots(_ app: AXUIElement) -> [AXUIElement] { (get(app, "AXWindows") as? [AXUIElement] ?? []).filter { text($0, "AXRole") != "AXApplication" } + (get(app, "AXMenuBar").map { [$0 as! AXUIElement] } ?? []) }
+func owner(_ e: AXUIElement) -> pid_t { var p: pid_t = 0; AXUIElementGetPid(e, &p); return p }
+/// ウェブの画面は別のプロセスが持つことがあるので、親をたどった先の窓の持ち主も見る
+func belongs(_ e: AXUIElement, _ pid: pid_t) -> Bool { if owner(e) == pid { return true }; if let w = get(e, "AXWindow") { return owner(w as! AXUIElement) == pid }; return false }
+/// ファイルの保存や選択のダイアログは、OS の別のプロセスが描いていて、アプリ宛てのキー入力が届かない。そこにカーソルがあれば、その部品を返す
+func panelFocus(_ app: AXUIElement) -> AXUIElement? {
+  guard let f = get(app, "AXFocusedUIElement") else { return nil }; let focused = f as! AXUIElement; var e = focused
+  for _ in 0..<40 { if ["save-panel", "open-panel"].contains(text(e, "AXIdentifier")) { return focused }; guard let p = get(e, "AXParent") else { return nil }; e = p as! AXUIElement }
+  return nil
+}
+let keys: [String: CGKeyCode] = ["Enter": 36, "Tab": 48, "Space": 49, "Backspace": 51, "Escape": 53, "Delete": 117, "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121, "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
+  "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47]
+let source = CGEventSource(stateID: .privateState)
+
+func perform(_ r: [String: Any]) throws -> Any? {
+  if r["op"] as? String == "trusted" { return AXIsProcessTrusted() }
+  if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false { throw Failure("LOCKED") }
+  let pid = pid_t(r["pid"] as? Int ?? 0); guard pid > 0, let running = NSRunningApplication(processIdentifier: pid) else { throw Failure("アプリが動いていません") }
+  let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 5)
+  let at = CGPoint(x: r["x"] as? Double ?? 0, y: r["y"] as? Double ?? 0), to = CGPoint(x: r["toX"] as? Double ?? 0, y: r["toY"] as? Double ?? 0)
+  func check(_ p: CGPoint) throws {
+    // 手前にないウィンドウへの最初のクリックは、手前に出すだけで終わる
+    for i in 0..<30 where !running.isActive {
+      // 手前のアプリが譲らないと、頼むだけでは切り替わらないことがある。続くときは、読み上げの権限で手前に出す
+      if i > 4 { AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, true as CFTypeRef) }
+      running.activate(); usleep(100_000); RunLoop.current.run(until: Date()) }
+    guard running.isActive else { throw Failure("アプリを手前に出せませんでした。ほかのアプリを操作していないかを確かめてください") }
+    // 手前に出た直後は、ウィンドウがまだ入力を受け取れず、最初のクリックが失われる
+    var waited = false
+    for _ in 0..<20 { if let f = get(app, "AXFocusedWindow"), get(f as! AXUIElement, "AXMain") as? Bool ?? true, let front = get(AXUIElementCreateSystemWide(), "AXFocusedApplication"), owner(front as! AXUIElement) == pid { break }; waited = true; usleep(100_000) }
+    if waited { usleep(200_000) }
+    for i in 0..<20 {
+      var hit: AXUIElement?; AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
+      if let hit, belongs(hit, pid) { return }
+      if i == 0 { running.activate() }; usleep(100_000)
+    }
+    throw Failure("押す場所が、ほかのアプリのウィンドウに隠れています")
+  }
+  func mouse(_ t: CGEventType, _ p: CGPoint, _ clicks: Int = 1) { let e = CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: p, mouseButton: t == .rightMouseDown || t == .rightMouseUp ? .right : .left); e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)); e?.post(tap: .cghidEventTap) }
+  /// 人のカーソルを、終わったら元の場所へ戻す
+  func restoring(_ f: () -> Void) { let was = CGEvent(source: nil)?.location; f(); if let was { usleep(60_000); CGWarpMouseCursorPosition(was) } }
+  func press(_ code: CGKeyCode, _ flags: CGEventFlags) { for down in [true, false] { let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down); e?.flags = flags; e?.postToPid(pid) } }
+  switch r["op"] as? String {
+  case "tree":
+    let menus = r["menus"] as? Bool ?? false; skipWeb = r["skipWeb"] as? Bool ?? false
+    return roots(app).enumerated().filter { !menus || text($1, "AXRole") == "AXMenuBar" }.map { node($1, [$0]) }
+  case "tap": try check(at); let right = r["right"] as? Bool ?? false; restoring { mouse(.mouseMoved, at); usleep(40_000); mouse(right ? .rightMouseDown : .leftMouseDown, at); usleep(60_000); mouse(right ? .rightMouseUp : .leftMouseUp, at) }; return nil
+  case "press": try check(at); restoring { mouse(.leftMouseDown, at); usleep(UInt32((r["seconds"] as? Double ?? 1) * 1_000_000)); mouse(.leftMouseUp, at) }; return nil
+  case "drag": try check(at); try check(to); restoring { mouse(.leftMouseDown, at); usleep(150_000); for i in 1...30 { let k = CGFloat(i) / 30; mouse(.leftMouseDragged, CGPoint(x: at.x + (to.x - at.x) * k, y: at.y + (to.y - at.y) * k)); usleep(15_000) }; usleep(150_000); mouse(.leftMouseUp, to) }; return nil
+  case "scroll": try check(at); restoring { mouse(.mouseMoved, at); for _ in 0..<12 { let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32((r["dy"] as? Double ?? 0) / 12), wheel2: 0, wheel3: 0); e?.location = at; e?.post(tap: .cghidEventTap); usleep(16_000) } }; return nil
+  case "action":
+    guard let path = r["path"] as? [Int], let first = path.first, roots(app).indices.contains(first) else { throw Failure("対象が見つかりません") }
+    var e = roots(app)[first]; for i in path.dropFirst() { let c = get(e, "AXChildren") as? [AXUIElement] ?? []; guard c.indices.contains(i) else { throw Failure("対象が見つかりません") }; e = c[i] }
+    // 押した先でダイアログが開くと、閉じるまで答えが返らないことがある。届いてはいるので、失敗とはみなさない
+    AXUIElementSetMessagingTimeout(e, 0.5); let x = AXUIElementPerformAction(e, (r["action"] as? String ?? "AXPress") as CFString); guard [.success, .cannotComplete].contains(x) else { throw Failure("操作を受け付けませんでした（\(x.rawValue)）") }; return nil
+  // ほかのアプリに文字が入らないように、キーではなく、確かめた部品の値として入れる
+  case "type" where panelFocus(app) != nil:
+    let e = panelFocus(app)!; guard AXUIElementSetAttributeValue(e, "AXValue" as CFString, (text(e, "AXValue") + (r["text"] as? String ?? "")) as CFString) == .success else { throw Failure("このダイアログの欄には、入力できませんでした") }; return nil
+  case "key" where panelFocus(app) != nil: throw Failure("ファイルの保存や選択のダイアログには、キーを送れません。ボタンを押してください")
+  case "clear":
+    if let e = panelFocus(app) { guard AXUIElementSetAttributeValue(e, "AXValue" as CFString, "" as CFString) == .success else { throw Failure("このダイアログの欄には、入力できませんでした") }; return nil }
+    press(0, .maskCommand); press(51, []); return nil
+  case "type": // 文字は、このアプリだけに送る。ほかのアプリの入力欄には入らない
+    for c in r["text"] as? String ?? "" { for down in [true, false] { let u = Array(String(c).utf16); let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down); e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); e?.flags = []; e?.postToPid(pid) }; usleep(4_000) }; return nil
+  case "key":
+    guard let name = r["key"] as? String, let code = keys[name.count == 1 ? name.lowercased() : name] else { throw Failure("知らないキーです: \(r["key"] ?? "")") }
+    var flags: CGEventFlags = []; for m in r["modifiers"] as? [String] ?? [] { flags.insert(["Meta": .maskCommand, "Shift": .maskShift, "Alt": .maskAlternate, "Control": .maskControl][m] ?? []) }
+    press(code, flags); return nil
+  case "place": // 大きさは変えない。製品の見た目が変わるため
+    guard let w = (get(app, "AXWindows") as? [AXUIElement])?.first else { return false }
+    var p = at; AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!); running.activate(); return true
+  case "quit": return running.terminate()
+  case "activate": running.activate(); return nil
+  case "windows":
+    return (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).filter { $0["kCGWindowOwnerPID"] as? Int == Int(pid) && $0["kCGWindowLayer"] as? Int == 0 }.map { w in let b = w["kCGWindowBounds"] as? [String: Double] ?? [:]; return ["id": w["kCGWindowNumber"] ?? 0, "rect": [b["X"] ?? 0, b["Y"] ?? 0, b["Width"] ?? 0, b["Height"] ?? 0]] }
+  default: throw Failure("知らない命令です")
+  }
+}
+while let line = readLine() {
+  guard let r = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+  var out: [String: Any] = ["id": r["id"] ?? 0]
+  autoreleasepool { do { out["value"] = try perform(r) ?? NSNull() } catch let f as Failure { out["error"] = f.message } catch { out["error"] = "\(error)" } }
+  FileHandle.standardOutput.write((try? JSONSerialization.data(withJSONObject: out)) ?? Data("{}".utf8)); FileHandle.standardOutput.write(Data([10]))
+}

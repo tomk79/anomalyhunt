@@ -1,0 +1,26 @@
+import { randomUUID } from 'node:crypto';
+import { link, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { AbortError, isAlive } from '../core/errors.js';
+
+/** 専用の端末は Mac に1台なので、別のプロジェクトの実行とも取り合わないようにします。 */
+export async function claim(name: 'simulator' | 'emulator', title: string, folder = os.tmpdir()): Promise<() => Promise<void>> {
+  const file = path.join(folder, `anomalyhunt-${name}.pid`), mine = `${process.pid} ${randomUUID()}`, draft = `${file}.${randomUUID()}`;
+  const take = async () => { try { await link(draft, file); return true; } catch (e: any) { if (e.code === 'EEXIST') return false; throw e; } };
+  const read = () => readFile(file, 'utf8').catch(() => null);
+  const busy = (why: string) => new AbortError(`${title}を、ほかの異変探しテストが使っています`, [why, `ほかに動いていなければ、このファイルを削除してください: ${file}`], 'preflight');
+  await writeFile(draft, mine, { flag: 'wx' });
+  try {
+    if (!await take()) {
+      const text = await read(), pid = Number(text?.split(' ')[0]);
+      if (pid && isAlive(pid)) throw busy(`先に、動いているほうを閉じてください（PID ${pid}）`);
+      // 終わった持ち主の印を外す役は1人だけ。外す直前に、同じ印のままかを確かめる
+      const recovery = `${file}.recovery`;
+      await mkdir(recovery).catch((e) => { throw e.code === 'EEXIST' ? new AbortError('同時に起動されたため、中止しました', [`もう一度実行してください。続くときは、このフォルダを削除してください: ${recovery}`], 'preflight') : e; });
+      try { if (text !== null && await read() === text) await rm(file); } finally { await rmdir(recovery); }
+      if (!await take()) throw busy('もう一度実行してください');
+    }
+  } finally { await rm(draft, { force: true }); }
+  return async () => { if (await read() === mine) await rm(file, { force: true }); };
+}

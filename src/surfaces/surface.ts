@@ -1,4 +1,4 @@
-import type { Rect, TargetSpec, ViewKind } from '../types.js';
+import type { Rect, TargetSpec } from '../types.js';
 
 /** 画面の中で見つかった対象。位置は、製品の表示領域の左上を原点とします。 */
 export interface Found {
@@ -12,6 +12,8 @@ export interface Found {
   /** パスワード欄など、値を表示・記録してはいけないもの */
   secret?: boolean;
 }
+/** アプリそのものを動かす実行先へ渡すもの。url は、開発サーバーを使う場合だけ入ります */
+export interface AppStart { url: string; area: Rect; env: Record<string, string> }
 export type SurfaceTarget = TargetSpec | { any: string };
 
 /**
@@ -19,12 +21,27 @@ export type SurfaceTarget = TargetSpec | { any: string };
  * ウェブに限った考え方（DOM など）は、ここには出しません。
  */
 export interface Surface {
-  readonly view: ViewKind;
+  readonly view: string;
   /** 普段使いのブラウザやデバイスから切り離されているか */
   readonly isolated: boolean;
   /** 権限と準備を確かめます。足りなければ AbortError を投げ、何も変えません。 */
   preflight(): Promise<void>;
-  launch(options: { url: string; area: Rect }): Promise<void>;
+  launch(options: AppStart): Promise<void>;
+  // ここから4つは、画面の起動がアプリの起動でもあるもの（ネイティブアプリ）だけが持ちます
+  /** 項目の始め。アプリを起動して、最初の画面を開きます */
+  begin?(start: string): Promise<void>;
+  /** アプリを終了します。保存先を消す前に呼びます */
+  halt?(): Promise<void>;
+  /** 普段のデータから分かれていることを、動いているアプリで確かめます。確かめられなければ AbortError を投げます */
+  verifyIsolation?(): Promise<void>;
+  /** まだ部品として現れていないものを、画面を送りながら探します */
+  seek?(target: SurfaceTarget): Promise<void>;
+  // ここから5つは、できない実行先では持ちません
+  restart?(): Promise<void>;
+  longPress?(point: { x: number; y: number }, seconds: number, found?: Found): Promise<void>;
+  drag?(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void>;
+  key?(key: string, modifiers: string[]): Promise<void>;
+  menu?(names: string[]): Promise<void>;
   open(url: string): Promise<void>;
   back(): Promise<void>;
   reload(): Promise<void>;
@@ -32,9 +49,9 @@ export interface Surface {
   /** 見えるところまで、動きを付けてスクロールします */
   reveal(target: SurfaceTarget): Promise<void>;
   /** signal が中断されたら、まだ押していなければ、押さずに StopError を投げます */
-  tap(point: { x: number; y: number }, signal?: AbortSignal): Promise<void>;
+  tap(point: { x: number; y: number }, signal?: AbortSignal, found?: Found): Promise<void>;
   /** フォーカスのある入力欄を空にします */
-  clearFocused(): Promise<void>;
+  clearFocused(found?: Found): Promise<void>;
   type(text: string): Promise<void>;
   select(target: SurfaceTarget, optionLabel: string): Promise<void>;
   /** 伏せる値のどれかが、画面に見えているか */
@@ -42,7 +59,7 @@ export interface Surface {
   /** 製品の画面の PNG */
   screenshot(): Promise<Buffer>;
   /** 表示領域の中の位置を、OS の画面上の位置に直します。分からなければ null */
-  toScreen(rect: Rect): Promise<Rect | null>;
+  toScreen(rect: Rect, found?: Found): Promise<Rect | null>;
   /** 項目の終わりに、予想外のもの（ダイアログ・新しいタブ）が残っていれば CheckError を投げ、片付けます */
   settle(): Promise<void>;
   /** 項目の始めに、位置の求め方を整え直します */

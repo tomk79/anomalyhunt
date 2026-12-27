@@ -1,0 +1,27 @@
+// 専用のシミュレーターとエミュレーターで動かします。端末は別なので、同時に進めます。
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { loadConfig } from '../../dist/core/load.js';
+import { destination } from '../../dist/core/targets.js';
+import { captureWindow, listWindows, pixelRatio } from '../../dist/platform/mac.js';
+import { hunt } from './cli.mjs';
+import { configFor } from './dirs.mjs';
+
+/** 枠を出す場所に、本当にその部品が映っているか。緑の四角の、辺のすぐ内側と外側の色で確かめる */
+async function framePosition(t, name) {
+  const { dir, config } = await loadConfig(await configFor(name)); const s = destination(config, { target: name }).create(dir); t.after(() => s.close());
+  await s.preflight(); await s.launch({ url: '', area: { x: 0, y: 30, width: 1400, height: 1000 }, env: {} });
+  const [f] = await s.find({ text: '緑の四角' }); const at = await s.toScreen(f.rect, f); assert.ok(at, 'ウィンドウの大きさが変わりました');
+  const w = (await listWindows()).find((x) => name === 'ios' ? x.owner === 'Device Hub' || x.owner === 'Simulator' : x.title.includes('Anomaly_Hunt')); const img = await captureWindow(w.id), k = pixelRatio(img, w.bounds);
+  const green = (x, y) => { const [r, g, b] = img.at(Math.round((x - w.bounds.x) * k), Math.round((y - w.bounds.y) * k)); return g > 100 && r < 110 && b < 110; };
+  const cx = at.x + at.width / 2, cy = at.y + at.height / 2, d = 3; const edges = (e) => [green(at.x + e, cy), green(at.x + at.width - e, cy), green(cx, at.y + e), green(cx, at.y + at.height - e)];
+  assert.deepEqual([edges(d), edges(-d)], [[true, true, true, true], [false, false, false, false]], `${path.basename(dir)}: ${JSON.stringify({ at, window: w.bounds })}`);
+}
+
+describe('モバイルのアプリ', { concurrency: true }, () => {
+  for (const name of ['ios', 'android']) test(`${name}: 入力・保存・ダイアログ・選択・スクロール・許可・URL が、同じシナリオで通る`, async (t) => {
+    const { code, out } = await hunt(t, await configFor(name)); assert.equal(code, 0, out); assert.match(out, /2-4 \[2\]/);
+    await framePosition(t, name);
+  });
+});

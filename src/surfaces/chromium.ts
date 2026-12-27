@@ -91,6 +91,13 @@ export class ChromiumSurface extends WebSurface {
     await this.page.mouse.click(x, y, { delay: 60 });
   }
   async type(text: string) { this.guard(); await this.page.keyboard.type(text); }
+  async longPress({ x, y }: { x: number; y: number }, seconds: number) {
+    this.guard();
+    if (this.view === 'mobile') { const touch = (type: 'touchStart' | 'touchEnd') => this.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x, y }] : [] }); await touch('touchStart'); await delay(seconds * 1000); await touch('touchEnd'); return; }
+    const { mouse } = this.page; await mouse.move(x, y, { steps: 12 }); await mouse.down(); await delay(seconds * 1000); await mouse.up();
+  }
+  async drag(from: { x: number; y: number }, to: { x: number; y: number }) { this.guard(); const { mouse } = this.page; await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }
+  async key(key: string, modifiers: string[]) { this.guard(); await this.page.keyboard.press([...modifiers, key].join('+')); }
   screenshot() { return this.page.screenshot(); }
   async toScreen(rect: Rect) {
     const { bounds } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });

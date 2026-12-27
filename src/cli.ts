@@ -6,8 +6,8 @@ import { AbortError, StopError, messageOf } from './core/errors.js';
 import { runDoctor } from './core/doctor.js';
 import { printAll, readGuide } from './core/guide.js';
 import { checkFeatures, loadProject, selectItems } from './core/load.js';
-import { ChromiumSurface } from './surfaces/chromium.js';
-import { createDedicatedDevice, IosSimulatorSurface } from './surfaces/ios-simulator.js';
+import { createEmulator } from './platform/android.js';
+import { createDedicatedDevice } from './surfaces/ios-simulator.js';
 import { Session } from './session.js';
 import { launchUi } from './ui/launch.js';
 
@@ -22,10 +22,12 @@ const HELP = `使い方: anomalyhunt [対象] [オプション]
   anomalyhunt check           シナリオと対応表の抜けを確かめる
   anomalyhunt doctor          必要な準備と権限を確かめる
   anomalyhunt simulator create  専用の iOS シミュレーターを作る
+  anomalyhunt emulator create   専用の Android エミュレーターを作る
   anomalyhunt guide           説明書を表示する。シナリオを書く人（エージェント）は、最初に読む
-  anomalyhunt guide 話題      話題ごとの説明書: scenarios・coverage・storage・stubs・sample
+  anomalyhunt guide 話題      話題ごとの説明書: targets・scenarios・coverage・storage・stubs・sample
 
 オプション:
+  --target 名前               実行先（設定に targets を書いた場合）
   --app dev|built             アプリの起動方法
   --view pc|mobile|ios        ウェブの表示方法
   --service 名前=種類          外部サービスの切り替え（複数可）
@@ -35,7 +37,7 @@ const HELP = `使い方: anomalyhunt [対象] [オプション]
 
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    app: { type: 'string' }, view: { type: 'string' }, service: { type: 'string', multiple: true }, speed: { type: 'string' },
+    target: { type: 'string' }, app: { type: 'string' }, view: { type: 'string' }, service: { type: 'string', multiple: true }, speed: { type: 'string' },
     config: { type: 'string' }, exit: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
   if (values.help) { console.log(HELP); return 0; }
   if (values.version) { console.log(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version); return 0; }
@@ -46,7 +48,11 @@ async function main(): Promise<number> {
     if (sub !== 'create') throw new AbortError('使い方: anomalyhunt simulator create');
     console.log(await createDedicatedDevice()); return 0;
   }
-  if (name === 'doctor') return runDoctor(values.config, { preflight: (v) => (v === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(v)).preflight(), log: (l) => console.log(l), problem: report });
+  if (name === 'emulator') {
+    if (sub !== 'create') throw new AbortError('使い方: anomalyhunt emulator create');
+    console.log(await createEmulator()); return 0;
+  }
+  if (name === 'doctor') return runDoctor(values.config, { log: (l) => console.log(l), problem: report });
   const project = await loadProject(values.config);
   if (name === 'list') {
     for (const c of project.categories) { console.log(`${c.id}  ${c.title}`); for (const i of c.items) console.log(`  ${i.id}  ${i.title}`); }
@@ -71,7 +77,7 @@ async function main(): Promise<number> {
       const line = s.phase === 'running' && s.current?.operation ? `${s.current.id} [${s.current.stepIndex}] ${s.current.operation} → ${s.current.expect}` : s.problem ? `${s.current?.id ?? ''} ${s.problem.title}\n${s.current?.expect ? `期待する結果: ${s.current.expect}\n` : ''}${s.problem.message}${s.problem.hints.map((h) => `\n  - ${h}`).join('')}` : s.preparing;
       if (line && line !== last) console.log(last = line);
     },
-  }, { app: values.app as AppMode, view: values.view as ViewKind, services });
+  }, { target: values.target, app: values.app as AppMode, view: values.view as ViewKind, services });
   if (values.speed) session.gate.setSpeed(Number(values.speed));
   ui = await launchUi();
   ui.onCommand((c) => { void session.handle(c); });

@@ -77,8 +77,25 @@ storage: browserStorage({ reason: 'サーバーは静的なファイルを配る
 ブラウザは使い捨てのプロファイル、iOS は専用のシミュレーターで動くので、普段のデータとは分かれています。
 **API などでサーバー側に書き込むアプリには使えません。**
 
+## アプリ自身の保存場所だけを使うアプリ — `appStorage`
+
+`targets` で、Electron・Tauri・モバイルのアプリそのものを動かすときに使います。
+
+```js
+storage: appStorage({ reason: 'userData の中だけに保存し、サーバーとは通信しない' }),
+```
+
+保存場所を分けることと、分けられたかの確認は、実行先ごとに自動で行います（[targets.md](targets.md#普段のデータを守るしくみ)）。
+**サーバー、データベース、書類フォルダ、macOS のキーチェーンにも保存するアプリには使えません。** `customStorage` でテスト専用の接続先に分けます。
+
+サーバーのないアプリの `customStorage` では、`seenByApp` で `ctx.url` を使えません。代わりに、画面に目印が出ているかを確かめます。
+
+```js
+seenByApp: async ({ marker, screen }) => (await screen.shows(marker)) ? marker : undefined,   // screen.restart() で開き直すこともできる
+```
+
 ## どの場合でも
 
-- Cookie・localStorage・IndexedDB は、リセットのたびに自動で消えます。
+- Cookie・localStorage・IndexedDB と、アプリ自身の保存場所は、リセットのたびに自動で消えます。
 - リセットは項目ごとに行われます。`seed` は短い時間で終わるようにします。
 - アプリがデータをメモリに持ち続ける場合は、リセット後に読み直す作りかを確かめます。

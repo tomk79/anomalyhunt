@@ -1,0 +1,59 @@
+import type { AppMode, Config, TargetConfig, TargetKind, TestContext, ViewKind } from '../types.js';
+import { AndroidAppSurface } from '../surfaces/android-app.js';
+import { ChromiumSurface } from '../surfaces/chromium.js';
+import { ElectronSurface } from '../surfaces/electron.js';
+import { IosAppSurface } from '../surfaces/ios-app.js';
+import { IosSimulatorSurface } from '../surfaces/ios-simulator.js';
+import { MacAppSurface } from '../surfaces/mac-app.js';
+import type { Surface } from '../surfaces/surface.js';
+import { AbortError } from './errors.js';
+
+export const VIEWS: Record<ViewKind, string> = { pc: 'PC 表示', mobile: 'モバイル表示', ios: 'iOS シミュレーター' };
+export const KINDS: Record<TargetKind, string> = { chrome: 'Chrome', 'safari-ios': 'iOS シミュレーターの Safari', electron: 'Electron', 'mac-app': 'macOS のアプリ', 'ios-app': 'iOS シミュレーターのアプリ', 'android-app': 'Android エミュレーターのアプリ' };
+const isWeb = (t: TargetConfig) => t.kind === 'chrome' || t.kind === 'safari-ios';
+
+/** 選んだ条件から決まる、実際に動かすもの */
+export interface Destination {
+  name: string; title: string; view: TestContext['env']['view'];
+  /** 起動しておくアプリ（開発サーバーなど） */
+  server?: AppMode;
+  target?: TargetConfig;
+  create(projectDir: string): Surface;
+}
+export const targetTitle = (name: string, t: TargetConfig) => t.title ?? `${name}（${KINDS[t.kind]}）`;
+
+export function destination(config: Config, o: { target?: string; view: ViewKind; app: AppMode }): Destination {
+  if (!config.targets) return { name: o.view, title: VIEWS[o.view], view: o.view, server: o.app, create: () => o.view === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(o.view) };
+  const name = o.target ?? '', t = config.targets[name]; const base = { name, title: targetTitle(name, t), target: t, server: t.app };
+  switch (t.kind) {
+    case 'chrome': return { ...base, view: t.size ?? 'pc', create: () => new ChromiumSurface(t.size ?? 'pc') };
+    case 'safari-ios': return { ...base, view: 'ios', create: () => new IosSimulatorSurface() };
+    case 'electron': return { ...base, view: t.kind, create: (dir) => new ElectronSurface(t, name, dir) };
+    case 'mac-app': return { ...base, view: t.kind, create: (dir) => new MacAppSurface(t, name, dir) };
+    case 'ios-app': return { ...base, view: t.kind, create: (dir) => new IosAppSurface(t, dir) };
+    case 'android-app': return { ...base, view: t.kind, create: (dir) => new AndroidAppSurface(t, dir) };
+  }
+}
+
+/** 設定の targets の形を、起動の前に確かめます */
+export function checkTargets(config: Config) {
+  if (!config.targets) return;
+  if (config.views) throw new AbortError('設定に、targets と views の両方は書けません', ['使う実行先を targets に並べ、views を消してください', '書き方: npx anomalyhunt guide targets']);
+  const names = Object.keys(config.targets); const hint = ['書き方: npx anomalyhunt guide targets'];
+  if (!names.length) throw new AbortError('設定の targets に、実行先がありません', hint);
+  for (const [name, t] of Object.entries(config.targets)) {
+    const bad = (why: string) => new AbortError(`設定の targets.${name} ${why}`, hint);
+    if (!/^[A-Za-z][\w-]*$/.test(name)) throw bad('の名前は、英字で始まる英数字・_・- だけにしてください');
+    if (!Object.hasOwn(KINDS, t?.kind)) throw bad(`の kind は、${Object.keys(KINDS).join('・')} のどれかを書いてください`);
+    if (isWeb(t) && !t.app) throw bad('に、開くアプリ（app: \'dev\' など）を書いてください');
+    if (t.app && !config.app?.[t.app]) throw bad(`の app「${t.app}」が、設定の app にありません`);
+    if (t.kind === 'chrome' && t.size && !['pc', 'mobile'].includes(t.size)) throw bad('の size は、pc か mobile にしてください');
+    if ((t.kind === 'mac-app' || t.kind === 'ios-app') && !t.path?.endsWith('.app')) throw bad('の path に、.app の場所を書いてください');
+    if (t.kind === 'android-app' && !t.path?.endsWith('.apk')) throw bad('の path に、.apk の場所を書いてください');
+    if (t.kind === 'electron' && t.entry && t.path) throw bad('には、entry と path のどちらか片方だけを書いてください');
+    const storage = t.storage ?? config.storage;
+    if (typeof storage?.open !== 'function') continue; // 全体の確認で知らせる
+    if (storage.kind === 'browser' && !isWeb(t)) throw bad('はアプリそのものを動かすので、保存先に browserStorage は使えません。アプリ自身の保存場所だけを使うなら appStorage を書いてください');
+    if (storage.kind === 'app' && isWeb(t)) throw bad('はブラウザで動かすので、保存先に appStorage は使えません。ブラウザの中だけに保存するなら browserStorage を書いてください');
+  }
+}

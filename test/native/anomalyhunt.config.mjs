@@ -1,0 +1,14 @@
+import { appStorage, defineConfig } from '@tomk79/anomalyhunt';
+
+// 見た目と文言が同じ3つのアプリを、1つのシナリオで動かします
+export default defineConfig({
+  name: 'ネイティブアプリのテスト',
+  targets: {
+    ios: { kind: 'ios-app', path: '../.tmp/native/ios/App.app', build: './build.sh ios' },
+    android: { kind: 'android-app', path: '../.tmp/native/android/app.apk', build: './build.sh android' },
+    mac: { kind: 'mac-app', path: '../.tmp/native/macos/Fixture.app', build: './build.sh macos' },
+  },
+  scenarios: './scenarios',
+  storage: appStorage({ reason: '設定の保存場所か localStorage だけに保存する' }),
+  features: [{ feature: 'メモ', spec: 'test', items: ['1-1', '1-2'] }, { feature: '部品', spec: 'test', items: ['2-1', '2-2', '2-3', '2-4'] }],
+});

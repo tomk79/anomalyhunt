@@ -6,7 +6,7 @@ export class AbortError extends Error {
 /** 自動判定の失敗 */
 export class CheckError extends Error { override name = 'CheckError'; }
 /** ページの切り替え中で、まだ答えられないとき。「対象がない」とは区別します */
-export class BusyError extends Error { override name = 'BusyError'; constructor() { super('ページの切り替えが終わりません'); } }
+export class BusyError extends Error { override name = 'BusyError'; constructor(message = 'ページの切り替えが終わりません') { super(message); } }
 /** 人がパネルで止めたとき */
 export class StopError extends Error { override name = 'StopError'; constructor() { super('停止しました'); } }
 

@@ -1,0 +1,16 @@
+#!/bin/bash
+# テスト用の小さなアプリを、Xcode のプロジェクトも Gradle も使わずにビルドします。使い方: build.sh ios|android|macos
+set -euo pipefail
+cd "$(dirname "$0")"; out="../.tmp/native/$1"; rm -rf "$out"; mkdir -p "$out"; out="$(cd "$out" && pwd)"
+case "$1" in
+  ios) app="$out/App.app"; mkdir "$app"; cp ios/Info.plist "$app/"
+    xcrun -sdk iphonesimulator swiftc -parse-as-library -target "$(uname -m)-apple-ios16.0-simulator" ios/App.swift -o "$app/App"; codesign -s - "$app" ;;
+  macos) app="$out/Fixture.app/Contents"; mkdir -p "$app/MacOS"; cp macos/Info.plist "$app/"
+    xcrun swiftc macos/main.swift -o "$app/MacOS/Fixture"; codesign -s - "$out/Fixture.app" ;;
+  android) sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"; bt="$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)"; jar="$(ls -d "$sdk"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
+    export JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -v 11+)}"; PATH="$JAVA_HOME/bin:$PATH"
+    javac -encoding UTF-8 -nowarn -source 11 -target 11 -classpath "$jar" -d "$out/classes" android/Main.java 2>/dev/null
+    "$bt/d8" --min-api 26 --lib "$jar" --output "$out" $(find "$out/classes" -name '*.class' | sed 's/\$/\\$/g' | tr -d '\\'); "$bt/aapt2" link -I "$jar" --manifest android/AndroidManifest.xml -o "$out/raw.apk"
+    (cd "$out" && zip -q raw.apk classes.dex); "$bt/zipalign" -f 4 "$out/raw.apk" "$out/app.apk"
+    keytool -genkeypair -keystore "$out/k.jks" -storepass anomalyhunt -alias k -keyalg RSA -validity 10000 -dname CN=anomalyhunt 2>/dev/null; "$bt/apksigner" sign --ks "$out/k.jks" --ks-pass pass:anomalyhunt "$out/app.apk" ;;
+esac

@@ -13,11 +13,18 @@
 
 ## 動く環境
 
-macOS、Node.js 22.18 以上、Google Chrome。iOS シミュレーターを使う場合は Xcode。
-ウェブアプリを、PC 表示・モバイル表示・iOS シミュレーターの Safari で動かせます。
+macOS、Node.js 22.18 以上。動かすアプリの種類によって、次のものが要ります。
 
-**いま対応しているのは、ウェブアプリだけです。** Electron・Tauri・Capacitor・React Native などで作ったアプリそのものは、まだ動かせません。
-画面の部分をブラウザで開けるなら、その範囲だけを試せます（[対応の計画](docs/DESIGN.md#8-実行先の選び方とelectron-への対応設計案未実装)）。
+| 動かせるもの | 動かし方 | 要るもの |
+|---|---|---|
+| ウェブアプリ | Chrome の PC 表示・モバイル表示、iOS シミュレーターの Safari | Google Chrome（Safari は Xcode） |
+| Electron | ソースから起動、または配布と同じ形の `.app` | Xcode のコマンドラインツール |
+| Tauri などの macOS アプリ | `.app` を起動 | Xcode のコマンドラインツール |
+| Capacitor・React Native・ネイティブの iOS アプリ | 専用のシミュレーター | Xcode |
+| Capacitor・React Native・ネイティブの Android アプリ | 専用のエミュレーター | Android SDK と JDK |
+
+Windows と Linux のアプリ、実機（手元の iPhone や Android 端末）には対応していません。
+選び方と設定は、[実行先の選び方](guide/targets.md)にあります（`npx anomalyhunt guide targets` でも読めます）。
 
 ## 使い方
 
@@ -56,12 +63,25 @@ npx anomalyhunt --view ios
 - システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音：使っているターミナルを許可
 - Safari > 設定 > デベロッパ：「リモートオートメーションを許可」
 
+### Electron・Tauri・モバイルのアプリを動かす
+
+設定に `targets` を書くと、パネルの「実行先」で選べます。シナリオは、ウェブと同じ書き方です。
+
+```sh
+npx anomalyhunt emulator create        # Android を使う場合。専用のエミュレーターを作る
+npx anomalyhunt doctor                 # 設定に書いた実行先に、足りないものを知らせる
+npx anomalyhunt all --target android
+```
+
+普段のデータとは必ず分け、分けられたことを確かめられないアプリでは、何も消さずに中止します。
+
 ## サンプルで試す
 
 ```sh
 git clone https://github.com/tomk79/anomalyhunt.git && cd anomalyhunt
 npm install && npm run build
 npm run sample                                                      # パネルを開く
+node dist/cli.js --config sample/electron/anomalyhunt.config.mjs    # Electron の見本
 node dist/cli.js 1-1 --config sample/broken.config.mjs              # わざと失敗させる
 node dist/cli.js all --config sample/unsafe.config.mjs              # 接続先を確認できず、中止する
 ```
@@ -70,6 +90,7 @@ node dist/cli.js all --config sample/unsafe.config.mjs              # 接続先�
 
 - 設計: [docs/DESIGN.md](docs/DESIGN.md) ／ 判断の記録: [docs/QUESTIONS.md](docs/QUESTIONS.md)
 - `npm test`（画面を使わない）、`npm run test:ui`・`test:browser`・`test:ios`（実際の画面を使う）
+- `npm run test:mobile`（専用のシミュレーターとエミュレーターを使う）、`npm run test:desktop`（本物のマウスとキーボードの入力を送るので、終わるまで Mac を操作しない）
 
 ## ライセンス
 

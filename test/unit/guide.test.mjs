@@ -43,7 +43,7 @@ test('doctor は、設定がなければ全部の表示方法を、あれば使�
   const dir = await tempDir(t);
   const run = async (failing, configPath) => {
     const seen = [], out = [], bad = [];
-    const code = await runDoctor(configPath, { cwd: dir, preflight: async (v) => { seen.push(v); if (failing.includes(v)) throw new Error('だめ'); }, log: (l) => out.push(l), problem: (_e, p) => bad.push(p) });
+    const code = await runDoctor(configPath, { cwd: dir, preflight: async ({ name: v }) => { seen.push(v); if (failing.includes(v)) throw new Error('だめ'); }, log: (l) => out.push(l), problem: (_e, p) => bad.push(p) });
     return { code, seen, out: out.join('\n'), bad };
   };
   const all = ['pc', 'mobile', 'ios'];

@@ -1,0 +1,17 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+A1 = {isa = PBXProject; buildConfigurationList = A7; compatibilityVersion = "Xcode 14.0"; mainGroup = A2; productRefGroup = A3; projectDirPath = ""; projectRoot = ""; targets = (A5); attributes = {LastUpgradeCheck = 1400;}; };
+A2 = {isa = PBXGroup; children = (A4, A3); sourceTree = "<group>"; };
+A3 = {isa = PBXGroup; children = (A6); name = Products; sourceTree = "<group>"; };
+A4 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Runner/Runner.swift; sourceTree = "<group>"; };
+A5 = {isa = PBXNativeTarget; name = Runner; productName = Runner; productReference = A6; productType = "com.apple.product-type.bundle.ui-testing"; buildConfigurationList = A8; buildPhases = (B1, B2, B3); buildRules = (); dependencies = (); };
+A6 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Runner.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+A9 = {isa = PBXBuildFile; fileRef = A4; };
+B1 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A9); runOnlyForDeploymentPostprocessing = 0; };
+B2 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+B3 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+A7 = {isa = XCConfigurationList; buildConfigurations = (C1); defaultConfigurationName = Debug; };
+A8 = {isa = XCConfigurationList; buildConfigurations = (C2); defaultConfigurationName = Debug; };
+C1 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; }; };
+C2 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = "jp.tomk79.anomalyhunt.runner"; PRODUCT_NAME = Runner; GENERATE_INFOPLIST_FILE = YES; CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "-"; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+}; rootObject = A1; }

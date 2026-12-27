@@ -10,23 +10,22 @@
 | コマンド | ファイル | 内容 |
 |---|---|---|
 | `npx anomalyhunt guide` | この文書 | 始め方と、守ること |
+| `npx anomalyhunt guide targets` | [targets.md](targets.md) | 実行先の選び方。PC アプリとモバイルアプリの設定と準備 |
 | `npx anomalyhunt guide scenarios` | [scenarios.md](scenarios.md) | シナリオの書き方、項番とカテゴリの分け方、使える操作 |
 | `npx anomalyhunt guide coverage` | [coverage.md](coverage.md) | 機能の一覧と対応表、テストしない機能の残し方 |
 | `npx anomalyhunt guide storage` | [storage.md](storage.md) | テスト専用のストレージとリセット |
 | `npx anomalyhunt guide stubs` | [stubs.md](stubs.md) | 外部サービスの切り替えとスタブ |
-| `npx anomalyhunt guide sample` | [sample/](../sample/) | 動く見本。[仕様](../sample/SPEC.md)・[設定](../sample/anomalyhunt.config.mjs)・[シナリオ](../sample/scenarios/)のつながりが分かる |
+| `npx anomalyhunt guide sample` | [sample/](../sample/) | 動く見本。[仕様](../sample/SPEC.md)・[設定](../sample/anomalyhunt.config.mjs)・[シナリオ](../sample/scenarios/)のつながりが分かる。[Electron の見本](../sample/electron/)もある |
 
-## 書き始める前に: 対応しているアプリか
+## 書き始める前に: 何を動かすか
 
-**この版で動かせるのは、ウェブアプリだけです。** `views` の `ios` も、シミュレーターの Safari でページを開くもので、インストールしたアプリは動かしません。
+ウェブアプリだけでなく、**Electron・Tauri・Capacitor・React Native・ネイティブのアプリそのもの**も動かせます。
+設定を書く前に、プロジェクトが何で作られているかを確かめます。
 
-プロジェクトが Electron・Tauri・Capacitor・React Native などを使っているときは、設定を書く前に、次のことを利用者に伝えて、進めるかを尋ねます。
+- ウェブアプリだけなら、このまま読み進めます。設定には `views` と `app` を書きます。
+- アプリとして配るものがあるなら、[targets.md](targets.md) を読んで候補を選び、設定に `targets` を書きます。
 
-- アプリそのものは動かせないこと
-- 画面の部分を開発サーバーからブラウザで開けるなら、その範囲だけは試せること
-- その場合も、ネイティブの機能、アプリのウィンドウとメニュー、アプリの中だけにある API は確かめられないこと
-
-進めるときは、確かめられない機能を対応表に `notTested` で残します。ブラウザで動かすために、製品のコードを変えません。
+動かせるのは macOS の上だけです。Windows と Linux のアプリ、実機（手元の iPhone や Android 端末）には対応していません。
 
 ## 守ること
 
@@ -44,6 +43,7 @@
 npm install --save-dev @tomk79/anomalyhunt
 npx anomalyhunt doctor            # 必要な準備と権限を確かめる（設定ファイルがなくても動く）
 npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だけ。専用のデバイスを1台作る
+npx anomalyhunt emulator create   # Android エミュレーターを使う場合だけ。同上
 ```
 
 1. 仕様書を読み、機能の一覧を作る（[coverage.md](coverage.md)）
@@ -85,7 +85,7 @@ export default defineConfig({
   storage: fileStorage({ /* storage.md */ }),
   services: { /* stubs.md */ },
   features: [ /* coverage.md */ ],
-  views: ['pc', 'mobile', 'ios'],    // 使う表示方法
+  views: ['pc', 'mobile', 'ios'],    // 使う表示方法。アプリそのものを動かすときは、代わりに targets（targets.md）
   timeout: 8000,                     // 自動判定の制限時間（ミリ秒）
   issue: { repo: 'owner/name', labels: ['anomaly'] }, // 省略すると git の origin
   agent: { command: 'my-agent --stdin' },             // 省略すると、依頼文のコピーだけ
@@ -104,6 +104,7 @@ npx anomalyhunt all                   # 全件
 npx anomalyhunt 4                     # カテゴリ
 npx anomalyhunt 4-1                   # 項目
 npx anomalyhunt 4-1 --view ios --app built --service weather=local --speed 2
+npx anomalyhunt 4-1 --target android  # 設定に targets を書いたとき
 npx anomalyhunt all --speed 4 --exit  # 終わったら閉じる。失敗か中止なら終了コード 1
 ```
 

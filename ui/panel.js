@@ -16,7 +16,8 @@ document.querySelector('[data-close]').addEventListener('click', () => cmd('clos
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });
 
 function chosen() {
-  const o = { app: $('opt-app').value, view: $('opt-view').value, services: {} };
+  const o = { services: {} };
+  if (state.choices.target.length) o.target = $('opt-target').value; else { o.app = $('opt-app').value; o.view = $('opt-view').value; }
   for (const s of state.choices.services) o.services[s.name] = $(`opt-service-${s.name}`).value;
   return o;
 }
@@ -26,7 +27,7 @@ function buildOptions(s) {
   const key = JSON.stringify([s.choices, s.options]); if (key === builtOptions) return; builtOptions = key;
   const pick = (id, label, list, value) => el('label', {}, label, Object.assign(el('select', { id }, ...list.map((o) => el('option', { value: o.value, textContent: o.label }))), { value }));
   $('options').replaceChildren(
-    pick('opt-view', '表示', s.choices.view, s.options.view), pick('opt-app', 'アプリ', s.choices.app, s.options.app),
+    ...(s.choices.target.length ? [pick('opt-target', '実行先', s.choices.target, s.options.target)] : [pick('opt-view', '表示', s.choices.view, s.options.view), pick('opt-app', 'アプリ', s.choices.app, s.options.app)]),
     ...s.choices.services.map((x) => pick(`opt-service-${x.name}`, `外部サービス: ${x.name}`, x.modes, s.options.services[x.name])));
 }
 function buildCatalog(s) {

@@ -14,7 +14,7 @@ const FRAME_MS = 1000, KEY_MS = 90;
 export const readingTime = (text: string) => Math.min(5000, Math.max(1200, text.length * 65));
 const normalize = (t: Target): SurfaceTarget => typeof t === 'string' ? { any: t } : t;
 
-export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number }): { t: TestContext; /** 中で起きた例外からも、伏せた値を消します */ guard: (body: () => Promise<void>) => Promise<void>; /** 伏せると決めた値 */ secretTexts: ReadonlySet<string>; /** 以後、この項目からは画面にも進行にも触れられなくします。始まっていた画面の操作が終わったら true、終わらなければ false */ end: () => Promise<boolean> } {
+export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextHooks; env: TestContext['env']; timeout: number; /** 項目の最初のページ */ start?: string }): { t: TestContext; /** 中で起きた例外からも、伏せた値を消します */ guard: (body: () => Promise<void>) => Promise<void>; /** 伏せると決めた値 */ secretTexts: ReadonlySet<string>; /** 以後、この項目からは画面にも進行にも触れられなくします。始まっていた画面の操作が終わったら true、終わらなければ false */ end: () => Promise<boolean> } {
   let ended = false;
   const abort = new AbortController(); const inflight = new Set<Promise<unknown>>();
   const track = (r: unknown) => { if (r instanceof Promise) { inflight.add(r); const off = () => { inflight.delete(r); }; r.then(off, off); } return r; };
@@ -70,16 +70,19 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
   async function point(target: SurfaceTarget): Promise<Found> {
     const found = await actionable(target);
     let active = true;
-    const follow = (async () => { while (active) { hooks.frame(await surface.toScreen(found.rect).catch(() => null)); await delay(120); } })().catch(() => {});
+    const follow = (async () => { while (active) { hooks.frame(await surface.toScreen(found.rect, found).catch(() => null)); await delay(120); } })().catch(() => {});
     try { await gate.sleep(FRAME_MS); } finally { active = false; await follow; hooks.frame(null); }
     // 待っている間に画面が変わることがあるので、位置を取り直す
     return actionable(target);
   }
+  const center = ({ rect }: Found) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
   async function press(target: SurfaceTarget) {
-    const found = await point(target); const { rect } = found;
-    await surface.tap({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, abort.signal);
+    const found = await point(target);
+    await surface.tap(center(found), abort.signal, found);
     return found;
   }
+  /** 実行先によっては、できない操作がある */
+  const able = <K extends 'longPress' | 'drag' | 'key' | 'menu'>(k: K, what: string) => { if (!surface[k]) throw new CheckError(`この実行先では、${what}を使えません。項目の skipOn に、実行先の名前を書いてください`); };
   const op = async (text: string, body: () => Promise<void>) => { needStep(text); await gate.pass(); hooks.onOperation(mask(text)); await body(); };
 
   const t: TestContext = {
@@ -97,7 +100,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       } finally { inStep = false; }
       gate.stepEnded();
     },
-    open: (path) => op(`「${path}」を開く`, () => surface.open(new URL(path, o.env.url).href)),
+    open: (path) => op(`「${path}」を開く`, () => surface.open(o.env.url ? new URL(path, o.env.url).href : path)),
     tap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を押す`, async () => { await press(t); }); },
     async fill(target, text, options) {
       const t = normalize(target);
@@ -109,7 +112,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
         const now = await surface.find(t);
         if (options?.secret || now.length !== 1 || [before, now[0]].some((x) => x.secret || x.value === undefined)) hide();
         hooks.onOperation(mask(secretTargets.has(JSON.stringify(t)) ? `${describeTarget(t)}に入力する（値は伏せています）` : `${describeTarget(t)}に「${text}」と入力する`), true);
-        await surface.clearFocused();
+        await surface.clearFocused(now[0]);
         for (const ch of text) { await surface.type(ch); await gate.sleep(KEY_MS); }
       });
     },
@@ -117,6 +120,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     scrollTo: (target) => {
       const t = normalize(target);
       return op(`${describeTarget(t)}までスクロールする`, async () => {
+        if (surface.seek && !(await surface.find(t)).length) await surface.seek(t);
         await until(async () => (await surface.find(t)).length ? { ok: true, value: 0 } : { ok: false, why: `${describeTarget(t)}が見つかりません` });
         await surface.reveal(t); await gate.sleep(600);
         await until(async () => (await surface.find(t))[0]?.inView ? { ok: true, value: 0 } : { ok: false, why: `${describeTarget(t)}までスクロールできません` });
@@ -124,6 +128,15 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     },
     back: () => op('前のページへ戻る', () => surface.back()),
     reload: () => op('ページを読み込み直す', () => surface.reload()),
+    restart: () => op('アプリを開き直す', async () => { if (surface.restart) await surface.restart(); else await surface.open(new URL(o.start ?? '/', o.env.url).href); }),
+    longPress: (target, seconds = 1) => { const t = normalize(target); return op(`${describeTarget(t)}を長く押す`, async () => { able('longPress', '長押し'); const f = await point(t); await surface.longPress!(center(f), seconds, f); }); },
+    drag: (from, to) => { const a = normalize(from), b = normalize(to); return op(`${describeTarget(a)}を、${describeTarget(b)}まで動かす`, async () => { able('drag', 'ドラッグ'); const start = await point(a); const [end] = await surface.find(b); if (!end) throw new CheckError(`${describeTarget(b)}が見つかりません`); await surface.drag!(center(start), center(end)); }); },
+    key: (keys) => op(`${keys} キーを押す`, async () => {
+      able('key', 'キーの操作'); const parts = keys.split('+').map((k) => k.trim()); const key = parts.pop()!; const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', meta: 'Meta', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', shift: 'Shift' };
+      const modifiers = parts.map((m) => { const n = names[m.toLowerCase()]; if (!n) throw new Error(`t.key の「${m}」は使えません。Meta・Control・Alt・Shift のどれかを書いてください`); return n; }); if (!key) throw new Error('t.key に、押すキーを書いてください');
+      await surface.key!(key, modifiers);
+    }),
+    menu: (...names) => op(`メニューの「${names.join(' > ')}」を選ぶ`, async () => { able('menu', 'メニューバー'); if (names.length < 2) throw new Error("t.menu には、t.menu('ファイル', '保存') のように、メニューの名前から順に書いてください"); await surface.menu!(names); }),
     async see(target) { const t = normalize(target); needStep('t.see'); await until(async () => (await surface.find(t)).length ? { ok: true, value: undefined } : { ok: false, why: `${describeTarget(t)}が見えません` }); },
     async notSee(target) { const t = normalize(target); needStep('t.notSee'); await until(async () => (await surface.find(t)).length ? { ok: false, why: `${describeTarget(t)}が、まだ見えています` } : { ok: true, value: undefined }); },
     async seeCount(target, count) { const t = normalize(target); needStep('t.seeCount'); await until(async () => { const n = (await surface.find(t)).length; return n === count ? { ok: true, value: undefined } : { ok: false, why: `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です` }; }); },

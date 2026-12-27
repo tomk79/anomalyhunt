@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { connect } from 'node:net';
 import type { AppLaunch, ServiceMode } from '../types.js';
-import { AbortError, delay } from './errors.js';
+import { AbortError, StopError, delay } from './errors.js';
 
 const listening = (host: string, port: number) => new Promise<boolean>((resolve) => {
   const s = connect({ host, port, timeout: 1000 });
@@ -43,6 +43,18 @@ export class AppProcess {
     for (let i = 0; i < 30 && kill(0); i++) await delay(100);
     kill('SIGKILL');
   }
+}
+
+/** アプリをビルドします。止められたら、始めたビルドも止めます。 */
+export async function runBuild(command: string, cwd: string, env: Record<string, string>, stopping: () => boolean) {
+  const child = spawn(command, { shell: true, detached: true, cwd, env: { ...process.env, ...env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '', failed = ''; for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log = (log + d).slice(-4000); }); child.once('error', (e) => { failed = e.message; });
+  const kill = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* 終わっている */ } };
+  for (const until = Date.now() + 1_800_000; child.exitCode === null && child.signalCode === null && !failed; await delay(200)) {
+    if (stopping()) { kill(); throw new StopError(); }
+    if (Date.now() > until) { kill(); throw new AbortError('アプリのビルドが、30分以内に終わりませんでした', [`コマンド: ${command}`]); }
+  }
+  if (failed || child.exitCode !== 0) throw new AbortError('アプリのビルドに失敗しました', [`コマンド: ${command}`, failed, log.trim().split('\n').slice(-12).join('\n')]);
 }
 
 export async function startServices(services: Record<string, Record<string, ServiceMode>>, chosen: Record<string, string>) {

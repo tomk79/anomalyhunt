@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { Rect } from '../types.js';
+import { AbortError } from '../core/errors.js';
 
 export const run = promisify(execFile);
 const jxa = async (script: string, ...args: string[]) => (await run('osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeout: 15_000 })).stdout.trim();
@@ -17,6 +18,9 @@ export const listWindows = async (): Promise<MacWindow[]> => JSON.parse(await jx
 /** 「画面収録」の権限があるか。確認のダイアログは出しません。 */
 export const canCaptureScreen = async () => await jxa(`ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess()`) === 'true';
 
+/** ロック中は、OS がほかのアプリの画面を見せない。「見つかりません」ではなく、本当の理由を伝える */
+export const lockedError = (more: string[] = []) => new AbortError('Mac の画面がロックされているため、アプリの画面を読めません', ['ロックを解除して、もう一度実行してください', '実行中に自動でロックされるときは、システム設定 > ロック画面 で、ディスプレイがオフになるまでの時間を延ばしてください', ...more], 'preflight');
+export const screenLocked = async () => /<key>CGSSessionScreenIsLocked<\/key>\s*<true/.test((await run('ioreg', ['-n', 'Root', '-d1', '-a']).catch(() => ({ stdout: '' }))).stdout);
 /** ウィンドウの位置を追い続けます。ウィンドウが見えないときは null です。 */
 export class WindowTracker {
   bounds: Rect | null;
@@ -52,6 +56,14 @@ export async function captureWindow(id: number): Promise<Bitmap> {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
+export async function captureWindowPng(id: number): Promise<Buffer> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
+  try { const file = path.join(dir, 'w.png'); await run('screencapture', ['-x', '-o', '-t', 'png', `-l${id}`, file], { timeout: 10_000 }); return await readFile(file); }
+  finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/** 1ポイントが何ピクセルか。横に付いた小さなウィンドウ（エミュレーターの操作ボタンなど）も一緒に写り、画像の幅が広がるので、幅では求めない */
+export const pixelRatio = (img: { height: number }, bounds: Rect) => Math.max(1, Math.round(img.height / bounds.height));
 /** 目印の色（赤紫）だけでできた長方形を探します。画面の色の設定で少しずれるので、幅を持たせます。 */
 export function findMarker(img: Bitmap, aspect: number): Rect | null {
   const cols = new Uint32Array(img.width), rows = new Uint32Array(img.height);

@@ -66,6 +66,31 @@ export async function assertFinished(projectDir: string): Promise<void> {
     `中断された処理: ${text.trim() || '不明'}`, 'データベースなど、外部の処理が残っていないことを確かめてください', `確かめたら、このファイルを削除すると始められます: ${file}`], 'safety');
 }
 
+export interface TestFolder { dir: string; marker: string; read(): Promise<string | undefined>; assertInside(): Promise<void>; /** 目印を残して、中身を消します */ clear(): Promise<void> }
+/** `.anomalyhunt/storage/` の中の、テスト専用フォルダ。消してよいのは、この中だけです。 */
+export async function testFolder(projectDir: string, name: string): Promise<TestFolder> {
+  const dir = await workDir(projectDir, 'storage', name);
+  const assertInside = async () => {
+    // 確認の後で差し替えられることもあるので、消す直前にも、途中の階層を含めて確かめる
+    if (await workDir(projectDir, 'storage', name) !== dir || await realpath(dir) !== dir) throw new AbortError(`テスト専用フォルダが、外を指しています: ${dir}`, ['シンボリックリンクを外してください'], 'safety');
+  };
+  const file = path.join(dir, MARKER_FILE);
+  const read = async () => { try { return (await readFile(file, 'utf8')).trim(); } catch { return undefined; } };
+  let marker = await read();
+  if (!marker) {
+    // 中身のあるフォルダに、後から目印を付けることはしない
+    if ((await readdir(dir)).length) throw new AbortError(`目印のないフォルダに中身があるため、テスト専用と確認できません: ${dir}`, ['中身を確かめ、不要ならご自身で移動か削除をしてください'], 'safety');
+    marker = TEST_MARKER_PREFIX + randomUUID();
+    await writeFile(file, `${marker}\n`, { flag: 'wx' });
+  }
+  const expected = marker;
+  return { dir, marker, read, assertInside, async clear() {
+    await assertInside();
+    if (await read() !== expected) throw new AbortError(`テスト専用フォルダの目印が変わったため、何も消さずに中止しました: ${dir}`, [], 'safety');
+    for (const entry of await readdir(dir)) if (entry !== MARKER_FILE) await rm(path.join(dir, entry), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } };
+}
+
 interface FileStorageOptions {
   /** テスト専用フォルダのパスを、アプリへ渡す環境変数の名前 */
   env: string;
@@ -87,20 +112,7 @@ export function fileStorage(options: FileStorageOptions): Storage {
   return {
     kind: 'file', name: `テスト専用フォルダ（${name}）`, env: {},
     async open(projectDir): Promise<OpenedStorage> {
-      const dir = await workDir(projectDir, 'storage', name);
-      const assertInside = async () => {
-        // 確認の後で差し替えられることもあるので、消す直前にも、途中の階層を含めて確かめる
-        if (await workDir(projectDir, 'storage', name) !== dir || await realpath(dir) !== dir) throw new AbortError(`テスト専用フォルダが、外を指しています: ${dir}`, ['シンボリックリンクを外してください'], 'safety');
-      };
-      const file = path.join(dir, MARKER_FILE);
-      const read = async () => { try { return (await readFile(file, 'utf8')).trim(); } catch { return undefined; } };
-      let marker = await read();
-      if (!marker) {
-        // 中身のあるフォルダに、後から目印を付けることはしない
-        if ((await readdir(dir)).length) throw new AbortError(`目印のないフォルダに中身があるため、テスト専用と確認できません: ${dir}`, ['中身を確かめ、不要ならご自身で移動か削除をしてください'], 'safety');
-        marker = TEST_MARKER_PREFIX + randomUUID();
-        await writeFile(file, `${marker}\n`, { flag: 'wx' });
-      }
+      const { dir, marker, read, assertInside, clear } = await testFolder(projectDir, name);
       return {
         dir, marker, env: { [options.env]: dir }, browserOnly: false,
         readMarker: async () => { await assertInside(); return read(); },
@@ -110,8 +122,7 @@ export function fileStorage(options: FileStorageOptions): Storage {
           return seen;
         },
         reset: async (ctx) => {
-          await assertInside();
-          for (const entry of await readdir(dir)) if (entry !== MARKER_FILE) await rm(path.join(dir, entry), { recursive: true, force: true });
+          await clear();
           await options.seed?.(ctx);
         },
       };
@@ -149,6 +160,12 @@ export function customStorage(options: CustomStorageOptions): Storage {
       };
     },
   };
+}
+
+/** サーバーに何も保存せず、アプリ自身の保存場所だけを使うネイティブアプリ用。分けられているかは、実行先ごとの仕組みで確かめます。 */
+export function appStorage(options: { /** ほかの場所（サーバー・書類フォルダなど）に保存しないと言える理由 */ reason: string }): Storage {
+  if (!options?.reason) throw new Error('appStorage には reason（ほかの場所に保存しないと言える理由）が必要です');
+  return { ...browserStorage(options), kind: 'app', name: `アプリ自身の保存場所だけ（${options.reason}）` };
 }
 
 /** サーバーに何も保存せず、ブラウザの中だけに保存するアプリ用。 */

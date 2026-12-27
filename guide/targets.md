@@ -1,0 +1,125 @@
+# 実行先の選び方（ウェブ・PC アプリ・モバイルアプリ）
+
+どのアプリを、どの形で動かすかを決めます。シナリオの書き方は、どれでも同じです。
+
+- **ウェブアプリだけ**なら、設定の `views` と `app` を使います（[README.md](README.md#設定)）。このページの設定は要りません。
+- **アプリそのもの**を動かすなら、設定に `targets` を書きます。`views` とは一緒に書けません。
+
+## 1. フレームワークから候補を決める
+
+`package.json`・設定ファイル・フォルダの構成を見て、使っているものを確かめます。
+
+| 見つかるもの | フレームワーク | 普段（速い） | 公開前（実物に近い） |
+|---|---|---|---|
+| `electron` の依存 | Electron | `electron` と `entry`（ソースから起動） | `electron` と `path`（配布と同じ形の `.app`） |
+| `src-tauri/` | Tauri | `mac-app`（デバッグビルド） | `mac-app`（リリースビルド） |
+| `capacitor.config.*` | Capacitor | `chrome` の `size: 'mobile'` | `ios-app`・`android-app` |
+| `react-native`・`expo` の依存 | React Native | `ios-app`・`android-app`（デバッグビルド） | 同じ（リリースビルド） |
+| `*.xcodeproj`・`build.gradle` だけ | ネイティブ | `ios-app`・`android-app`・`mac-app` | 同じ（リリースビルド） |
+
+- 眺める人が普段選ぶものを、**最初に**書きます。最初のものが既定になります。
+- Capacitor の `chrome` は、画面だけを速く確かめるためのものです。カメラや通知などのネイティブの機能は動きません。
+  **`ios-app` か `android-app` を必ず一緒に書きます。**
+- Electron を `chrome` で動かさないでください。`preload` で渡す API がブラウザにはなく、多くの画面が動きません。
+
+どれを使うかで迷ったら、候補と違いを利用者に示して選んでもらいます。
+
+## 2. 設定に書く
+
+```js
+import { appStorage, defineConfig } from '@tomk79/anomalyhunt';
+
+export default defineConfig({
+  name: 'メモ帳',
+  scenarios: './anomalyhunt',
+  targets: {
+    ios:     { kind: 'ios-app',     title: 'iPhone',  path: 'ios/build/Build/Products/Debug-iphonesimulator/App.app', build: 'npm run build:ios' },
+    android: { kind: 'android-app', title: 'Android', path: 'android/app/build/outputs/apk/debug/app-debug.apk',       build: 'npm run build:android' },
+  },
+  storage: appStorage({ reason: '端末の中だけに保存し、サーバーとは通信しない' }),
+  features: [ /* coverage.md */ ],
+});
+```
+
+| 項目 | 使える種類 | 意味 |
+|---|---|---|
+| `kind` | すべて | `chrome`・`safari-ios`・`electron`・`mac-app`・`ios-app`・`android-app` |
+| `title` | すべて | パネルに出る名前 |
+| `path` | `electron` 以外のアプリでは必須 | `.app` か `.apk` の場所。`electron` では、配布と同じ形を動かすときだけ書く |
+| `entry` | `electron` | ソースから起動するときの、アプリのフォルダ。既定は `.` |
+| `build` | アプリ | 実行の前に、毎回動かすビルドのコマンド |
+| `app` | すべて | 設定の `app` の `dev` か `built`。`chrome`・`safari-ios` では必須。アプリでは、画面を開発サーバーから読む場合だけ |
+| `env` | アプリ | アプリへ渡す環境変数。Android では、起動の Intent の文字列の extra になる |
+| `args` | `electron`・`mac-app`・`ios-app` | 起動の引数 |
+| `activity` | `android-app` | 起動する画面。普通は省く |
+| `size` | `chrome` | `pc`（既定）か `mobile` |
+| `storage` | すべて | この実行先だけの保存先。省くと、設定の `storage` |
+
+どのアプリにも、環境変数（Android では extra）`ANOMALYHUNT=1` が渡ります。
+
+### ビルドのしかた
+
+`path` には、次の形のものを指定します。
+
+- **iOS**：シミュレーター用のビルドです。実機用の `.app` は入りません。
+  `xcodebuild -scheme App -sdk iphonesimulator -derivedDataPath build -destination 'generic/platform=iOS Simulator' build`
+- **Android**：署名の付いた `.apk` です。`./gradlew assembleDebug` で作れます。`.aab` は使えません。
+- **Tauri**：`npx tauri build --debug --bundles app` で作った `.app` です。**普段使うアプリとは別の `identifier` を付けたテスト用の設定**で作ることを勧めます。
+- **Electron（配布と同じ形）**：`nodeCliInspect` の fuse を無効にしたアプリは、外から操作できません。
+  配布用の設定は変えず、この fuse だけを有効にしたテスト用のビルドを別に作ります。
+
+## 3. 準備
+
+```sh
+npx anomalyhunt doctor            # 設定に書いた実行先だけを確かめ、足りないものを知らせる
+npx anomalyhunt simulator create  # iOS：専用のシミュレーター「Anomaly Hunt」を作る
+npx anomalyhunt emulator create   # Android：専用のエミュレーター「Anomaly_Hunt」を作る
+```
+
+| 種類 | 要るもの | macOS の権限（使っているターミナルかエディタに付ける） |
+|---|---|---|
+| `chrome` | Google Chrome | なし |
+| `electron` | Xcode のコマンドラインツール | アクセシビリティ。OS のダイアログが開いている間の画像も残すなら、画面収録とシステムオーディオ録音 |
+| `mac-app` | Xcode のコマンドラインツール | アクセシビリティと、画面収録とシステムオーディオ録音 |
+| `ios-app`・`safari-ios` | Xcode（27.3 で確認。ほかの版は未確認）と、iOS のシミュレーター | 画面収録とシステムオーディオ録音 |
+| `android-app` | Android SDK（Platform 33 以上・Build-Tools・Emulator・システムイメージ）と JDK 11 以上 | 画面収録とシステムオーディオ録音 |
+
+- 権限は、人がシステム設定で付けます。エージェントが代わりに変えないでください。
+- 初回は、操作役の小さなプログラムをこの Mac でビルドするので、数十秒ほど余分にかかります。できたものは `.anomalyhunt/tools/` に置かれます。
+- **専用のシミュレーターとエミュレーターだけを使います。** 普段お使いのものと、実機には触れません。
+- 実行中は、Mac の画面のロックを解除しておきます。ロック中は、OS がアプリの画面を読ませないことがあります。
+- `electron` のダイアログ・メニュー・ショートカットと、`mac-app` のすべての操作は、本物のマウスとキーボードの入力として送ります。
+  **実行中は、ほかのアプリを操作しないでください。** 押す場所がほかのアプリに隠れているときは、押さずに失敗にします。
+
+## 4. 動かす
+
+```sh
+npx anomalyhunt                       # パネルの「実行先」で選ぶ
+npx anomalyhunt all --target android
+```
+
+動かせない実行先がある項目には、`skipOn: ['android']` のように**実行先の名前**を書きます。
+条件を分けるときは、`t.env.target`（名前）か `t.env.view`（種類）を見ます。
+
+## 普段のデータを守るしくみ
+
+| 種類 | 分け方 | 確かめ方 |
+|---|---|---|
+| `electron` | `--user-data-dir` でテスト専用のフォルダを渡す | 動いているアプリの `userData` が、そのフォルダかどうか |
+| `mac-app` | ホームフォルダを、テスト専用のものに差し替えて起動する | 普段の保存場所のファイルが、起動の前から変わっていないか、開かれていないか |
+| `ios-app`・`android-app` | 専用のシミュレーターとエミュレーター | 名前と識別番号 |
+
+項目ごとに「確かめる → アプリを閉じる → 消す → 開き直す → もう一度確かめる」の順で進めます。
+**確かめられなければ、何も消さずに中止します。** 次のアプリは中止になるので、製品側の対応を利用者に相談してください。
+
+- Electron で、アプリが `app.setPath('userData', …)` を呼んでいる。`ANOMALYHUNT` があるときは呼ばないようにすると動きます。
+- macOS のアプリで、App Sandbox が有効になっている。外したテスト用のビルドを作ります。
+- macOS のアプリで、普段のアプリを開いたままにしている。閉じてからやり直します。
+- macOS のアプリで、普段のデータのファイルが多すぎる（5万個を超える）。別の `identifier` を付けたテスト用のビルドを作ります。
+
+`mac-app` の普段の保存場所は、`~/Library` の中の、識別子かアプリの名前が付いた場所です。**確かめるだけで、書き込みを止めるものではありません。**
+最初の起動で書き換えられた分は、元に戻せません。別の `identifier` のビルドなら、普段のデータに届きません。
+
+> **アプリの外に保存するものは、これだけでは守れません。** サーバー、データベース、書類フォルダ、macOS のキーチェーン、
+> ほかのアプリと共有するフォルダを使うアプリでは、`appStorage` を使わず、[storage.md](storage.md) のとおりにテスト専用の接続先へ分けます。
+> アプリは、確かめる前に一度起動します。起動しただけで外へ書き込むアプリでは、接続先の指定が効くことを先にコードで確かめてください。
