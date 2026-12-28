@@ -102,7 +102,7 @@ export class ElectronSurface extends WebSurface {
   }
   override async find(target: SurfaceTarget): Promise<Found[]> {
     const open = await this.dialogs();
-    if (open.length) { const hit = 'css' in target ? [] : findInTree(open, target); if (hit.length) return hit; }
+    if (open.length) { const hit = 'css' in target ? [] : findInTree(open, target); if (hit.length) return hit.map((f) => ({ ...f, offscreen: false })); /* OS のメニューは、ウィンドウの外にも出る。見えていない場所は、押す直前に操作役が断る */ }
     const found = await super.find(target);
     return open.length ? found.map((f) => ({ ...f, coveredBy: f.coveredBy ?? 'OS のダイアログ' })) : found;
   }

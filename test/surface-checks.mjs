@@ -34,8 +34,8 @@ export async function checkFrame(surface, owner, titlePart) {
     }
     assert.equal((await surface.find({ name: '二重' })).length, 2); assert.equal((await surface.find({ any: '影の中' })).length, 1);
     assert.equal((await surface.find({ role: 'checkbox', name: '隠れたチェック' })).length, 1);
-    assert.equal((await surface.find({ any: '遠いボタン' }))[0].inView, false); await surface.reveal({ any: '遠いボタン' }); await new Promise((r) => setTimeout(r, 1200));
-    const [b] = await surface.find({ any: '遠いボタン' }); assert.equal(b.inView, true);
+    const [away] = await surface.find({ any: '遠いボタン' }); assert.deepEqual([away.inView, away.offscreen], [false, true]); await surface.reveal({ any: '遠いボタン' }); await new Promise((r) => setTimeout(r, 1200));
+    const [b] = await surface.find({ any: '遠いボタン' }); assert.deepEqual([b.inView, b.offscreen], [true, false]);
     await surface.tap({ x: b.rect.x + b.rect.width / 2, y: b.rect.y + b.rect.height / 2 }); await new Promise((r) => setTimeout(r, 300));
     assert.equal((await surface.find({ any: '押せた' })).length, 1);
     if (surface.view === 'ios') {

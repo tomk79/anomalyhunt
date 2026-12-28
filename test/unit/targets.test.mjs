@@ -75,9 +75,17 @@ test('ドラッグは、移動先も1つに決まり、画面に入ってから�
     const { s, ui } = await run(t, [item('1-1', 'x', async (t) => { await t.step('動かす', '動く', () => t.drag('元', '先')); })], surface, { timeout: 1500 }); await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => ['finished', 'failed'].includes(v.phase)); return { drags, x };
   };
   const two = await go({ 元: [at(100)], 先: [at(200), at(300)] }); assert.deepEqual(two.drags, []); assert.match(two.x.problem.message, /「先」が 2 個あり/);
-  const scrolled = await go({ 元: [at(500)], 先: [at(900, { inView: false })] }, (_k, p) => { p.元 = [at(100)]; p.先 = [at(500)]; }); assert.equal(scrolled.x.phase, 'finished', scrolled.x.problem?.message); assert.deepEqual(scrolled.drags, [[110, 510]], 'スクロールした後の位置で動かす');
-  const far = await go({ 元: [at(100)], 先: [at(900, { inView: false })] }, (k, p) => { p.元 = [at(100, { inView: k === '元' })]; p.先 = [at(500, { inView: k === '先' })]; }); assert.deepEqual(far.drags, []); assert.match(far.x.problem.message, /同時に画面に収まりません/);
+  const scrolled = await go({ 元: [at(500)], 先: [at(900, { inView: false, offscreen: true })] }, (_k, p) => { p.元 = [at(100)]; p.先 = [at(500)]; }); assert.equal(scrolled.x.phase, 'finished', scrolled.x.problem?.message); assert.deepEqual(scrolled.drags, [[110, 510]], 'スクロールした後の位置で動かす');
+  const far = await go({ 元: [at(100)], 先: [at(900, { inView: false, offscreen: true })] }, (k, p) => { p.元 = [at(100, { inView: k === '元', offscreen: k !== '元' })]; p.先 = [at(500, { inView: k === '先', offscreen: k !== '先' })]; }); assert.deepEqual(far.drags, []); assert.match(far.x.problem.message, /同時に画面に収まりません/);
   const over = await go({ 元: [at(100)], 先: [at(200, { coveredBy: 'つまみ', disabled: true })] }); assert.deepEqual(over.drags, [[110, 210]], '重なっていても、離す場所には使える');
+  const large = await go({ 元: [at(100)], 先: [at(200, { inView: false })] }, () => { throw new Error('スクロールしない'); }); assert.deepEqual(large.drags, [[110, 210]], '画面より大きい場所にも離せる');
+  const lost = await go({ 元: [at(-500, { inView: false, offscreen: true })], 先: [at(200)] }); assert.deepEqual(lost.drags, []); assert.match(lost.x.problem.message, /「元」までスクロールできません/);
+});
+test('スクロールしても画面の外にあるものは押さず、画面より大きいものは、中心が見えていれば押す', async (t) => {
+  for (const [offscreen, phase, taps] of [[true, 'failed', 0], [false, 'finished', 1]]) {
+    const surface = new FakeApp(); surface.elements = { 部品: { inView: false, offscreen } }; const { s, ui } = await run(t, [item('1-1', 'x', async (t) => { await t.step('押す', '動く', () => t.tap('部品')); })], surface, { timeout: 1000 });
+    await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => ['finished', 'failed'].includes(v.phase)); assert.equal(x.phase, phase, x.problem?.message); assert.equal(surface.log.filter((l) => l === 'tap').length, taps); if (offscreen) assert.match(x.problem.message, /「部品」までスクロールできません/);
+  }
 });
 test('開発サーバーを使うアプリでも、画面越しの確認は起動した後に行い、URL での確認は起動の前にも行う', async (t) => {
   const make = (seenByApp) => ({ kind: 'custom', name: 'x', env: {}, open: async () => ({ dir: '', marker: 'm', env: {}, browserOnly: false, readMarker: async () => 'm', seenByApp, reset: async () => {} }) });

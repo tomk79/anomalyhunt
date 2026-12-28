@@ -61,8 +61,9 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       if (all.length > 1) return { ok: false, why: `${d}が ${all.length} 個あり、どれを指すか決められません` };
       const f = all[0], prev = last; last = f.rect;
       if (!prev || Math.abs(prev.x - f.rect.x) + Math.abs(prev.y - f.rect.y) + Math.abs(prev.width - f.rect.width) + Math.abs(prev.height - f.rect.height) > 1) return { ok: false, why: `${d}の動きが止まりません` };
-      if ((!f.inView || (f.coveredBy && !drop)) && !revealed) { revealed = true; last = undefined; await surface.reveal(target, step); return { ok: false, why: `${d}までスクロールできません` }; }
-      if (drop) return f.inView ? { ok: true, value: f } : { ok: false, why: `${d}までスクロールできません` };
+      if ((drop ? f.offscreen : !f.inView || f.coveredBy) && !revealed) { revealed = true; last = undefined; await surface.reveal(target, step); return { ok: false, why: `${d}までスクロールできません` }; }
+      if (f.offscreen) return { ok: false, why: `${d}までスクロールできません` };
+      if (drop) return { ok: true, value: f };
       if (f.coveredBy) return { ok: false, why: `${d}が、ほかのもの（${f.coveredBy}）に隠れています` };
       if (f.disabled) return { ok: false, why: `${d}が無効になっています` };
       return { ok: true, value: f };
@@ -135,7 +136,7 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
     drag: (from, to) => { const a = normalize(from), b = normalize(to); return op(`${describeTarget(a)}を、${describeTarget(b)}まで動かす`, async () => { able('drag', 'ドラッグ'); await point(a); await actionable(b, true);
       // 移動先までスクロールすると、移動元の位置が変わる。取り直したうえで、両方が画面に入っているかを確かめる
       const start = await actionable(a), ends = await surface.find(b);
-      if (ends.length !== 1 || !ends[0].inView) throw new CheckError(`${describeTarget(a)}と${describeTarget(b)}が、同時に画面に収まりません`);
+      if (ends.length !== 1 || ends[0].offscreen) throw new CheckError(`${describeTarget(a)}と${describeTarget(b)}が、同時に画面に収まりません`);
       await surface.drag!(center(start), center(ends[0])); }); },
     key: (keys) => op(`${keys} キーを押す`, async () => {
       able('key', 'キーの操作'); const parts = keys.split('+').map((k) => k.trim()); const key = parts.pop()!; const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', meta: 'Meta', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', shift: 'Shift' };

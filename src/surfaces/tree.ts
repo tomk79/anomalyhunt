@@ -148,6 +148,7 @@ export function findInTree(roots: UiNode[], target: SurfaceTarget): TreeFound[] 
     const apart = dialog && e !== dialog && !above(e, (a) => a === dialog);
     const behind = keyboard && cy > keyboard.y && cy < keyboard.y + keyboard.height && cx > keyboard.x && cx < keyboard.x + keyboard.width;
     return { node: e.n, rect, clips, outside, disabled: !e.n.enabled, secret: e.n.secret, value: valueOf(e.n),
+      offscreen: !view || cx < view[0] || cx > view[0] + view[2] || cy < view[1] || cy > view[1] + view[3],
       inView: !!view && within(rect.x, rect.width, view[0], view[2]) && within(rect.y, rect.height, view[1], view[3]),
       coveredBy: apart ? `ダイアログ「${textOf(dialog.n).slice(0, 30)}」` : behind ? '文字入力のキーボード' : undefined };
   });

@@ -175,12 +175,13 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     const box = boxOf(el)!; const r = box.getBoundingClientRect();
     const cx = r.x + r.width / 2; const cy = r.y + r.height / 2;
     const inView = r.x >= ox - 1 && r.y >= oy - 1 && r.right <= ox + vw + 1 && r.bottom <= oy + vh + 1;
+    const offscreen = cx < ox || cy < oy || cx >= ox + vw || cy >= oy + vh;
     let coveredBy: string | undefined;
     const top: any = (box.getRootNode() as Document).elementFromPoint?.(cx, cy);
     if (top && !(top === box || box.contains(top) || top.closest?.('label')?.control === el)) coveredBy = `<${top.tagName.toLowerCase()}> ${norm(top.innerText).slice(0, 30)}`;
     const checkable = ['checkbox', 'radio'].includes(el.type);
     return {
-      rect: { x: r.x - ox, y: r.y - oy, width: r.width, height: r.height }, inView, coveredBy,
+      rect: { x: r.x - ox, y: r.y - oy, width: r.width, height: r.height }, inView, offscreen, coveredBy,
       // ラベルなどを指していても、実際に入力を受ける欄で判断する
       secret: el.type === 'password' || el.closest?.('label')?.control?.type === 'password' || !!(el.closest?.('label') ?? el).querySelector?.('input[type=password]'),
       disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || !!el.closest?.('fieldset:disabled'),

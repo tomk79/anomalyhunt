@@ -5,6 +5,8 @@ export interface Found {
   rect: Rect;
   /** 表示領域の中に収まっているか */
   inView: boolean;
+  /** 押す位置になる中心が、見える範囲の外にあるか。画面より大きいものは、inView が false でも、中心が見えていれば押せる */
+  offscreen?: boolean;
   /** 中心がほかのものに隠れているとき、その説明 */
   coveredBy?: string;
   disabled: boolean;

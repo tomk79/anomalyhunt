@@ -9,7 +9,7 @@ import { canCaptureScreen, captureWindowPng, run } from '../platform/mac.js';
 import { changed, LIBRARY, snapshot } from '../platform/snapshot.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { NativeSurface } from './native-surface.js';
-import type { AppStart, Found } from './surface.js';
+import type { AppStart, Found, SurfaceTarget } from './surface.js';
 import { showsInTree, webDialog, type TreeFound, type UiNode } from './tree.js';
 
 const plist = async (file: string, key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', file])).stdout.trim();
@@ -88,9 +88,15 @@ export class MacAppSurface extends NativeSurface {
   /** ウェブの画面のスクロール区画は、部品として伝わらない。親からはみ出しているものは、その場所に本当に映っているかを尋ねる */
   protected override async seen(found: TreeFound[]) {
     if (found.length !== 1 || !found[0].outside || !found[0].inView) return found;
-    const [f] = found, { x, y, width, height } = f.rect; const { clip, path } = f.outside!;
-    if (await this.ask<boolean>('shown', { x: x + width / 2, y: y + height / 2, path: f.node.path, above: path?.length })) return found;
-    return [{ ...f, inView: false, clips: [...f.clips, clip] }];
+    const [f] = found; const { clip, path } = f.outside!;
+    if (await this.shown(f, path?.length)) return found;
+    return [{ ...f, inView: false, offscreen: true, clips: [...f.clips, clip] }];
+  }
+  private shown({ node, rect: { x, y, width, height } }: TreeFound, above?: number) { return this.ask<boolean>('shown', { x: x + width / 2, y: y + height / 2, path: node.path, above }); }
+  /** 開いたメニューや吹き出しは、ウィンドウの外に出ていても見えている。位置だけでは決めずに尋ねる */
+  override async find(target: SurfaceTarget) {
+    const found = await super.find(target); const [f] = found;
+    return found.length === 1 && f.offscreen && await this.shown(f) ? [{ ...f, offscreen: false }] : found;
   }
   /** 読み残しがあるか、ウィンドウが1つも読めないか、ウェブのダイアログの後ろを読めなければ、映っているとみなす */
   override async shows(texts: string[]) { try { const roots = await this.tree(true); return !roots.some((r) => r.role !== 'menubar') || webDialog(roots) || showsInTree(roots, texts); } catch { return true; } }

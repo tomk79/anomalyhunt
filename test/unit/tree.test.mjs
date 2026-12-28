@@ -43,6 +43,8 @@ test('画面の外と、大きさのないものを見分ける', () => {
 test('画面より大きいものは真ん中が見えていればよく、キーボードの分は画面から除く', () => {
   const long = (top) => [{ ...root({ ...n('text', '長い文'), rect: [0, top, 100, 1500] }), rect: [0, 0, 400, 800] }];
   assert.equal(findInTree(long(-300), { text: '長い文' })[0].inView, true); assert.equal(findInTree(long(100), { text: '長い文' })[0].inView, false);
+  // 中心（押す位置）が見えているか
+  assert.deepEqual([-300, 100, -900].map((top) => findInTree(long(top), { text: '長い文' })[0].offscreen), [false, true, true]);
   assert.deepEqual(openArea([{ ...root({ ...n('keyboard', ''), rect: [0, 500, 400, 300] }), rect: [0, 0, 400, 800] }]), [0, 0, 400, 500]);
 });
 test('伏せる値が見えていれば、表記が違っても気づく', () => {
@@ -95,7 +97,7 @@ test('隠れている対象は、その対象がある列や行から送る', as
 test('スクロールの区画で切り取られているものは、画面の中にあっても、見えていないとみなす', async () => {
   let left = 500, top = 700; const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); const sent = [];
   s.tree = async () => [{ ...root({ ...n('', '', { clips: true }, { ...n('button', '札'), rect: [left, top, 60, 20] }), rect: [0, top - 10, 400, 40] }), rect: [0, 0, 800, 600] }];
-  s.ask = async (op, a) => { assert.equal(op, 'scroll'); sent.push(a); if (a.dy) top += a.dy; else if (a.y > top - 10 && a.y < top + 30 && a.x < 400) left += a.dx; };
+  s.ask = async (op, a) => { if (op === 'shown') return false; assert.equal(op, 'scroll'); sent.push(a); if (a.dy) top += a.dy; else if (a.y > top - 10 && a.y < top + 30 && a.x < 400) left += a.dx; };
   assert.equal((await s.find({ role: 'button', name: '札' }))[0].inView, false); await s.reveal({ role: 'button', name: '札' });
   assert.ok(left >= 0 && left <= 340 && top <= 580, `${left} ${top}`); assert.equal((await s.find({ role: 'button', name: '札' }))[0].inView, true);
   assert.ok(sent[0].dy && sent.at(-1).dx, '区画を画面に入れてから、区画の中を送る');
@@ -104,7 +106,12 @@ test('ウェブの画面で親からはみ出したものは、本当に映っ�
   const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let shown; const asked = [];
   s.tree = async () => [{ ...root({ ...n('webview', '', { path: [0, 0] }, { ...n('', '', { path: [0, 0, 2] }), rect: [0, 0, 400, 40], children: [{ ...n('button', '札', { path: [0, 0, 2, 7] }), rect: [500, 10, 60, 20] }] }), rect: [0, 0, 800, 600] }), rect: [0, 0, 800, 600] }];
   s.ask = async (op, a) => { asked.push([op, a]); return shown; }; const seen = async () => (await s.find({ role: 'button', name: '札' }))[0].inView;
-  shown = true; assert.equal(await seen(), true); shown = false; assert.equal(await seen(), false); assert.deepEqual(asked[0], ['shown', { x: 530, y: 20, path: [0, 0, 2, 7], above: 3 }]);
+  shown = true; assert.equal(await seen(), true); shown = false; assert.equal(await seen(), false); assert.equal((await s.find({ role: 'button', name: '札' }))[0].offscreen, true); assert.deepEqual(asked[0], ['shown', { x: 530, y: 20, path: [0, 0, 2, 7], above: 3 }]);
+});
+test('ウィンドウの外に出たメニューは、映っていれば押せるとみなす', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let shown = true; s.ask = async () => shown;
+  s.tree = async () => [{ ...root({ ...n('menuitem', '複製'), rect: [500, 10, 60, 20] }), rect: [0, 0, 400, 300] }]; const off = async () => (await s.find({ role: 'menuitem', name: '複製' }))[0].offscreen;
+  assert.equal(await off(), false); shown = false; assert.equal(await off(), true);
 });
 test('内側の区画が末尾まで送ってあれば、外側を送る', async () => {
   // 画面は 400×800。大きさが同じくらいの区画と、画面より大きい（左右に余白のある）区画の両方で
