@@ -73,3 +73,9 @@ test('接続先を確認できないときは、パネルに理由を出して�
   const { phase, shot, text } = await openPanel(t, ['all'], 'unsafe.config.mjs');
   await phase('aborted'); assert.match(await text('problem'), /何も消さずに中止/); await shot('7-aborted'); await assert.rejects(access(path.join(SAMPLE, 'data')));
 });
+test('人に操作を頼むステップを目立たせ、できたら進む。個別に実行する項目は、全件に含めない', async (t) => {
+  const { panel, phase, shot, text } = await openPanel(t, ['--speed', '4'], '../test/ui/by-hand/anomalyhunt.config.mjs');
+  assert.match(await panel.textContent('[data-pick="1-2"]'), /個別に実行/); await panel.click('#all'); await phase('running'); assert.ok(await panel.isHidden('#byHand')); assert.equal(await text('progress'), '1 / 1 項目'); await phase('finished');
+  await panel.click('[data-pick="1-2"]'); await panel.waitForSelector('#byHand:not([hidden])'); assert.equal(await text('phase'), 'あなたの操作を待っています'); assert.equal(await text('opTitle'), 'お願いする操作'); assert.equal(await text('operation'), '画面を指で触る'); await shot('11-by-hand');
+  await phase('finished'); assert.ok(await panel.isHidden('#byHand')); assert.match(await text('catalog'), /1-2.*○ 済み/);
+});

@@ -1,6 +1,8 @@
 import { StopError } from './errors.js';
 
 export const SPEEDS = [0.5, 1, 2, 4] as const;
+/** 眺めない実行の速度。人のための待ち時間を、ほとんどなくします */
+export const MAX_SPEED = 100;
 export type GateMode = 'run' | 'pause' | 'step';
 
 /** 一時停止・1ステップ送り・速度を受け持ちます。人のための待ち時間は、すべてここを通します。 */
@@ -17,7 +19,7 @@ export class Gate {
   resume() { this.mode = 'run'; this.changed(); }
   /** いまのステップの終わりまで進めて、止まります */
   stepOnce() { this.mode = 'step'; this.changed(); }
-  setSpeed(speed: number) { if ((SPEEDS as readonly number[]).includes(speed)) { this.speed = speed; this.changed(); } }
+  setSpeed(speed: number) { if (speed === MAX_SPEED || (SPEEDS as readonly number[]).includes(speed)) { this.speed = speed; this.changed(); } }
   stop() { this.stopped = true; const s = this.stops; this.stops = []; s.forEach((f) => f()); this.changed(); }
   /** 中身が応答しなくても、停止の命令が届いたら StopError で抜けます */
   async orStop<T>(work: Promise<T>): Promise<T> {

@@ -1,7 +1,7 @@
 import type { Rect } from '../types.js';
 import { CheckError } from '../core/errors.js';
 import { inPage } from './in-page.js';
-import type { AppStart, Found, Surface, SurfaceTarget } from './surface.js';
+import type { AppStart, Found, Pasted, Surface, SurfaceTarget } from './surface.js';
 
 /** ウェブを映す画面に共通の部分。要素の検索はページの外から実行します。 */
 export abstract class WebSurface implements Surface {
@@ -27,10 +27,12 @@ export abstract class WebSurface implements Surface {
     await this.runInPage(['clearData']);
     await this.clearCookies();
   }
+  focused(): Promise<{ secret: boolean } | null> { return this.runInPage(['focused']); }
+  async paste(content: Pasted) { await this.runInPage(['paste', undefined, content]); }
   async recalibrate() {}
   abstract settle(): Promise<void>;
   protected abstract clearCookies(): Promise<void>;
-  abstract preflight(): Promise<void>;
+  abstract preflight(headless?: boolean): Promise<void>;
   abstract launch(o: AppStart): Promise<void>;
   abstract open(url: string): Promise<void>;
   abstract back(): Promise<void>;
@@ -40,5 +42,5 @@ export abstract class WebSurface implements Surface {
   abstract screenshot(): Promise<Buffer>;
   abstract toScreen(rect: Rect, found?: Found): Promise<Rect | null>;
   abstract alive(): Promise<boolean>;
-  abstract close(): Promise<void>;
+  abstract close(): Promise<string | void>;
 }

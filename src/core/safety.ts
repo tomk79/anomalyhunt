@@ -44,15 +44,25 @@ export class Safety {
 
   /** within は、消す処理に制限時間を掛け、終わったかどうかを見張る役です */
   async reset(surface: Surface, within: (work: () => Promise<void>, what: string) => Promise<void> = (w) => w()): Promise<void> {
-    await this.verify(surface);
-    // 動いているアプリの足元で、ファイルを消さない
-    await surface.halt?.();
-    await within(() => this.storage.reset(this.ctx), 'リセット');
-    await surface.clearOwnData();
+    await resetAll([{ safety: this, surface }], within);
   }
+  /** 保存先を空にします。確認を済ませ、アプリを閉じた後にだけ、resetAll から呼びます */
+  async clear() { await this.storage.reset(this.ctx); }
+  get seed(): (() => Promise<void>) | undefined { const { storage, ctx } = this; return storage.seed && (() => storage.seed!(ctx)); }
 
   private refuse(reason: string, stopped = '接続先がテスト専用だと確認できないため、何も消さずに中止しました。'): AbortError {
     return new AbortError(`${stopped}\n理由: ${reason}`,
       ['アプリが、テスト専用の保存先につながる設定で起動しているかを確かめてください', '設定ファイルの storage（readMarker・seenByApp）を確かめてください'], 'safety');
   }
+}
+
+/** 一緒に動かすアプリを、まとめて初期状態に戻します。1つでも確かめられなければ、どれも消しません */
+export async function resetAll(parts: { safety: Safety; surface: Surface }[], within: (work: () => Promise<void>, what: string) => Promise<void> = (w) => w()): Promise<void> {
+  for (const { safety, surface } of parts) await safety.verify(surface);
+  // 動いているアプリの足元で、ファイルを消さない
+  for (const { surface } of parts) await surface.halt?.();
+  for (const { safety } of parts) await within(() => safety.clear(), 'リセット');
+  for (const { surface } of parts) await surface.clearOwnData();
+  // 初期データは、アプリ自身の保存場所にも置ける。どちらも空にしてから置く
+  for (const { safety: { seed } } of parts) if (seed) await within(seed, '初期データの用意');
 }

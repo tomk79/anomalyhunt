@@ -36,11 +36,11 @@ function buildOptions(s) {
     ...s.choices.services.map((x) => pick(`opt-service-${x.name}`, `外部サービス: ${x.name}`, x.modes, s.options.services[x.name])));
 }
 function buildCatalog(s) {
-  const row = (id, title, cls, result, current) => {
-    const b = el('button', { className: `pick ${cls} ${result ?? ''}`, title: `${id} だけを実行する` }, el('span', { textContent: id }), el('span', { textContent: title }), el('i', { textContent: RESULT[result] ?? '' }));
+  const row = (id, title, cls, result, current, manual) => {
+    const b = el('button', { className: `pick ${cls} ${result ?? ''}`, title: `${id} だけを実行する` }, el('span', { textContent: id }), el('span', { textContent: title }), el('i', { textContent: RESULT[result] ?? (manual ? '個別に実行' : '') }));
     b.dataset.pick = id; if (current) b.setAttribute('aria-current', 'true'); b.addEventListener('click', () => start([id])); return b;
   };
-  $('catalog').replaceChildren(...s.catalog.map((c) => el('div', { className: 'cat' }, row(c.id, c.title, 'head'), ...c.items.map((i) => row(i.id, i.title, '', i.result, s.current?.id === i.id)))));
+  $('catalog').replaceChildren(...s.catalog.map((c) => el('div', { className: 'cat' }, row(c.id, c.title, 'head'), ...c.items.map((i) => row(i.id, i.title, '', i.result, s.current?.id === i.id, i.manual)))));
 }
 function buildRecords(list) {
   $('noRecords').hidden = list.length > 0;
@@ -58,9 +58,9 @@ api.onState((s) => {
   document.body.dataset.phase = s.phase; document.body.dataset.mode = s.mode;
   $('itemId').textContent = c?.id ?? '－'; $('itemTitle').textContent = c?.title ?? s.project;
   $('progress').textContent = c ? `${s.progress.index} / ${s.progress.total} 項目` : '異変探しテスト';
-  $('phase').textContent = s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '下の一覧から選んで始めます' : s.mode === 'pause' ? '一時停止中' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
+  $('phase').textContent = s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '下の一覧から選んで始めます' : s.mode === 'pause' ? '一時停止中' : c?.byHand ? 'あなたの操作を待っています' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
   $('operation').textContent = c?.operation ?? ''; $('expect').textContent = c?.expect ?? ''; $('detail').textContent = c?.detail ?? '';
-  $('step-info').hidden = !c?.operation;
+  $('step-info').hidden = !c?.operation; $('byHand').hidden = !(c?.byHand && active); $('opTitle').textContent = c?.byHand ? 'お願いする操作' : 'いまの操作';
   $('problem').hidden = !s.problem || !!s.draft;
   if (s.problem) { const [h, p, u] = $('problem').children; h.textContent = s.problem.title; p.textContent = s.problem.message; u.replaceChildren(...s.problem.hints.filter(Boolean).map((t) => el('li', { textContent: t }))); $('failButtons').hidden = s.phase !== 'failed'; }
   $('notice').hidden = !s.notice; $('notice').textContent = s.notice ?? '';

@@ -2,7 +2,7 @@
  * ページの中で実行する関数。文字列にして外から送るので、外側の変数や import を使えません。
  * 製品のページには何も残しません。
  */
-export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'shows' | 'clearData', target?: any, arg?: any): any {
+export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'focused' | 'paste' | 'shows' | 'clearData', target?: any, arg?: any): any {
   const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const shown = (el: Element): boolean => {
     const r = el.getBoundingClientRect();
@@ -28,7 +28,7 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     }
     if (tag === 'a') return el.hasAttribute('href') ? 'link' : '';
     if (/^h[1-6]$/.test(tag)) return 'heading';
-    return ({ button: 'button', summary: 'button', textarea: 'textbox', select: 'combobox', option: 'option', ul: 'list', ol: 'list', li: 'listitem', img: 'img', dialog: 'dialog', nav: 'navigation', main: 'main', table: 'table', tr: 'row', td: 'cell', th: 'columnheader', progress: 'progressbar' } as Record<string, string>)[tag] ?? '';
+    return ({ button: 'button', summary: 'button', textarea: 'textbox', select: 'combobox', option: 'option', ul: 'list', ol: 'list', li: 'listitem', img: 'img', dialog: 'dialog', nav: 'navigation', main: 'main', table: 'table', tr: 'row', td: 'cell', th: 'columnheader', progress: 'progressbar', iframe: 'iframe' } as Record<string, string>)[tag] ?? '';
   };
   const labelOf = (el: any): string => {
     const ids = el.getAttribute('aria-labelledby');
@@ -48,15 +48,17 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
   };
   // 見た目を差し替えたチェックボックスなどは、本体が見えないので、ラベルの位置を使う
   const boxOf = (el: any): Element | null => shown(el) ? el : ([...(el.labels ?? [])].find(shown) as Element) ?? null;
-  const prefer = (els: Element[], get: (e: Element) => string, want: string) => {
+  const prefer = (els: Element[], get: (e: Element) => string, want: string, only = false) => {
     const w = norm(want); const exact = els.filter((e) => get(e) === w);
-    return exact.length ? exact : els.filter((e) => get(e).includes(w));
+    return exact.length || only ? exact : els.filter((e) => get(e).includes(w));
   };
-  const byText = (els: Element[], want: string) => {
-    const w = norm(want);
+  const byText = (els: Element[], want: string, only = false) => {
+    const w = norm(want); const plain = (e: any) => norm(e.innerText ?? e.textContent);
     const has = (e: any) => norm(e.textContent).includes(w) || norm(e.innerText).includes(w) || (e.shadowRoot && norm(e.shadowRoot.textContent).includes(w));
     const hit = els.filter((e) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(e.tagName) && has(e));
-    return hit.filter((e) => !kids(e).some((k) => hit.includes(k)) && norm((e as any).innerText ?? e.textContent).includes(w));
+    // 全体の一致では、一致したもののうち内側のものを選ぶ
+    if (only) { const same = hit.filter((e) => plain(e) === w); return same.filter((e) => !kids(e).some((k) => same.includes(k))); }
+    return hit.filter((e) => !kids(e).some((k) => hit.includes(k)) && plain(e).includes(w));
   };
   const query = (t: any): Element[] => {
     let roots: any[] = [document];
@@ -73,11 +75,11 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     if (t.role) els = els.filter((e) => roleOf(e) === t.role);
     if (t.label !== undefined) {
       const fields = els.filter((e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || (e as any).isContentEditable || ['textbox', 'combobox', 'searchbox', 'checkbox', 'radio', 'switch'].includes(roleOf(e)));
-      const l = prefer(fields, labelOf, t.label);
-      els = l.length ? l : prefer(fields, (e) => norm(e.getAttribute('placeholder')), t.label);
+      const l = prefer(fields, labelOf, t.label, t.exact);
+      els = l.length ? l : prefer(fields, (e) => norm(e.getAttribute('placeholder')), t.label, t.exact);
     }
-    if (t.name !== undefined) els = prefer(els, nameOf, t.name);
-    if (t.text !== undefined) els = t.role || t.css || t.testId ? els.filter((e) => norm((e as any).innerText ?? e.textContent).includes(norm(t.text))) : byText(els, t.text);
+    if (t.name !== undefined) els = prefer(els, nameOf, t.name, t.exact);
+    if (t.text !== undefined) els = t.role || t.css || t.testId ? els.filter((e) => { const s = norm((e as any).innerText ?? e.textContent), w = norm(t.text); return t.exact ? s === w : s.includes(w); }) : byText(els, t.text, t.exact);
     return t.nth !== undefined ? els.slice(t.nth, t.nth + 1) : els;
   };
   const setValue = (el: any, value: string) => {
@@ -90,8 +92,19 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
+  const active = (): any => { let a: any = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a; };
+  if (op === 'focused') { const a = active(); return a && (a.isContentEditable || (/^(INPUT|TEXTAREA)$/.test(a.tagName) && !['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'range', 'color', 'file'].includes(a.type))) ? { secret: a.type === 'password' } : null; }
+  if (op === 'paste') {
+    const data = new DataTransfer(); if (arg.text !== undefined) data.setData('text/plain', arg.text);
+    for (const f of arg.files) data.items.add(new File([Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
+    const a = active() ?? document.body;
+    const go = a.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true, composed: true }));
+    // 製品が自分で受け取らなければ、ブラウザが普段するように文字を入れる
+    if (go && arg.text !== undefined) document.execCommand('insertText', false, arg.text);
+    return true;
+  }
   if (op === 'clearFocused') {
-    let a: any = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    const a = active();
     if (!a || !(a.isContentEditable || 'value' in a)) return false;
     if (a.isContentEditable ? a.textContent : a.value) setValue(a, '');
     return true;

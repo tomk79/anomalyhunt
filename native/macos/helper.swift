@@ -132,7 +132,29 @@ func perform(_ r: [String: Any]) throws -> Any? {
     var hit: AXUIElement?; AXUIElementCopyElementAtPosition(app, Float(at.x), Float(at.y), &hit)
     for _ in 0..<60 { guard let e = hit else { return false }; if mine.contains(where: { CFEqual($0, e) }) { return true }; hit = get(e, "AXParent").map { $0 as! AXUIElement } }
     return false
-  case "tap": try check(at); let right = r["right"] as? Bool ?? false; restoring { mouse(.mouseMoved, at); usleep(40_000); mouse(right ? .rightMouseDown : .leftMouseDown, at); usleep(60_000); mouse(right ? .rightMouseUp : .leftMouseUp, at) }; return nil
+  case "tap": try check(at); let right = r["right"] as? Bool ?? false; restoring { mouse(.mouseMoved, at); usleep(40_000); for n in 1...max(1, r["clicks"] as? Int ?? 1) { mouse(right ? .rightMouseDown : .leftMouseDown, at, n); usleep(60_000); mouse(right ? .rightMouseUp : .leftMouseUp, at, n); usleep(40_000) } }; return nil
+  case "hover": // 重ねている間だけ現れるものを見せるので、カーソルは戻さない
+    try check(at); let from = CGEvent(source: nil)?.location ?? at
+    for i in 1...12 { let k = CGFloat(i) / 12; mouse(.mouseMoved, CGPoint(x: from.x + (at.x - from.x) * k, y: from.y + (at.y - from.y) * k)); usleep(12_000) }; return nil
+  case "cursor": let was = CGEvent(source: nil)?.location ?? .zero; CGWarpMouseCursorPosition(at); return [was.x, was.y]
+  case "path": // 押したまま、点を順に通る
+    var points = (r["points"] as? [[Double]] ?? []).map { CGPoint(x: $0[0], y: $0[1]) }; let fast = r["fast"] as? Bool ?? false; guard points.count > 1 else { throw Failure("点は2つ以上要ります") }
+    // 画面の外でボタンを離すと、アプリに届かない。始めた画面の端で止める
+    var id = CGDirectDisplayID(), found: UInt32 = 0; CGGetDisplaysWithPoint(points[0], 1, &id, &found)
+    if found > 0 { let s = CGDisplayBounds(id).insetBy(dx: 2, dy: 2); points = points.map { CGPoint(x: min(max($0.x, s.minX), s.maxX), y: min(max($0.y, s.minY), s.maxY)) } }
+    for p in fast ? [points[0]] : points { try check(p) } // 払う動きは、ウィンドウの外で終わってもよい
+    restoring { var from = points[0]; mouse(.leftMouseDown, from); if !fast { usleep(100_000) }
+      for to in points.dropFirst() { for i in 1...12 { let k = CGFloat(i) / 12; mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k)); usleep(fast ? 8_000 : 14_000) }; from = to }
+      mouse(.leftMouseUp, from) }; return nil
+  case "bounds": // 手前のウィンドウの位置と大きさ。set があれば、変えてから答える
+    let front = get(app, "AXFocusedWindow") ?? get(app, "AXMainWindow") ?? (get(app, "AXWindows") as? [AXUIElement])?.first
+    guard let front else { throw Failure("アプリのウィンドウがありません") }; let w = front as! AXUIElement
+    if let s = r["set"] as? [String: Double] {
+      var p = CGPoint(x: s["x"] ?? 0, y: s["y"] ?? 0), size = CGSize(width: s["width"] ?? 0, height: s["height"] ?? 0)
+      // 画面の端では、大きさを変える間に押し戻されることがあるので、位置を後からもう一度決める
+      for _ in 0..<2 { AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!); AXUIElementSetAttributeValue(w, "AXSize" as CFString, AXValueCreate(.cgSize, &size)!) }
+    }
+    let f = frame(w); return [f.minX, f.minY, f.width, f.height]
   case "press": try check(at); restoring { mouse(.leftMouseDown, at); usleep(UInt32((r["seconds"] as? Double ?? 1) * 1_000_000)); mouse(.leftMouseUp, at) }; return nil
   case "drag": try check(at); try check(to); restoring { mouse(.leftMouseDown, at); usleep(150_000); for i in 1...30 { let k = CGFloat(i) / 30; mouse(.leftMouseDragged, CGPoint(x: at.x + (to.x - at.x) * k, y: at.y + (to.y - at.y) * k)); usleep(15_000) }; usleep(150_000); mouse(.leftMouseUp, to) }; return nil
   case "scroll": try check(at); restoring { mouse(.mouseMoved, at); for _ in 0..<12 { let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32((r["dy"] as? Double ?? 0) / 12), wheel2: Int32((r["dx"] as? Double ?? 0) / 12), wheel3: 0); e?.location = at; e?.post(tap: .cghidEventTap); usleep(16_000) } }; return nil

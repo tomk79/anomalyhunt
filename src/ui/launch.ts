@@ -3,15 +3,25 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import type { Rect } from '../types.js';
 import type { Command, PanelState, UiPort } from '../session.js';
-import { AbortError } from '../core/errors.js';
+import { AbortError, messageOf } from '../core/errors.js';
+import { electronBinary } from '../surfaces/electron.js';
 
 export interface Ui extends UiPort { onCommand(f: (c: Command) => void): void; closed: Promise<void>; close(): void }
 
-/** 操作パネルと枠を受け持つ Electron を、別のプロセスで起動します。 */
-export async function launchUi(): Promise<Ui> {
-  const require = createRequire(import.meta.url);
+/** パネルに使う Electron の本体。設定に書かれていなければ、一緒に入っているものを使います */
+export async function panelElectron(dir: string, given?: string): Promise<string> {
+  if (given) return electronBinary(dir, given);
   // 初回は、ここで Electron 本体のダウンロードが走ることがある
-  const electron = require('electron') as unknown as string;
+  try { return createRequire(import.meta.url)('electron') as string; }
+  catch (e) { throw new AbortError('操作パネルに使う Electron が見つかりません', ['プロジェクトに electron（28 以降）を入れてください: npm install -D electron', '別の場所にあるものを使うときは、設定の electron に、本体の場所（Electron.app か実行ファイル）を書いてください', messageOf(e).split('\n')[0]], 'preflight'); }
+}
+/** 画面を出さない実行の、パネルの代わり */
+export function noUi(): Ui {
+  let done = () => {}; const closed = new Promise<void>((r) => { done = r; });
+  return { area: () => ({ x: 0, y: 30, width: 1280, height: 900 }), state: () => {}, frame: () => {}, onCommand: () => {}, closed, close: () => done() };
+}
+/** 操作パネルと枠を受け持つ Electron を、別のプロセスで起動します。 */
+export async function launchUi(electron: string): Promise<Ui> {
   const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
   const extra = process.env.ANOMALYHUNT_UI_ARGS?.split(' ').filter(Boolean) ?? [];
   const child = spawn(electron, [...extra, fileURLToPath(new URL('./main.js', import.meta.url))], { env, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });

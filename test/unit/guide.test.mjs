@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer, request } from 'node:http';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
@@ -52,4 +54,30 @@ test('doctor は、設定がなければ全部の表示方法を、あれば使�
   // シナリオを書く前でも、設定に書いた表示方法を確かめられる
   await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), CONFIG);
   const ok = await run(['ios']); assert.deepEqual(ok.seen, ['pc', 'mobile']); assert.equal(ok.code, 0); assert.doesNotMatch(ok.out, /次にすること/); assert.equal((await run(['mobile'])).code, 1);
+});
+test('実行のオプションの誤りは、画面を開く前に知らせる', async () => {
+  const bad = async (re, ...args) => { const r = await cli(ROOT, ...args, '--config', 'sample/anomalyhunt.config.mjs'); assert.equal(r.code, 1); assert.match(r.stderr, re); };
+  await Promise.all([bad(/--headless には、実行する対象/, '--headless'), bad(/--speed の「3」は使えません[^]*0\.5・1・2・4・max/, 'all', '--speed', '3'), bad(/99/, '99', '--headless')]);
+});
+test('操作パネルに使う Electron がなければ、doctor が失敗として知らせる', async (t) => {
+  const run = async (config) => { const dir = await tempDir(t), bad = []; await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), config); const code = await runDoctor(undefined, { cwd: dir, preflight: async () => {}, log: () => {}, problem: (_e, p) => bad.push(p) }); return { code, bad }; };
+  assert.deepEqual(await run(CONFIG), { code: 0, bad: [] }); assert.deepEqual(await run(CONFIG.replace("name:'x'", "name:'x',electron:'./ない'")), { code: 1, bad: ['× 操作パネル: '] });
+});
+test('手順書の中継サーバーは、書いてあるとおりに動く', async (t) => {
+  const dir = await tempDir(t), code = (await readFile(path.join(ROOT, 'guide', 'recipes.md'), 'utf8')).match(/```js\n(import http[^]*?)```/)[1]; await writeFile(path.join(dir, 'gateway.mjs'), code);
+  const page = '<!doctype html><html><head><title>x</title></head><body>本文</body></html>', free = async () => { const s = createServer().listen(0, '127.0.0.1'); await once(s, 'listening'); const { port } = s.address(); s.close(); return port; };
+  const app = createServer(async (q, r) => { if (q.url === '/') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end(page); } let b = ''; for await (const d of q) b += d; r.writeHead(200, { 'content-type': 'text/plain' }); r.end(`本物 ${q.method} ${b}`); });
+  app.on('upgrade', (_q, s) => { s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n'); s.pipe(s); }); app.listen(0, '127.0.0.1'); await once(app, 'listening');
+  const port = await free(), child = spawn(process.execPath, [path.join(dir, 'gateway.mjs')], { env: { ...process.env, GATEWAY_PORT: port, UPSTREAM: `http://127.0.0.1:${app.address().port}` }, stdio: ['ignore', 'ignore', 'inherit'] }); t.after(() => { child.kill(); app.close(); app.closeAllConnections(); });
+  const at = (p, o) => fetch(`http://127.0.0.1:${port}${p}`, o), text = async (p, o) => (await at(p, o)).text(), out = (u) => `/__out/${encodeURIComponent(u)}`, rules = (r) => at('/__rules', { method: 'POST', body: JSON.stringify(r) });
+  for (const until = Date.now() + 10_000; !await at('/').then(() => true, () => false);) { assert.ok(Date.now() < until, '起動しない'); await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(await text('/'), page.replace('<head>', '<head><script src="/__init.js"></script>')); assert.equal(await text('/api/a', { method: 'POST', body: 'あ' }), '本物 POST あ');
+  await rules({ stubs: { '/api/a': { json: { v: 1 } }, 'https://a.example/x': { status: 500, json: { v: 2 } }, 'https://b.example/': 'abort' }, init: 'window.first = 1' });
+  assert.equal(await text('/api/a?q'), '{"v":1}'); const x = await at(out('https://a.example/x?q=1')); assert.deepEqual([x.status, await x.json()], [500, { v: 2 }]); await assert.rejects(at(out('https://b.example/y'))); assert.equal((await at(out('https://c.example/'))).status, 599);
+  // ページの中で動く部分。外部だけを向け直す
+  const seen = [], origin = 'http://127.0.0.1:1'; class X { open(_m, u) { seen.push(u); } } const w = { fetch: (u) => { seen.push(u); } };
+  new Function('window', 'location', 'XMLHttpRequest', 'Request', await text('/__init.js'))(w, { href: `${origin}/`, origin }, X, class {}); assert.equal(w.first, 1);
+  w.fetch('/api'); w.fetch('https://a.example/x'); new X().open('GET', 'https://b.example/'); new X().open('GET', 'blob:http://127.0.0.1:1/z'); assert.deepEqual(seen, ['/api', out('https://a.example/x'), out('https://b.example/'), 'blob:http://127.0.0.1:1/z']);
+  await rules({}); assert.equal(await text('/api/a'), '本物 GET ');
+  const echo = await new Promise((ok, ng) => { const q = request({ port, host: '127.0.0.1', path: '/hmr', headers: { connection: 'Upgrade', upgrade: 'x' } }); q.on('upgrade', (_r, s) => { s.once('data', (d) => { s.destroy(); ok(String(d)); }); s.write('ping'); }); q.on('error', ng); q.end(); }); assert.equal(echo, 'ping');
 });

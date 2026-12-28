@@ -2,10 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="jp.tomk79.anomalyhunt.fixture" android:versionCode="1">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-  <application android:label="Fixture" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+  <application android:debuggable="true" android:label="Fixture" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTop">
       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
       <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="ahfixture" /></intent-filter>
     </activity>
+    <receiver android:name=".Widget" android:label="押した数" android:exported="true">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
+    </receiver>
   </application>
 </manifest>

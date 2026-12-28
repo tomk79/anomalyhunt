@@ -86,12 +86,31 @@ public class Server extends Instrumentation {
       case "tap": gesture(x, y, x, y, 60, 0); return null;
       case "press": gesture(x, y, x, y, (long) (r.optDouble("seconds", 1) * 1000), 0); return null;
       case "drag": gesture(x, y, (float) r.getDouble("toX"), (float) r.getDouble("toY"), (long) (r.optDouble("seconds", 0.4) * 1000), (long) (r.optDouble("hold", 0) * 1000)); return null;
+      case "doubleTap": gesture(x, y, x, y, 40, 0); SystemClock.sleep(80); gesture(x, y, x, y, 40, 0); return null;
+      case "path": { // 指を付けたまま、点を順に通る。seconds は、点から点までの時間
+        JSONArray p = r.getJSONArray("points"); long ms = (long) (r.optDouble("seconds", 0.25) * 1000), t = SystemClock.uptimeMillis();
+        float ax = (float) p.getJSONArray(0).getDouble(0), ay = (float) p.getJSONArray(0).getDouble(1); send(t, MotionEvent.ACTION_DOWN, ax, ay);
+        for (int i = 1; i < p.length(); i++) {
+          float bx = (float) p.getJSONArray(i).getDouble(0), by = (float) p.getJSONArray(i).getDouble(1);
+          for (long s = SystemClock.uptimeMillis(), d; (d = SystemClock.uptimeMillis() - s) < ms; SystemClock.sleep(12)) send(t, MotionEvent.ACTION_MOVE, ax + (bx - ax) * d / ms, ay + (by - ay) * d / ms);
+          send(t, MotionEvent.ACTION_MOVE, bx, by); ax = bx; ay = by;
+        }
+        send(t, MotionEvent.ACTION_UP, ax, ay); return null; // 払う動きの勢いを残すため、止めずに離す
+      }
       case "text": {
         // キー入力では日本語を送れないので、いまの欄の中身を1文字ずつ伸ばす
         AccessibilityNodeInfo f = editing(); for (int i = 0; i < 20 && f == null; i++) { SystemClock.sleep(100); f = editing(); }
         if (f == null) return false;
         Bundle b = new Bundle(); b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, r.getString("text"));
         return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+      }
+      case "insert": { // 操作役のキーボードから、いまの位置に入れる。替えた直後は、まだ欄とつながっていない
+        for (int i = 0; i < 40; i++) {
+          boolean[] done = new boolean[1]; String text = r.getString("text");
+          runOnMainSync(() -> { android.view.inputmethod.InputConnection c = Keyboard.editor(); done[0] = c != null && c.commitText(text, 1); });
+          if (done[0]) return true; SystemClock.sleep(100);
+        }
+        return false;
       }
       case "key": {
         int code = KeyEvent.keyCodeFromString("KEYCODE_" + r.getString("key")); if (code == KeyEvent.KEYCODE_UNKNOWN) throw new IllegalArgumentException("知らないキーです: " + r.getString("key"));

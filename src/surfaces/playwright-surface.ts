@@ -1,0 +1,158 @@
+import type { BrowserContext, CDPSession, Dialog, ElementHandle, Frame, Page, Route as Request } from 'playwright-core';
+import type { Route } from '../types.js';
+import { BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
+import { lifted, offsetIn, pick, split } from './frames.js';
+import { inPage } from './in-page.js';
+import type { Found, Point } from './surface.js';
+import { WebSurface } from './web-surface.js';
+
+/** 決めておいた答えで閉じる前に、人がダイアログを見られるようにする間 */
+const DIALOG_MS = 800;
+/** ページの切り替え中で、答えられなかったことを示すエラー */
+const moving = (e: unknown) => /context was destroyed|Cannot find context|has been closed|Frame was detached/.test(messageOf(e));
+
+/** Playwright で動かす画面（Chrome と Electron）に共通の部分。マウスの動き、iframe、ページのダイアログ、ファイルの受け渡し */
+export abstract class PlaywrightSurface extends WebSurface {
+  /** いま操作するページ */
+  protected abstract page(): Promise<Page>;
+  /** 指で操作する画面か */
+  protected get touch(): boolean { return false; }
+  protected unsupported?: string;
+  private answers: (boolean | string)[] = [];
+  dialogTexts: string[] = [];
+  private sessions = new WeakMap<Page, Promise<CDPSession>>();
+
+  protected session(page: Page) { let s = this.sessions.get(page); if (!s) this.sessions.set(page, s = page.context().newCDPSession(page)); return s; }
+  protected guard() { if (this.unsupported) { const m = this.unsupported; this.unsupported = undefined; throw new CheckError(m); } }
+
+  // ---- ページのダイアログ（alert・confirm・prompt）
+  protected watchDialogs(p: Page) {
+    p.on('dialog', (d) => {
+      if (d.type() === 'beforeunload') return void d.accept().catch(() => {});
+      const answer = this.answers.shift();
+      if (answer === undefined) { this.unsupported = `画面の中のダイアログ（${d.type()}）「${d.message()}」が開きました（答えが決まっていないため、閉じました。先に t.answerDialog で答えを決めてください）`; return void this.closeDialog(d, false).catch(() => {}); }
+      this.dialogTexts.push(d.message());
+      void delay(DIALOG_MS).then(() => this.closeDialog(d, answer)).catch(() => {});
+    });
+  }
+  protected async closeDialog(d: Dialog, answer: boolean | string) { if (answer === false) await d.dismiss(); else await d.accept(typeof answer === 'string' ? answer : undefined); }
+  answerDialog(answer: boolean | string) { this.answers.push(answer); }
+  protected forgetDialogs() { this.unsupported = undefined; this.answers = []; this.dialogTexts = []; }
+  async settle() {
+    const left = this.answers.length; this.answers = []; this.dialogTexts = []; this.guard();
+    if (left) throw new CheckError(`t.answerDialog で答えを決めたダイアログが、${left} 個開きませんでした`);
+  }
+
+  // ---- ページの中で動かす関数と、iframe
+  private async run(frame: Frame, args: Parameters<typeof inPage>) { return frame.evaluate(`(${inPage})(...${JSON.stringify(args)})`).catch((e) => { throw moving(e) ? new BusyError() : e; }) as Promise<any>; }
+  protected async runInPage(args: Parameters<typeof inPage>) {
+    this.guard(); const page = await this.page(); const [op, target, arg] = args;
+    if (op === 'clearFocused' || op === 'focused' || op === 'paste') return this.run(await this.activeFrame(page), args);
+    const { names, rest } = split(target); if (!names) return this.run(page.mainFrame(), args);
+    const at = await this.enter(page, names); if (!at) return op === 'find' ? [] : op === 'select' ? 'not-select' : false;
+    const out = await this.run(at.at(-1)!.frame, [op, rest, arg]);
+    return op === 'find' ? Promise.all((out as Found[]).map((f) => this.lift(f, at))) : out;
+  }
+  /** 名前をたどって、iframe の中へ入ります。まだなければ undefined */
+  private async enter(page: Page, names: string[]): Promise<{ frame: Frame; element: ElementHandle }[] | undefined> {
+    const out: { frame: Frame; element: ElementHandle }[] = []; let parent = page.mainFrame();
+    for (const name of names) {
+      const hits: { frame: Frame; element: ElementHandle; same: boolean }[] = [];
+      for (const frame of parent.childFrames()) {
+        const element = await frame.frameElement().catch(() => undefined); if (!element) continue;
+        const labels: unknown[] = await element.evaluate((e: any) => [e.getAttribute('title'), e.getAttribute('aria-label'), e.getAttribute('name')]).catch(() => []);
+        const same = labels.includes(name); if (same || frame.url().includes(name)) hits.push({ frame, element, same });
+      }
+      const best = pick(hits, name); if (!best) return undefined;
+      out.push(best); parent = best.frame;
+    }
+    return out;
+  }
+  /** iframe の中の位置と見え方を、いちばん外のページでのものに直します */
+  private async lift(f: Found, at: { element: ElementHandle }[]): Promise<Found> {
+    let out = f;
+    for (const { element } of at.toReversed()) {
+      out = lifted(out, await (element as ElementHandle<Element>).evaluate(offsetIn, out.rect).catch((e) => { throw moving(e) ? new BusyError() : e; }));
+    }
+    return out;
+  }
+  /** カーソルのある欄を持つフレーム */
+  private async activeFrame(page: Page): Promise<Frame> {
+    let now = page.mainFrame();
+    for (;;) {
+      let next: Frame | undefined;
+      for (const f of now.childFrames()) if (await f.frameElement().then((e) => e.evaluate((x: any) => x.getRootNode().activeElement === x)).catch(() => false)) next = f;
+      if (!next) return now; now = next;
+    }
+  }
+  async front() { await (await this.page()).bringToFront(); }
+  protected abstract contextOf(): BrowserContext;
+  async route(url: Route['url'], answer: Route['answer']) {
+    await this.contextOf().route(url, async (r: Request) => {
+      const q = r.request();
+      try {
+        const a = typeof answer === 'function' ? await answer({ url: q.url(), method: q.method(), headers: q.headers(), body: q.postData() }) : answer;
+        if (a === 'pass') return await r.continue(); if (a === 'abort') return await r.abort();
+        await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
+      } catch (e) {
+        if (/already handled|has been closed/.test(messageOf(e))) return;
+        this.unsupported = `通信の差し替えでつまずきました（${q.url()}）: ${messageOf(e).split('\n')[0]}`; await r.abort().catch(() => {});
+      }
+    });
+  }
+  async evaluate(fn: Function, arg: unknown) { this.guard(); return (await this.page()).evaluate(fn as (a: unknown) => unknown, arg); }
+
+  // ---- マウスと指
+  async tap({ x, y }: Point, signal?: AbortSignal, _found?: Found) {
+    this.guard(); const page = await this.page();
+    if (this.touch) return page.touchscreen.tap(x, y);
+    await page.mouse.move(x, y, { steps: 12 });
+    if (signal?.aborted) throw new StopError();
+    await page.mouse.click(x, y, { delay: 60 });
+  }
+  async doubleTap({ x, y }: Point, _found?: Found) {
+    this.guard(); const page = await this.page();
+    if (this.touch) { await page.touchscreen.tap(x, y); await delay(60); return page.touchscreen.tap(x, y); }
+    await page.mouse.move(x, y, { steps: 12 }); await page.mouse.dblclick(x, y, { delay: 40 });
+  }
+  async hover({ x, y }: Point) {
+    if (this.touch) throw new CheckError('指で操作する画面には、マウスを重ねる操作がありません。項目の skipOn に、実行先の名前を書いてください');
+    this.guard(); await (await this.page()).mouse.move(x, y, { steps: 12 });
+  }
+  async rightClick({ x, y }: Point) {
+    if (this.touch) throw new CheckError('指で操作する画面には、右クリックがありません。t.longPress を使うか、項目の skipOn に、実行先の名前を書いてください');
+    this.guard(); const { mouse } = await this.page(); await mouse.move(x, y, { steps: 12 }); await mouse.click(x, y, { button: 'right', delay: 60 });
+  }
+  async longPress({ x, y }: Point, seconds: number, _found?: Found) {
+    this.guard(); const page = await this.page();
+    if (this.touch) { await this.finger(page, 'touchStart', { x, y }); await delay(seconds * 1000); await this.finger(page, 'touchEnd'); return; }
+    const { mouse } = page; await mouse.move(x, y, { steps: 12 }); await mouse.down(); await delay(seconds * 1000); await mouse.up();
+  }
+  private async finger(page: Page, type: 'touchStart' | 'touchMove' | 'touchEnd', p?: Point) { await (await this.session(page)).send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] }); }
+  async drag(from: Point, to: Point) { this.guard(); const { mouse } = await this.page(); await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }
+  async trace(points: Point[], fast = false) {
+    this.guard(); const page = await this.page(); const [first, ...rest] = points; const steps = fast ? 8 : 12;
+    const move = (p: Point) => this.touch ? this.finger(page, 'touchMove', p) : page.mouse.move(p.x, p.y);
+    if (this.touch) await this.finger(page, 'touchStart', first); else { await page.mouse.move(first.x, first.y, { steps: 6 }); await page.mouse.down(); }
+    try {
+      let from = first;
+      for (const to of rest) { for (let i = 1; i <= steps; i++) { await move({ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }); await delay(fast ? 8 : 14); } from = to; }
+    } finally { if (this.touch) await this.finger(page, 'touchEnd'); else await page.mouse.up(); }
+  }
+
+  // ---- ファイル
+  async attach(point: Point, files: string[]) {
+    const page = await this.page(); const chooser = page.waitForEvent('filechooser', { timeout: 5000 }).catch(() => undefined);
+    await this.tap(point); const c = await chooser; this.guard();
+    if (!c) throw new CheckError('押しても、ファイルの選択が開きませんでした。ファイル選択欄（input type="file"）か、それを開くボタンを指してください');
+    if (files.length > 1 && !c.isMultiple()) throw new CheckError('この欄で選べるファイルは、1つだけです');
+    await c.setFiles(files);
+  }
+  /** ページの中で作ったイベントではなく、ブラウザの側から落とす。Electron の webUtils.getPathForFile でも、本当の場所が読める */
+  async dropFiles({ x, y }: Point, files: string[]) {
+    this.guard(); const s = await this.session(await this.page()); const data = { items: [], files, dragOperationsMask: 1 };
+    await s.send('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
+    for (let i = 0; i < 4; i++) { await s.send('Input.dispatchDragEvent', { type: 'dragOver', x, y, data }); await delay(120); } // 落とせる場所の見た目の変化を、人が見られるようにする
+    await s.send('Input.dispatchDragEvent', { type: 'drop', x, y, data });
+  }
+}

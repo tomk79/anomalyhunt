@@ -47,7 +47,7 @@ test('記録を閉じるとメモが残り、画面は閉じたままになる',
 test('エージェントのコマンドには、確認した依頼文だけが渡る', async (t) => {
   const { s, ui, dir } = await session(t, [fine], { config: { agent: { command: 'cat > got.txt' } }, port: 4886 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
   await s.handle({ type: 'anomaly' }); await s.handle({ type: 'draft', kind: 'agent', memo: 'm' }); await assert.rejects(readFile(path.join(dir, 'got.txt')));
-  await s.handle({ type: 'send', title: '', body: '直した依頼' }); await new Promise((r) => setTimeout(r, 500)); assert.equal(await readFile(path.join(dir, 'got.txt'), 'utf8'), '直した依頼');
+  await s.handle({ type: 'send', title: '', body: '直した依頼' }); const got = () => readFile(path.join(dir, 'got.txt'), 'utf8').catch(() => ''); for (let i = 0; i < 50 && !await got(); i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(await got(), '直した依頼');
 });
 test('後から現れたパスワード欄と、ダイアログの文言からも、値を伏せる', async (t) => {
   const surface = new FakeSurface(); delete surface.elements.欄; setTimeout(() => { surface.elements.欄 = { value: '', secret: true }; }, 900);

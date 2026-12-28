@@ -1,0 +1,2 @@
+<!doctype html><meta charset="utf-8"><title>付箋</title><h1></h1><button onclick="this.textContent='貼りました'">貼る</button><button onclick="window.close()">閉じる</button>
+<script>const n = new URLSearchParams(location.search).get('n'); document.title = `付箋 ${n}`; document.querySelector('h1').textContent = `${n} 枚目`;</script>

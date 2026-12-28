@@ -50,16 +50,22 @@ export default defineConfig({
 | `build` | アプリ | ビルドのコマンド。動く時期は[下](#ビルドのしかた) |
 | `app` | すべて | 設定の `app` の `dev` か `built`。`chrome`・`safari-ios` では必須。アプリでは、画面を開発サーバーから読む場合か、アプリが使う API サーバーも一緒に起動する場合だけ（[5.](#アプリが使うサーバーも一緒に起動する)） |
 | `env` | アプリ | アプリへ渡す環境変数。Android では、起動の Intent の文字列の extra になる |
-| `args` | `electron`・`mac-app`・`ios-app` | 起動の引数 |
+| `args` | `electron`・`mac-app`・`ios-app` | 起動の引数。アプリの場所の後ろに付く |
+| `electronArgs` | `electron`（`entry` だけ） | アプリの場所より前に置く引数。先に読み込むファイル（`['-r', './test/block-network.cjs']`）など |
+| `isolation` | `electron` | 普段のデータとの分け方。`'userData'`（既定）か `'home'`（[下](#electron-をホームごと分ける)） |
+| `tileWindows` | `electron` | `true` にすると、新しく開いたウィンドウを、ほかと重ならない場所へ動かす |
+| `browser` | `chrome` | 大きさ・タイムゾーン・配色・通信の差し替えなど（[scenarios.md](scenarios.md#項目ごとの条件)） |
 | `activity` | `android-app` | 起動する画面。普通は省く |
 | `size` | `chrome` | `pc`（既定）か `mobile` |
 | `storage` | すべて | この実行先だけの保存先。省くと、設定の `storage` |
 
 どのアプリにも、環境変数（Android では extra）`ANOMALYHUNT=1` が渡ります。
+`env`・`args`・`electronArgs`・`browser` は、項目ごとに変えられます（[scenarios.md](scenarios.md#項目ごとの条件)）。
 
 ### ビルドのしかた
 
 `build` は、`npx anomalyhunt` を起動して最初に実行するときと、パネルで実行先などの条件を変えたときに動きます。
+`--no-build` を付けると動かしません。
 **パネルを開いたままアプリのコードを直しても、同じ条件で始め直すだけでは、直す前のビルドのままです。** 直したら、コマンドを終了して起動し直します。
 `app` の `built` も同じです。
 
@@ -88,12 +94,26 @@ npx anomalyhunt emulator create   # Android：専用のエミュレーター「A
 | `ios-app`・`safari-ios` | Xcode（27.3 で確認。ほかの版は未確認）と、iOS のシミュレーター | 画面収録とシステムオーディオ録音 |
 | `android-app` | Android SDK（Platform 33 以上・Build-Tools・Emulator・システムイメージ）と JDK 11 以上 | 画面収録とシステムオーディオ録音 |
 
+- `emulator create` の後ろには、使うシステムイメージを書けます。省くと、入っている中で最も新しい版の、Google Play のないものを優先して選びます。
 - 権限は、人がシステム設定で付けます。エージェントが代わりに変えないでください。
 - 初回は、操作役の小さなプログラムをこの Mac でビルドするので、数十秒ほど余分にかかります。できたものは `.anomalyhunt/tools/` に置かれます。
 - **専用のシミュレーターとエミュレーターだけを使います。** 普段お使いのものと、実機には触れません。
 - 実行中は、Mac の画面のロックを解除しておきます。ロック中は、OS がアプリの画面を読ませないことがあります。
 - `electron` のダイアログ・メニュー・ショートカットと、`mac-app` のすべての操作は、本物のマウスとキーボードの入力として送ります。
   **実行中は、ほかのアプリを操作しないでください。** 押す場所がほかのアプリに隠れているときは、押さずに失敗にします。
+
+### Android の配布用のアプリが保存したファイルを読む
+
+`t.device.readFile` は、デバッグ用のアプリなら、どの専用エミュレーターでも使えます。
+**配布用のアプリも読むには、Google Play のないシステムイメージ**（`google_apis`）で、専用エミュレーターを作り直します。
+Google Play のあるもの（`google_apis_playstore`）は、管理者の権限を使わせないためです。
+
+1. Android Studio の SDK Manager で、「Google APIs」のシステムイメージを追加する（Apple シリコンの Mac では ARM 64 v8a）
+2. いまの専用エミュレーターを消す：`$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager delete avd -n Anomaly_Hunt`
+3. 作り直す：`npx anomalyhunt emulator create 'system-images;android-36;google_apis;arm64-v8a'`
+
+- 引き換えに、Google Play ストアのアプリは使えなくなります。Google の API（地図、サインインなど）は残ります。
+- ストアも要るときは、配布用と同じ設定で `debuggable` だけを有効にした、テスト用のビルドを別に作ります。
 
 ## 4. 動かす
 
@@ -176,20 +196,36 @@ storage: customStorage({ /* storage.md */ }),
 | 種類 | 分け方 | 確かめ方 |
 |---|---|---|
 | `electron` | `--user-data-dir` でテスト専用のフォルダを渡す | 動いているアプリの `userData` が、そのフォルダかどうか |
+| `electron` の `isolation: 'home'` | ホームフォルダを、テスト専用のものに差し替えて起動する | アプリの保存先・書類・ダウンロードなどが、すべてそのフォルダの中か。普段の保存場所のファイルが、起動の前から変わっていないか |
 | `mac-app` | ホームフォルダを、テスト専用のものに差し替えて起動する | 普段の保存場所のファイルが、起動の前から変わっていないか、開かれていないか |
 | `ios-app`・`android-app` | 専用のシミュレーターとエミュレーター | 名前と識別番号 |
 
 項目ごとに「確かめる → アプリを閉じる → 消す → 開き直す → もう一度確かめる」の順で進めます。
 **確かめられなければ、何も消さずに中止します。** 次のアプリは中止になるので、製品側の対応を利用者に相談してください。
 
-- Electron で、アプリが `app.setPath('userData', …)` を呼んでいる。`ANOMALYHUNT` があるときは呼ばないようにすると動きます。
+- Electron で、アプリが `app.setPath('userData', …)` を呼んでいる。`isolation: 'home'` にすると、製品を変えずに動かせることがあります。
 - macOS のアプリで、App Sandbox が有効になっている。外したテスト用のビルドを作ります。
 - macOS のアプリで、普段のアプリを開いたままにしている。閉じてからやり直します。
 - macOS のアプリで、普段のデータのファイルが多すぎる（5万個を超える）。別の `identifier` を付けたテスト用のビルドを作ります。
 
-`mac-app` の普段の保存場所は、`~/Library` の中の、識別子かアプリの名前が付いた場所です。**確かめるだけで、書き込みを止めるものではありません。**
+### Electron をホームごと分ける
+
+`app.setPath` で保存先を決めるアプリや、書類フォルダにも保存するアプリでは、`isolation: 'home'` を書きます。
+
+```js
+desktop: { kind: 'electron', isolation: 'home' },
+```
+
+- `prepare` と `seed` には、このホームフォルダの場所が `appDir` として渡ります。書類は `path.join(appDir, 'Documents')` です。
+  既定の `'userData'` では、`appDir` は `userData` のフォルダです。
+- macOS のキーチェーンの代わりに、その場限りのもの（`--use-mock-keychain`）を使います。`safeStorage` は動きますが、本物のキーチェーンは試せません。
+- 一時フォルダ（`temp`）は差し替えません。そこに残るデータは、項目の間で消えません。
+- 保存先を絶対パスで決めているアプリでは、確かめられずに中止します。
+- 普段の保存場所は、`package.json` の `productName` と `name` で見分けます。どちらもないと、起動せずに中止します。
+
+`mac-app` と、ホームごと分けた `electron` の普段の保存場所は、`~/Library` の中の、識別子かアプリの名前が付いた場所です。**確かめるだけで、書き込みを止めるものではありません。**
 最初の起動で書き換えられた分は、元に戻せません。別の `identifier` のビルドなら、普段のデータに届きません。
 
-> **アプリの外に保存するものは、これだけでは守れません。** サーバー、データベース、書類フォルダ、macOS のキーチェーン、
+> **アプリの外に保存するものは、これだけでは守れません。** サーバー、データベース、書類フォルダ（ホームごと分けたときを除く）、macOS のキーチェーン、
 > ほかのアプリと共有するフォルダを使うアプリでは、`appStorage` を使わず、[storage.md](storage.md) のとおりにテスト専用の接続先へ分けます。
 > アプリは、確かめる前に一度起動します。起動しただけで外へ書き込むアプリでは、接続先の指定が効くことを先にコードで確かめてください。

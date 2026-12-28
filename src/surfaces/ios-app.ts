@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { cp, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,9 +13,9 @@ import { Rpc } from '../platform/rpc.js';
 import { buildTool } from '../platform/tools.js';
 import { dedicatedDevice, freePort, showSimulator, simctl, simulatorPreflight, simulatorWindow, type Device } from './ios-simulator.js';
 import { NativeSurface } from './native-surface.js';
-import type { AppStart, Found } from './surface.js';
+import type { AppStart, Found, Outside, Point, Surface } from './surface.js';
 import { webRoles } from './ios-web.js';
-import { nest, showsInTree, textOf, webDialog, type TreeFound, type UiNode } from './tree.js';
+import { nest, openArea, showsInTree, textOf, webDialog, type TreeFound, type UiNode } from './tree.js';
 
 /** iOS は、空の欄の値として、プレースホルダーを返すことがある。区別できないものに印を付け、入力欄に順番を振る */
 export function markFields(roots: UiNode[]): UiNode[] {
@@ -29,6 +29,13 @@ export function markFields(roots: UiNode[]): UiNode[] {
 }
 /** 絵文字などは、いくつもの符号で1文字になり、1回の Backspace で消える。多く送ると、空になった後にも届く。足りない分は、読み直してから送る */
 const letters = new Intl.Segmenter('ja', { granularity: 'grapheme' });
+/** iOS は、ウィジェットの中身の位置を、ウィジェットの左上を原点にして伝える。そのまま押すと、別のアプリに当たるので、画面での位置に直す */
+export function placeWidgets(n: UiNode, dx = 0, dy = 0, up?: UiNode['rect']): UiNode {
+  const [x, y, w, h] = n.rect; if (up && !dx && !dy && !x && !y && (up[0] || up[1]) && w > 0 && Math.abs(w - up[2]) < 1 && Math.abs(h - up[3]) < 1) [dx, dy] = up;
+  return { ...n, rect: [x + dx, y + dy, w, h], children: n.children.map((c) => placeWidgets(c, dx, dy, n.rect)) };
+}
+/** ホーム画面。アイコンの長押しは、公開された機能では戻ってこないので、内部の機能で送る */
+const SPRINGBOARD = 'com.apple.springboard';
 /** 操作役の記録を置く、一時フォルダの名前の始まり */
 const RESULTS = 'anomalyhunt-ios-runner-';
 
@@ -42,7 +49,7 @@ export class IosAppSurface extends NativeSurface {
   private forget() { if (this.results) try { rmSync(this.results, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* 次に始めるときに消す */ } }
   constructor(private target: IosAppTarget, private dir: string) { super(); }
 
-  async preflight() { this.device = await simulatorPreflight(); }
+  async preflight(headless = false) { this.device = await simulatorPreflight(headless); }
   async launch(options: AppStart) {
     this.options = options; const { udid } = this.device;
     this.app = path.resolve(this.dir, this.target.path);
@@ -56,7 +63,7 @@ export class IosAppSurface extends NativeSurface {
       await run('xcodebuild', ['build-for-testing', '-project', path.join(copy, 'Runner.xcodeproj'), '-scheme', 'Runner', '-destination', 'generic/platform=iOS Simulator', '-derivedDataPath', path.join(out, 'work'), `SYMROOT=${path.join(out, 'products')}`], { timeout: 300_000, maxBuffer: 64 << 20 });
       for (const d of ['work', 'src']) await rm(path.join(out, d), { recursive: true, force: true });
     });
-    if (this.device.state !== 'Booted') { await simctl('boot', udid); this.booted = true; } await simctl('bootstatus', udid); await showSimulator(udid);
+    if (this.device.state !== 'Booted') { await simctl('boot', udid); this.booted = true; } await simctl('bootstatus', udid); if (!options.headless) await showSimulator(udid);
     await this.startRunner(tool, udid);
     await this.calibrate();
     await simctl('install', udid, this.app);
@@ -79,12 +86,13 @@ export class IosAppSurface extends NativeSurface {
       await delay(250);
     }
   }
-  private async calibrate() { await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); return { x, y, width, height, screen: [sw, sh] }; }); }
-  override async recalibrate() { if (!this.window.ready) await this.calibrate(); }
+  private async calibrate() { if (!this.options.headless) await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); return { x, y, width, height, screen: [sw, sh] }; }); }
+  override async recalibrate() { if (!this.options.headless && !this.window.ready) await this.calibrate(); }
   private ask<T = any>(op: string, args: object = {}) { return this.rpc.call<T>(op, { app: this.id, ...args }); }
 
   protected async startApp(start: string) {
-    await this.ask('launch', { env: { ...this.options.env, ...this.target.env, ANOMALYHUNT: '1' }, args: this.target.args ?? [] });
+    this.held.on = false;
+    await this.ask('launch', { env: this.envFor(this.target.env), args: this.launchOptions?.args ?? this.target.args ?? [] });
     if (start !== '/') await this.open(start);
   }
   async open(url: string) {
@@ -103,13 +111,47 @@ export class IosAppSurface extends NativeSurface {
   async halt() { await this.ask('terminate'); }
   /** 専用シミュレーターの中の、このアプリだけを入れ直す。キーチェーンは、アプリを消しても残るので別に消す */
   async clearOwnData() {
-    const { udid } = this.device;
+    const { udid } = this.device; await this.dropAdded();
     await simctl('uninstall', udid, this.id); await simctl('keychain', udid, 'reset'); await simctl('privacy', udid, 'reset', 'all', this.id).catch(() => {});
     await simctl('install', udid, this.app);
+    // 消してから入れ直すと、OS がウィジェットを見失うことがある。上書きでもう一度入れると、見つける
+    if (await access(path.join(this.app, 'PlugIns')).then(() => true, () => false)) await simctl('install', udid, this.app);
   }
-  protected async tree() { const roots = await this.inFront(() => this.ask<UiNode[]>('tree')); return markFields(roots).map((r) => nest(webRoles(r))); }
-  async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
-  async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
+  protected async tree() { const all = await this.inFront(() => this.ask<UiNode[]>('tree')), roots = this.id === SPRINGBOARD ? all.map((r) => placeWidgets(r)) : all; return markFields(roots).map((r) => nest(webRoles(r))); }
+  async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); if (this.id === SPRINGBOARD && this.held.on) await this.ask('path', { points: [[p.x, p.y]] }); else await this.ask('tap', p); }
+  /** ホーム画面を長押ししてから、ホームへ戻るまで。出ているメニューも、公開された機能では押せない（戻ってこない）。t.device.app の相手とも共有する */
+  private held = { on: false };
+  async doubleTap(p: Point) { await this.ask('doubleTap', p); }
+  /** XCUITest の公開された機能では、まっすぐにしか動かせない。折れた線だけ、内部の機能で送る（Runner.swift の Finger） */
+  async trace(points: Point[], fast = false) {
+    if (points.length > 2) { await this.ask('path', { points: points.map((p) => [p.x, p.y]) }); return; }
+    const [a, b] = points; await this.ask('drag', { ...a, toX: b.x, toY: b.y, hold: 0.02, fast });
+  }
+  /** t.device.addFile で「ファイル」に入れたもの。次の項目の始めと、終わるときに消す。写真のアプリからは、外から消せない */
+  private added: string[] = [];
+  private async dropAdded() { for (const f of this.added.splice(0)) await rm(f, { force: true }); }
+  readonly outside: Outside = {
+    home: async () => { this.held.on = false; await this.ask('home'); await delay(1000); },
+    open: async (id = this.id) => { this.held.on = false; if (!await this.ask<boolean>('activate', { app: id })) throw new CheckError(`アプリ「${id}」を手前に出せません。専用のシミュレーターに入っているかを確かめてください`); await delay(500); },
+    // 通信と位置合わせは共有し、読む相手だけを変える
+    app: (id): Surface => { const s: IosAppSurface = Object.create(this); s.id = id === 'home' ? SPRINGBOARD : id; return s; },
+    addFile: async (file) => {
+      await this.verifyIsolation(); const { udid } = this.device;
+      if (/\.(png|jpe?g|heic|gif|mp4|mov|m4v)$/i.test(file)) { await simctl('addmedia', udid, file); return; }
+      const groups = await simctl('get_app_container', udid, 'com.apple.DocumentsApp', 'groups').catch(() => ''); const place = groups.match(/^group\.com\.apple\.FileProvider\.LocalStorage\s+(.+)$/m)?.[1]?.trim();
+      if (!place) throw new CheckError('ファイルのアプリの保存場所が見つかりません。専用のシミュレーターで「ファイル」を一度開いてから、やり直してください');
+      const to = path.join(place, 'File Provider Storage', path.basename(file)); await mkdir(path.dirname(to), { recursive: true });
+      const [now, own] = [await readFile(to).catch(() => null), await readFile(file)]; if (now && !now.equals(own)) throw new CheckError(`端末に、同じ名前の別のファイル「${path.basename(file)}」がすでにあります。ファイルの名前を変えてください`);
+      await cp(file, to); this.added.push(to);
+    },
+    readFile: async (name, group) => {
+      await this.verifyIsolation(); const root = (await simctl('get_app_container', this.device.udid, this.id, group ?? 'data').catch((e) => { throw new CheckError(`アプリの保存場所を読めません（${messageOf(e).split('\n')[0]}）`); })).trim();
+      const file = path.resolve(root, name); if (!file.startsWith(`${root}/`)) throw new CheckError('アプリの保存場所の外は読めません'); return readFile(file);
+    },
+  };
+  async longPress(p: { x: number; y: number }, seconds: number) {
+    if (this.id === SPRINGBOARD) { this.held.on = true; await this.ask('path', { points: [[p.x, p.y]], hold: seconds }); } else await this.ask('press', { ...p, seconds });
+  }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y, hold: 0.6 }); }
   protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y, hold: 0.02 }); }
   /** 空かどうかを区別できないまま、文字を入れ始めた欄 */
@@ -124,14 +166,23 @@ export class IosAppSurface extends NativeSurface {
     if (was.placeholder !== text && (n.vague || v.join('').includes(was.placeholder!))) throw new CheckError('プレースホルダーと同じ値が入っているかを区別できないため、前の値を消せたかを確かめられません');
   }
   /** 同じ入力欄を読み直す。キーボードや拡大で位置は動くので、順番で見分ける */
-  private async again(was: UiNode): Promise<UiNode> {
+  private async again(was: UiNode, roots?: UiNode[]): Promise<UiNode> {
     let hit: UiNode | undefined; const go = (n: UiNode) => { if (n.order && n.order.join() === was.order?.join() && !!n.secret === !!was.secret && n.id === was.id) hit = n; n.children.forEach(go); };
-    (await this.tree()).forEach(go); if (!hit) throw new CheckError('入力欄の、前の値が消えたかを確かめられませんでした'); return hit;
+    (roots ?? await this.tree()).forEach(go); if (!hit) throw new CheckError('入力欄の、前の値が消えたかを確かめられませんでした'); return hit;
+  }
+  /** 欄の位置と、見えている下の端。キーボードが出ると欄は少し遅れて上へ動くので、落ち着くまで待つ。待たずに押すと、キーボードの下にある音声入力のキーに当たる */
+  private async place(was: UiNode): Promise<{ n: UiNode; bottom: number }> {
+    for (let last = '', end = Date.now() + 4000; ; await delay(100)) {
+      const roots = await this.tree(), n = await this.again(was, roots); const [, top, , height] = openArea(roots), bottom = top + height, now = `${n.rect}/${bottom}`;
+      const open = Math.min(n.rect[1] + n.rect[3], bottom) - n.rect[1]; if (now === last && open > 8) return { n, bottom };
+      if (Date.now() > end) throw new CheckError('入力欄がキーボードに隠れたままなので、前の値を消せません'); last = now;
+    }
   }
   /** 欄を空にします。金額の欄の「0」のように、空にならない作りの欄では、それ以上減らなくなるまで消します */
   private async erase(n: UiNode) {
     for (let last = ''; n.value && n.value !== last;) {
-      last = n.value; const [x, y, w, h] = n.rect; await this.ask('tap', { x: x + w - 6, y: y + h - Math.min(10, h / 2) });
+      last = n.value; const at = await this.place(n); n = at.n; const [x, y, w, h] = n.rect;
+      await this.ask('tap', { x: x + w - 6, y: Math.min(y + h - Math.min(10, h / 2), at.bottom - 4) });
       await this.ask('clear', { count: [...letters.segment(last)].length }); n = await this.again(n);
     }
     if (n.secret && n.value) throw new CheckError('パスワード欄の、前の値を消せませんでした');
@@ -159,6 +210,7 @@ export class IosAppSurface extends NativeSurface {
   async close() {
     this.window.stop(); process.off('exit', this.kill);
     if (this.rpc?.alive) await this.ask('terminate').catch((e) => messageOf(e));
+    await this.dropAdded().catch(() => {});
     this.socket?.end(); const r = this.runner;
     if (r && r.exitCode === null) { for (let i = 0; i < 50 && r.exitCode === null; i++) await delay(100); if (r.exitCode === null) { r.kill('SIGKILL'); await delay(300); } }
     this.forget();

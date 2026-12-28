@@ -1,26 +1,37 @@
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright-core';
-import type { Rect } from '../types.js';
-import { AbortError, BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
-import type { inPage } from './in-page.js';
-import { inPage as inPageFn } from './in-page.js';
-import { WebSurface } from './web-surface.js';
+import type { BrowserOptions, Rect, WindowBounds } from '../types.js';
+import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
+import { PlaywrightSurface } from './playwright-surface.js';
+import type { AppStart } from './surface.js';
 
 const MOBILE = { width: 390, height: 844 };
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
 /** Chrome のウィンドウは、これより狭くできない */
 const MIN_WINDOW_WIDTH = 500;
 
+/** ページの中で動かす関数の、そのまま呼べる書き方。「init() {…}」のような短い書き方も直す。動かないものを黙って渡さない */
+export function sourceOf(fn: Function): string {
+  const text = String(fn); const fits = [text, text.replace(/^(async\s+)?/, '$1function ')].find((s) => { try { new Function(`return (${s})`); return true; } catch { return false; } });
+  if (!fits) throw new AbortError('書かれた関数を、ページの中で動かせません', ['() => { … } の形で、関数をその場に書いてください']); return fits;
+}
 /** Chrome の PC 表示とモバイル表示。毎回、使い捨ての一時プロファイルで起動します。 */
-export class ChromiumSurface extends WebSurface {
+export class ChromiumSurface extends PlaywrightSurface {
   private browser?: Browser;
   private context?: BrowserContext;
-  private page!: Page;
+  private tab!: Page;
   private cdp!: CDPSession;
   private windowId = 0;
   private inset = { x: 0, y: 0 };
-  private unsupported?: string;
+  private area!: Rect;
+  private opened?: BrowserOptions;
+  private scripts: string[] = [];
+  /** 大きさを、ウィンドウとは別に決めているか */
+  private sized = false;
 
   constructor(readonly view: 'pc' | 'mobile') { super(); }
+  protected override get touch() { return this.view === 'mobile'; }
+  protected async page() { return this.tab; }
+  protected contextOf() { return this.context!; }
 
   private async start(extra: { headless: boolean; args?: string[] }): Promise<Browser> {
     const errors: string[] = [];
@@ -33,41 +44,72 @@ export class ChromiumSurface extends WebSurface {
 
   async preflight() { await (await this.start({ headless: true })).close(); }
 
-  async launch({ url, area }: { url: string; area: Rect }) {
-    this.appUrl = url;
-    const mobile = this.view === 'mobile';
-    this.browser = await this.start({ headless: false, args: [`--window-position=${area.x},${area.y}`, `--window-size=${Math.min(1280, area.width)},${area.height}`, '--disable-save-password-bubble', '--disable-features=Translate'] });
-    this.context = await this.browser.newContext({ viewport: null, locale: 'ja-JP', ...(mobile ? { hasTouch: true, userAgent: MOBILE_UA } : {}) });
-    this.page = await this.context.newPage();
-    this.cdp = await this.context.newCDPSession(this.page);
+  async launch({ url, area, headless = false }: Pick<AppStart, 'url' | 'area' | 'headless'>) {
+    this.appUrl = url; this.area = area;
+    this.browser = await this.start({ headless, args: [`--window-position=${area.x},${area.y}`, `--window-size=${Math.min(1280, area.width)},${area.height}`, '--disable-save-password-bubble', '--disable-features=Translate'] });
+    this.context = await this.browser.newContext({ viewport: null, locale: 'ja-JP', ...(this.touch ? { hasTouch: true, userAgent: MOBILE_UA } : {}) });
+    this.tab = await this.context.newPage();
+    this.cdp = await this.session(this.tab);
+    await this.cdp.send('Page.enable'); // 有効にしておかないと、ページを開く前の処理が動かない
     ({ windowId: this.windowId } = await this.cdp.send('Browser.getWindowForTarget'));
     // 表示の大きさを差し替える前に、ツールバーの高さを測る
     let last = '';
     for (let i = 0; i < 20; i++) {
-      const [ow, oh, iw, ih] = await this.page.evaluate(() => [outerWidth, outerHeight, innerWidth, innerHeight]);
+      const [ow, oh, iw, ih] = await this.tab.evaluate(() => [outerWidth, outerHeight, innerWidth, innerHeight]);
       this.inset = { x: (ow - iw) / 2, y: oh - ih };
       const now = JSON.stringify(this.inset);
-      if (now === last && ih > 0 && oh > ih) break;
+      if (now === last && ih > 0 && (headless || oh > ih)) break;
       last = now; await delay(100);
     }
-    const w = mobile ? MIN_WINDOW_WIDTH : Math.min(1280, area.width);
-    const h = mobile ? Math.min(MOBILE.height + this.inset.y, area.height) : Math.min(900 + this.inset.y, area.height);
-    const left = area.x + Math.max(0, Math.round((area.width - w) / 2));
-    await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left, top: area.y, width: w, height: h } });
-    if (mobile) await this.cdp.send('Emulation.setDeviceMetricsOverride', { width: MOBILE.width, height: h - this.inset.y, deviceScaleFactor: 0, mobile: true });
-    this.page.on('dialog', (d) => { if (d.type() === 'beforeunload') return void d.accept().catch(() => {}); this.unsupported = `ブラウザのダイアログ「${d.message()}」が開きました（この版では操作できないため、閉じました）`; void d.dismiss().catch(() => {}); });
-    this.context.on('page', (p) => { this.unsupported = '新しいタブが開きました（この版では操作できないため、閉じました）'; void p.close().then(() => this.page.bringToFront()).catch(() => {}); });
-    await this.page.bringToFront();
+    await this.resize();
+    this.watchDialogs(this.tab);
+    this.context.on('page', (p) => { this.unsupported = '新しいタブが開きました（この版では操作できないため、閉じました）'; void p.close().then(() => this.tab.bringToFront()).catch(() => {}); });
+    await this.tab.bringToFront();
   }
+  /** 表示領域の大きさに合わせて、ウィンドウを置きます。省くと、既定の大きさです */
+  private async resize(want = this.opened?.viewport) {
+    const { area, inset, touch } = this; const base = touch ? MOBILE : { width: Math.min(1280, area.width), height: 900 };
+    const view = want ?? { width: base.width, height: Math.min(base.height, area.height - inset.y) };
+    // ウィンドウは、狭すぎる大きさや、画面に収まらない大きさにはできない。中の表示の大きさだけを、頼まれたとおりにする
+    const width = Math.min(area.width, Math.max(MIN_WINDOW_WIDTH, view.width + inset.x * 2)), height = Math.min(area.height, view.height + inset.y);
+    const left = area.x + Math.max(0, Math.round((area.width - width) / 2));
+    await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left, top: area.y, width, height } });
+    await this.emulate(touch || !!want ? view : undefined);
+  }
+  private async emulate(view?: { width: number; height: number }) {
+    if (view) await this.cdp.send('Emulation.setDeviceMetricsOverride', { ...view, deviceScaleFactor: 0, mobile: this.touch }); else if (this.sized) await this.cdp.send('Emulation.clearDeviceMetricsOverride');
+    this.sized = !!view;
+  }
+  async setArea(area: Rect) { if (JSON.stringify(area) === JSON.stringify(this.area)) return; this.area = area; await this.resize(); }
 
-  private guard() {
-    if (this.page.isClosed()) throw new CheckError('ブラウザのウィンドウが閉じられました');
-    if (this.unsupported) { const m = this.unsupported; this.unsupported = undefined; throw new CheckError(m); }
+  protected override guard() {
+    if (this.tab.isClosed()) throw new CheckError('ブラウザのウィンドウが閉じられました');
+    super.guard();
   }
-  async settle() { this.guard(); }
-  protected async runInPage(args: Parameters<typeof inPage>) {
-    this.guard();
-    return this.page.evaluate(`(${inPageFn})(...${JSON.stringify(args)})`).catch((e) => { throw /context was destroyed|Cannot find context/.test(messageOf(e)) ? new BusyError() : e; });
+  /** ページを開く前にそろえます。前の項目の分は、いつも外してから始めます */
+  async arrange(options: BrowserOptions = {}) {
+    const { cdp } = this; const before = this.opened?.viewport; this.opened = options;
+    await this.context!.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const identifier of this.scripts.splice(0)) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    // 重ねて指定すると断られるので、いったん外す
+    await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+    if (options.timezone) await cdp.send('Emulation.setTimezoneOverride', { timezoneId: options.timezone }).catch(() => { throw new AbortError(`browser.timezone の「${options.timezone}」は使えません`, ["'Asia/Tokyo' のような名前で書いてください"]); });
+    await this.tab.emulateMedia({ colorScheme: options.colorScheme ?? null });
+    if (options.init) this.scripts.push((await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${sourceOf(options.init)})()` })).identifier);
+    for (const r of [...options.routes ?? []].reverse()) await this.route(r.url, r.answer); // 後から足したものが優先されるので、逆の順に足す
+    if (JSON.stringify(before) !== JSON.stringify(options.viewport) || this.moved) { this.moved = false; await this.resize(); }
+  }
+  /** シナリオの途中で、ウィンドウを動かしたか */
+  private moved = false;
+  async bounds(): Promise<WindowBounds> {
+    const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });
+    const [width, height] = await this.tab.evaluate(() => [innerWidth, innerHeight]); return { x: b.left ?? 0, y: b.top ?? 0, width, height };
+  }
+  async setBounds(want: Partial<WindowBounds>) {
+    this.guard(); this.moved = true; const now = await this.bounds(); const view = { width: want.width ?? now.width, height: want.height ?? now.height };
+    const size = want.width !== undefined || want.height !== undefined;
+    await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left: want.x ?? now.x, top: want.y ?? now.y, ...(size ? { width: Math.max(MIN_WINDOW_WIDTH, view.width + this.inset.x * 2), height: view.height + this.inset.y } : {}) } });
+    if (size) await this.emulate(view);
   }
   /** 内側を公開しない部品は、ページの中からは見つけられない。ブラウザの側から探し、あれば見えているとみなす */
   override async shows(texts: string[]) {
@@ -80,33 +122,20 @@ export class ChromiumSurface extends WebSurface {
     }
     return false;
   }
-  async open(url: string) { this.guard(); await this.page.goto(url, { waitUntil: 'load', timeout: 30_000 }); }
-  async back() { this.guard(); await this.page.goBack({ waitUntil: 'load' }); }
-  async reload() { this.guard(); await this.page.reload({ waitUntil: 'load' }); }
-  async tap({ x, y }: { x: number; y: number }, signal?: AbortSignal) {
-    this.guard();
-    if (this.view === 'mobile') return this.page.touchscreen.tap(x, y);
-    await this.page.mouse.move(x, y, { steps: 12 });
-    if (signal?.aborted) throw new StopError();
-    await this.page.mouse.click(x, y, { delay: 60 });
-  }
-  async type(text: string) { this.guard(); await this.page.keyboard.type(text); }
-  async longPress({ x, y }: { x: number; y: number }, seconds: number) {
-    this.guard();
-    if (this.view === 'mobile') { const touch = (type: 'touchStart' | 'touchEnd') => this.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x, y }] : [] }); await touch('touchStart'); await delay(seconds * 1000); await touch('touchEnd'); return; }
-    const { mouse } = this.page; await mouse.move(x, y, { steps: 12 }); await mouse.down(); await delay(seconds * 1000); await mouse.up();
-  }
-  async drag(from: { x: number; y: number }, to: { x: number; y: number }) { this.guard(); const { mouse } = this.page; await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }
-  async key(key: string, modifiers: string[]) { this.guard(); await this.page.keyboard.press([...modifiers, key].join('+')); }
-  screenshot() { return this.page.screenshot(); }
+  async open(url: string) { this.guard(); await this.tab.goto(url, { waitUntil: 'load', timeout: 30_000 }); }
+  async back() { this.guard(); await this.tab.goBack({ waitUntil: 'load' }); }
+  async reload() { this.guard(); await this.tab.reload({ waitUntil: 'load' }); }
+  async type(text: string) { this.guard(); await this.tab.keyboard.type(text); }
+  async key(key: string, modifiers: string[]) { this.guard(); await this.tab.keyboard.press([...modifiers, key].join('+')); }
+  screenshot() { return this.tab.screenshot(); }
   async toScreen(rect: Rect) {
     const { bounds } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });
     if (bounds.windowState === 'minimized' || bounds.left === undefined || bounds.top === undefined) return null;
     return { x: bounds.left + this.inset.x + rect.x, y: bounds.top + this.inset.y + rect.y, width: rect.width, height: rect.height };
   }
   override async clearOwnData() {
-    // 前の項目で起きたことを、次の項目へ持ち越さない
-    this.unsupported = undefined; await this.page.bringToFront();
+    // 前の項目で起きたことや、差し替えた通信を、次の項目へ持ち越さない
+    this.forgetDialogs(); await this.arrange(); await this.tab.bringToFront();
     // 中身のない 404 を Chrome はエラーにするので、空のページはブラウザの側で返す
     const blank = '**/__anomalyhunt_blank__';
     await this.context!.route(blank, (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
@@ -116,6 +145,6 @@ export class ChromiumSurface extends WebSurface {
     await this.context!.clearCookies();
     await this.cdp.send('Storage.clearDataForOrigin', { origin: new URL(this.appUrl).origin, storageTypes: 'all' });
   }
-  async alive() { return !!this.browser?.isConnected() && !this.page.isClosed(); }
+  async alive() { return !!this.browser?.isConnected() && !this.tab.isClosed(); }
   async close() { await this.browser?.close().catch(() => {}); }
 }

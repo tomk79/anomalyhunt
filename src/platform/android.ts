@@ -11,6 +11,12 @@ import { buildTool } from './tools.js';
 export const AVD = 'Anomaly_Hunt';
 export const RUNNER = 'jp.tomk79.anomalyhunt.runner';
 const exists = (p: string) => access(p).then(() => true, () => false);
+/** 同じ版の中では、Google Play のないものを先にする。Google Play のあるものは管理者の権限を使えず、配布用のアプリが保存したファイルを読めない */
+const KINDS = ['google_apis', 'default', 'google_apis_playstore'];
+export function pickImage(images: string[]): string | undefined {
+  const parts = images.map((image) => { const [, api, kind] = image.split(';'), i = KINDS.indexOf(kind); return { image, api, rank: i < 0 ? KINDS.length : i }; });
+  return parts.sort((a, b) => b.api.localeCompare(a.api, 'en', { numeric: true }) || a.rank - b.rank)[0]?.image;
+}
 const newest = (names: string[]) => names.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1);
 
 export async function sdk(): Promise<string> {
@@ -24,14 +30,17 @@ async function javaHome(): Promise<string> {
 export const avds = async () => (await run(path.join(await sdk(), 'emulator', 'emulator'), ['-list-avds'])).stdout.split('\n').map((l) => l.trim());
 
 /** 専用のエミュレーターを作ります。人かエージェントが、コマンドで明示したときだけ呼ばれます。 */
-export async function createEmulator(): Promise<string> {
-  const root = await sdk(); if ((await avds()).includes(AVD)) return `「${AVD}」はすでにあります`;
+export async function createEmulator(wanted?: string): Promise<string> {
+  const root = await sdk(); const tool = path.join(root, 'cmdline-tools', 'latest', 'bin', 'avdmanager'), remove = `${tool} delete avd -n ${AVD}`;
+  if ((await avds()).includes(AVD)) { if (wanted) throw new AbortError(`「${AVD}」はすでにあります`, [`別のシステムイメージで作り直すときは、先に消してください: ${remove}`], 'preflight'); return `「${AVD}」はすでにあります`; }
   const images: string[] = []; const base = path.join(root, 'system-images'); const cpu = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
   for (const api of await readdir(base).catch(() => [])) for (const kind of await readdir(path.join(base, api)).catch(() => [])) if (/^android-\d+(\.\d+)?$/.test(api) && !/tv|wear|auto|xr/.test(kind) && await exists(path.join(base, api, kind, cpu))) images.push(`system-images;${api};${kind};${cpu}`);
-  const image = newest(images); if (!image) throw new AbortError('Android のシステムイメージがありません', [`Android Studio の SDK Manager で、${cpu} のシステムイメージを追加してください`], 'preflight');
-  const tool = path.join(root, 'cmdline-tools', 'latest', 'bin', 'avdmanager'); if (!await exists(tool)) throw new AbortError('avdmanager がありません', ['Android Studio の SDK Manager で、Command-line Tools (latest) を追加してください'], 'preflight');
+  const image = wanted ? images.find((i) => i === wanted) : pickImage(images);
+  if (wanted && !image) throw new AbortError(`システムイメージ「${wanted}」がありません`, images.length ? ['使えるもの:', ...images] : [`Android Studio の SDK Manager で、${cpu} のシステムイメージを追加してください`], 'preflight');
+  if (!image) throw new AbortError('Android のシステムイメージがありません', [`Android Studio の SDK Manager で、${cpu} のシステムイメージを追加してください`], 'preflight');
+  if (!await exists(tool)) throw new AbortError('avdmanager がありません', ['Android Studio の SDK Manager で、Command-line Tools (latest) を追加してください'], 'preflight');
   await run(tool, ['create', 'avd', '-n', AVD, '-k', image, '-d', 'pixel_6'], { env: { ...process.env, JAVA_HOME: await javaHome() }, timeout: 120_000 });
-  return `「${AVD}」を作りました（${image}）。消すときは: ${tool} delete avd -n ${AVD}`;
+  return `「${AVD}」を作りました（${image}）。消すときは: ${remove}${image.includes('playstore') ? '\n配布用のアプリが保存したファイルも読むなら、Google Play のないシステムイメージが要ります（npx anomalyhunt guide targets）' : ''}`;
 }
 
 export class Adb {
@@ -53,13 +62,13 @@ export class Adb {
   async isOurs() { return (await this.run('emu', 'avd', 'name').catch(() => '')).split('\n')[0].trim() === AVD; }
 }
 /** 専用のエミュレーターにつなぎます。動いていなければ起動します。 */
-export async function connectEmulator(): Promise<{ adb: Adb; /** ここで起動した場合だけ。終わったら止める */ stop?: () => void }> {
+export async function connectEmulator(headless = false): Promise<{ adb: Adb; /** ここで起動した場合だけ。終わったら止める */ stop?: () => void }> {
   const root = await sdk(); const bin = path.join(root, 'platform-tools', 'adb');
   const running = (await run(bin, ['devices'])).stdout.split('\n').map((l) => l.split('\t')[0]).filter((s) => s.startsWith('emulator-'));
   for (const s of running) { const adb = new Adb(bin, s); if (await adb.isOurs()) return { adb }; }
   let port = 5600; for (; port < 5680 && running.includes(`emulator-${port}`); port += 2);
   const adb = new Adb(bin, `emulator-${port}`); let log = '';
-  const child = spawn(path.join(root, 'emulator', 'emulator'), ['-avd', AVD, '-port', String(port), '-no-audio', '-no-boot-anim'], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(path.join(root, 'emulator', 'emulator'), ['-avd', AVD, '-port', String(port), '-no-audio', '-no-boot-anim', ...(headless ? ['-no-window'] : [])], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const s of [child.stdout, child.stderr]) { s.on('data', (d) => { log = (log + d).slice(-2000); }); (s as any).unref?.(); } child.unref();
   // 起動の途中で終わっても、エミュレーターを残さない
   const stop = () => { if (child.exitCode === null) child.kill(); }; process.once('exit', stop);
@@ -91,7 +100,8 @@ export async function buildRunner(projectDir: string): Promise<string> {
     await go(path.join(java, 'bin', 'javac'), '-encoding', 'UTF-8', '-nowarn', '-source', '11', '-target', '11', '-classpath', jar, '-d', 'classes', ...sources);
     const classes = (await readdir(path.join(out, 'classes'), { recursive: true })).filter((f) => f.endsWith('.class')).map((f) => path.join('classes', f));
     await go(path.join(bt, 'd8'), '--min-api', '26', '--lib', jar, '--output', '.', ...classes);
-    await go(path.join(bt, 'aapt2'), 'link', '-I', jar, '--manifest', path.join(src, 'AndroidManifest.xml'), '-o', 'raw.apk');
+    await go(path.join(bt, 'aapt2'), 'compile', '--dir', path.join(src, 'res'), '-o', 'res.zip');
+    await go(path.join(bt, 'aapt2'), 'link', '-I', jar, '--manifest', path.join(src, 'AndroidManifest.xml'), '-o', 'raw.apk', 'res.zip');
     await go('/usr/bin/zip', '-q', 'raw.apk', 'classes.dex'); await go(path.join(bt, 'zipalign'), '-f', '4', 'raw.apk', 'runner.apk');
     // エミュレーターに入れるためだけの、使い捨ての署名
     await go(path.join(java, 'bin', 'keytool'), '-genkeypair', '-keystore', 'k.jks', '-storepass', 'anomalyhunt', '-alias', 'k', '-keyalg', 'RSA', '-validity', '10000', '-dname', 'CN=anomalyhunt');

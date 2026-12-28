@@ -1,17 +1,20 @@
-import type { Rect, TargetKind } from '../types.js';
+import type { LaunchOptions, Rect, TargetKind } from '../types.js';
 import { AbortError, BusyError, CheckError, StopError, delay } from '../core/errors.js';
-import type { AppStart, Found, Step, Surface, SurfaceTarget } from './surface.js';
+import type { AppStart, Found, Point, Step, Surface, SurfaceTarget } from './surface.js';
 import { clearStart, findInTree, openArea, overlap, showsInTree, signature, solid, within, type TreeFound, type UiNode } from './tree.js';
 
 /** スクロールのさせ方の候補。area を送って、aim をその中に入れる。bring は、aim が何番目の区画か */
 type Way = { area: UiNode['rect']; aim: UiNode['rect']; avoid?: UiNode['rect']; bring?: number };
-type Point = { x: number; y: number };
 /** ウェブではない画面に共通の部分。部品の木を読み、共通の決まりで対象を探します。 */
 export abstract class NativeSurface implements Surface {
   abstract readonly view: TargetKind;
   readonly isolated: boolean = true;
   protected options!: AppStart;
   private start = '/';
+  /** 項目ごとの起動の条件 */
+  protected launchOptions?: LaunchOptions;
+  /** アプリへ渡す環境変数 */
+  protected envFor(own?: Record<string, string>, base: NodeJS.ProcessEnv = {}): Record<string, string> { return Object.fromEntries(Object.entries({ ...base, ...this.options.env, ...own, ...this.launchOptions?.env, ANOMALYHUNT: '1' }).filter((e): e is [string, string] => e[1] !== undefined)); }
 
   /** 手前の画面から順に並んだ、部品の木 */
   protected abstract tree(): Promise<UiNode[]>;
@@ -19,7 +22,7 @@ export abstract class NativeSurface implements Surface {
   protected abstract scroll(from: Point, to: Point): Promise<void>;
   /** アプリを起動し、始めの画面を開きます。保存したデータは消しません */
   protected abstract startApp(start: string): Promise<void>;
-  abstract preflight(): Promise<void>;
+  abstract preflight(headless?: boolean): Promise<void>;
   abstract launch(options: AppStart): Promise<void>;
   abstract verifyIsolation(): Promise<void>;
   abstract halt(): Promise<void>;
@@ -37,8 +40,8 @@ export abstract class NativeSurface implements Surface {
   protected async inFront(read: () => Promise<UiNode[]>): Promise<UiNode[]> {
     for (let i = 0; ; i++) { const roots = await read(); if (roots.some((r) => r.role !== 'keyboard')) return roots; if (i >= 8) throw new BusyError('アプリが手前にありません（終了したか、ほかのアプリに切り替わりました）'); await delay(150); }
   }
-  async begin(start: string) {
-    this.start = start; await this.startApp(start);
+  async begin(start: string, launch?: LaunchOptions) {
+    this.start = start; this.launchOptions = launch; await this.startApp(start);
     const until = Date.now() + 30_000;
     // 起動の途中は、まだ部品がない
     while (!(await this.tree().catch(() => [])).some((r) => r.children.length)) { if (Date.now() > until) throw new AbortError('アプリを起動しましたが、画面が出てきませんでした', ['アプリを手で起動して、最初の画面が出るかを確かめてください']); await delay(200); }
@@ -46,7 +49,7 @@ export abstract class NativeSurface implements Surface {
     const shape = async () => { const out: string[] = []; const go = (n: UiNode) => { out.push(n.rect.join()); n.children.forEach(go); }; (await this.tree().catch(() => [])).forEach(go); return out.join('|'); };
     for (let last = '', same = 0, end = Date.now() + 4000; same < 2 && Date.now() < end; await delay(150)) { const now = await shape(); same = now && now === last ? same + 1 : 0; last = now; }
   }
-  async restart() { await this.leave(); await this.halt(); await this.begin(this.start); }
+  async restart() { await this.leave(); await this.halt(); await this.begin(this.start, this.launchOptions); }
   /** 人が閉じるときと同じ手順を踏む。いきなり強制終了すると、アプリ（特に WebView）が保存を書き終える前に落ちる */
   protected async leave() {}
   async find(target: SurfaceTarget): Promise<TreeFound[]> { return this.seen(findInTree(await this.tree(), target)); }
@@ -140,6 +143,12 @@ export abstract class NativeSurface implements Surface {
   protected notYet(signal?: AbortSignal) { if (signal?.aborted) throw new StopError(); }
   async back(): Promise<void> { throw new CheckError('この実行先には「戻る」がありません。画面にある戻るボタンを t.tap で押してください'); }
   async reload(): Promise<void> { throw new CheckError('この実行先には「読み込み直す」がありません。アプリを開き直すには t.restart を使ってください'); }
+  /** いまカーソルのある入力欄 */
+  async focused() {
+    let hit: UiNode | undefined; const go = (n: UiNode) => { if (n.focused && ['textbox', 'searchbox', 'combobox'].includes(n.role)) hit = n; n.children.forEach(go); };
+    (await this.tree()).forEach(go); return hit ? { secret: !!hit.secret } : null;
+  }
+  async setArea(area: Rect, shared: boolean) { this.options = { ...this.options, area, shared }; }
   async recalibrate() {}
   async settle() {}
 }

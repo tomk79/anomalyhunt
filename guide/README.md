@@ -4,8 +4,8 @@
 機能の正しさは機械が判定し、人は画面を眺めて、表示崩れ・ちらつき・不自然な動きを探します。
 あなたの仕事は、**設定・シナリオ・機能の対応表**を書くことです。
 
-説明書は、次のコマンドで本文が表示されます。**書き始める前に、`stubs` 以外をすべて読んでください。**
-`stubs` は、外部サービスを使うアプリの場合に読みます。
+説明書は、次のコマンドで本文が表示されます。**書き始める前に、`stubs` と `recipes` 以外をすべて読んでください。**
+`stubs` は、外部サービスを使うアプリの場合に、`recipes` は、使いたい操作が「できないこと」にある場合に読みます。
 
 | コマンド | ファイル | 内容 |
 |---|---|---|
@@ -15,6 +15,7 @@
 | `npx anomalyhunt guide coverage` | [coverage.md](coverage.md) | 機能の一覧と対応表、テストしない機能の残し方 |
 | `npx anomalyhunt guide storage` | [storage.md](storage.md) | テスト専用のストレージとリセット |
 | `npx anomalyhunt guide stubs` | [stubs.md](stubs.md) | 外部サービスの切り替えとスタブ |
+| `npx anomalyhunt guide recipes` | [recipes.md](recipes.md) | ライブラリにない操作を、自分のプロジェクトで補う手順 |
 | `npx anomalyhunt guide sample` | [sample/](../sample/) | 動く見本。[仕様](../sample/SPEC.md)・[設定](../sample/anomalyhunt.config.mjs)・[シナリオ](../sample/scenarios/)のつながりが分かる。[Electron の見本](../sample/electron/)もある |
 
 ## 書き始める前に: 何を動かすか
@@ -27,7 +28,7 @@
 - **製品が複数あるなら**（ウェブサービスが2つ、ウェブとモバイルアプリなど）、1つの設定に詰め込まず、製品ごとに設定を分けます
   （[targets.md の「複数の製品を含むプロジェクト」](targets.md#5-複数の製品を含むプロジェクト)）。
 
-動かせるのは macOS の上だけです。Windows と Linux のアプリ、実機（手元の iPhone や Android 端末）には対応していません。
+画面を動かせるのは macOS の上だけです（`guide`・`list`・`check` は、ほかの OS でも動きます）。Windows と Linux のアプリ、実機（手元の iPhone や Android 端末）には対応していません。
 
 ## 守ること
 
@@ -42,7 +43,7 @@
 ## 始め方
 
 ```sh
-npm install --save-dev @tomk79/anomalyhunt
+npm install --save-dev @tomk79/anomalyhunt   # electron（28 以降）も一緒に入る。すでにあれば、それを使う
 npx anomalyhunt doctor            # 必要な準備と権限を確かめる（設定ファイルがなくても動く）
 npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だけ。専用のデバイスを1台作る
 npx anomalyhunt emulator create   # Android エミュレーターを使う場合だけ。同上
@@ -89,6 +90,7 @@ export default defineConfig({
   features: [ /* coverage.md */ ],
   views: ['pc', 'mobile', 'ios'],    // 使う表示方法。アプリそのものを動かすときは、代わりに targets（targets.md）
   timeout: 8000,                     // 自動判定の制限時間（ミリ秒）
+  electron: './vendor/Electron.app', // 普段は書かない。プロジェクトに入っている electron とは別の本体を、操作パネルと entry の起動に使うときだけ
   issue: { repo: 'owner/name', labels: ['anomaly'] }, // 省略すると git の origin
   agent: { command: 'my-agent --stdin' },             // 省略すると、依頼文のコピーだけ
 });
@@ -113,7 +115,19 @@ npx anomalyhunt 4-1                   # 項目
 npx anomalyhunt 4-1 --view ios --app built --service weather=local --speed 2
 npx anomalyhunt 4-1 --target android  # 設定に targets を書いたとき
 npx anomalyhunt all --speed 4 --exit  # 終わったら閉じる。失敗か中止なら終了コード 1
+npx anomalyhunt all --headless --keep-going --speed max  # 画面を出さず、失敗しても最後まで進める
 ```
+
+| オプション | 動き |
+|---|---|
+| `--keep-going` | 失敗しても次の項目へ進む。終わったら、結果の数・カテゴリごとの時間・失敗の理由を出す。接続先を確かめられないときは、これを付けても必ず中止する |
+| `--headless` | 操作パネルも製品の画面も出さず、終わったら閉じる。`mac-app` では使えない（[代わりの方法](recipes.md#mac-app-を使っている画面の外で動かす)） |
+| `--speed max` | 眺めるための間を、ほとんど置かない。自動判定の制限時間は変わらない |
+| `--no-build` | 実行先の `build` を動かさず、いまある成果物を使う。古いままでも気づけないので、書いている途中だけに使う |
+
+- 番号は、書いたとおりのものを先に探し、なければ `3` で `03` に、`3-1` で `03-01` に当たります。
+- **`--headless` と `--speed max` では、人が異変を探せません。** 自動の判定が通るかを先に確かめるためのもので、眺める実行の代わりにはなりません。
+- Electron の `--headless` は、ウィンドウを透明にして動かします。OS のダイアログとメニューは見えます。配布と同じ形（`path`）では、開いた瞬間だけ見えることがあります。
 
 書いている途中の確認には `--speed 4 --exit` が向いています。眺めるときは「ふつう」の速度にします。
 

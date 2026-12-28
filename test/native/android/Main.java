@@ -31,7 +31,12 @@ public class Main extends Activity {
     super.onCreate(b); saved = getSharedPreferences("app", 0);
     ScrollView scroll = new ScrollView(this); LinearLayout all = new LinearLayout(this); all.setOrientation(LinearLayout.VERTICAL); all.setPadding(48, 160, 48, 160); scroll.addView(all); setContentView(scroll);
     TextView title = text(all, "メモ帳"); title.setAccessibilityHeading(true); place = text(all, "場所: ホーム");
-    View green = new View(this); green.setBackgroundColor(0xff009900); green.setContentDescription("緑の四角"); all.addView(green, new LinearLayout.LayoutParams(320, 160));
+    View green = new View(this); green.setBackgroundColor(0xff009900); green.setContentDescription("緑の四角"); all.addView(green, new LinearLayout.LayoutParams(320, 160)); TextView moved = text(all, "動き: なし");
+    // 触った動きを、画面に出す。二度押しは、間の短い2回とみなす
+    green.setOnTouchListener(new View.OnTouchListener() { float x0, y0, top; long last; public boolean onTouch(View v, android.view.MotionEvent e) {
+      v.getParent().requestDisallowInterceptTouchEvent(true); if (e.getAction() == 0) { x0 = e.getX(); y0 = e.getY(); top = y0; } top = Math.min(top, e.getY()); if (e.getAction() != 1) return true;
+      float dx = e.getX() - x0, dy = e.getY() - y0; boolean far = Math.abs(dx) > 40 || Math.abs(dy) > 40; if (far) moved.setText("動き: " + (y0 - top > 40 && Math.abs(dy) < 40 ? "山形" : Math.abs(dx) > Math.abs(dy) ? dx < 0 ? "左" : "右" : dy < 0 ? "上" : "下"));
+      else { if (e.getEventTime() - last < 400) moved.setText("動き: 二度"); last = e.getEventTime(); } return true; } });
     LinearLayout r = row(all); EditText e = new EditText(this); e.setHint("メモの内容"); e.setSingleLine(true); r.addView(e, new LinearLayout.LayoutParams(0, -2, 1)); button(r, "追加", () -> { List<String> a = notes(); a.add(0, e.getText().toString()); e.setText(""); save(a); });
     list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL); all.addView(list); count = text(all, "");
     Switch s = new Switch(this); s.setText("知らせる"); all.addView(s); TextView st = text(all, "知らせません"); s.setOnCheckedChangeListener((v, on) -> st.setText(on ? "知らせます" : "知らせません"));

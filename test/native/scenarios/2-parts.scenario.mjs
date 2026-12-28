@@ -36,6 +36,30 @@ export default category('2', '部品', [
       const long = { label: '長い文' }; await t.scrollTo(long); await t.fill(long, '短い'); await t.seeValue(long, '短い'); await t.see({ text: '長い文は 2 文字' });
     });
   }),
+  item('2-9', '二度押し・払う・続けて打つ', async (t) => {
+    const green = { text: '緑の四角' };
+    await t.step('緑の四角を二度押す', '「動き: 二度」に変わる', async () => { await t.doubleTap(green); await t.see({ text: '動き: 二度' }); });
+    for (const [to, name] of [['left', '左'], ['right', '右']]) await t.step(`緑の四角を${name}へ払う`, `「動き: ${name}」に変わる`, async () => { await t.swipe(green, to); await t.see({ text: `動き: ${name}` }); });
+    await t.step('入れた文字に続けて打つ', '前の文字が残る', async () => { await t.fill({ label: 'メモの内容' }, '牛'); await t.type('乳とパン'); await t.seeValue({ label: 'メモの内容' }, '牛乳とパン'); await t.fill({ label: 'メモの内容' }, '卵'); await t.seeValue({ label: 'メモの内容' }, '卵'); });
+  }),
+  item('2-10', '折れた線を描く', async (t) => {
+    await t.step('緑の四角の中に、山の形を描く', '「動き: 山形」に変わる', async () => { await t.draw({ text: '緑の四角' }, [[0.1, 0.9], [0.5, 0.1], [0.9, 0.9]]); await t.see({ text: '動き: 山形' }); });
+  }),
+  item('2-11', '重ねる・右クリック・ウィンドウの大きさ', { skipOn: ['ios', 'android'] }, async (t) => {
+    await t.step('緑の四角に重ねてから、右クリックする', '動きが順に変わる', async () => { await t.hover({ text: '緑の四角' }); await t.see({ text: '動き: 重なった' }); await t.rightClick({ text: '緑の四角' }); await t.see({ text: '動き: 右クリック' }); });
+    await t.step('ウィンドウを小さくして動かす', 'その位置と大きさになる', async () => { await t.setWindow({ x: 80, y: 100, width: 500, height: 480 }); await t.seeWindow({ x: 80, y: 100, width: 500, height: 480 }); await t.seeInView({ text: '緑の四角' }); });
+  }),
+  item('2-12', '同じアプリを2つ動かす', { skipOn: ['ios', 'android'], instances: { 相手: {} } }, async (t) => {
+    const memo = { label: 'メモの内容' }, other = t.app('相手');
+    await t.step('片方だけに追加する', 'もう片方は変わらない', async () => { await t.fill(memo, 'こちら'); await other.fill(memo, 'あちら'); await t.tap('追加'); await t.see({ text: 'こちら' }); await other.notSee({ text: 'こちら' }); await other.seeValue(memo, 'あちら'); });
+  }),
+  // 利用者に勧めている手順（guide/recipes.md）。Mac のアプリでは、普段のクリップボードを書き換えるので動かさない
+  item('2-13', 'コピーして貼り付ける', { skipOn: ['mac'] }, async (t) => {
+    const memo = { label: 'メモの内容' }, all = t.env.view === 'ios-app' ? 'Select All' : 'Select all';
+    await t.step('入れた文字をすべて選んで、コピーする', '「コピー」を押せる', async () => { await t.fill(memo, '貼る文字'); await t.longPress(memo); await t.tap(all); await t.tap('Copy'); });
+    await t.step('「追加」を押す', '一覧に増え、欄が空に戻る', async () => { await t.tap('追加'); await t.see({ text: '貼る文字' }); await t.seeValue(memo, ''); });
+    await t.step('欄を長押しして、貼り付ける', '同じ文字が入る', async () => { await t.tap(memo); await t.longPress(memo); await t.tap('Paste'); await t.seeValue(memo, '貼る文字'); });
+  }),
   item('2-8', '横に並んだ一覧の、隠れているものを押す', async (t) => {
     // 一覧がウィンドウより狭いと、「札 9」はウィンドウの中にあるのに、一覧の端で切り取られている
     for (const k of [9, 18]) await t.step(`一覧を右へ送り、「札 ${k}」を押す`, `「選んだ札: ${k}」に変わる`, async () => { await t.scrollTo({ text: '選んだ札' }); await t.scrollTo({ role: 'button', name: `札 ${k}` }); await t.tap({ role: 'button', name: `札 ${k}` }); await t.see({ text: `選んだ札: ${k}` }); });

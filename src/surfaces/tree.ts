@@ -60,15 +60,16 @@ export function textOf(n: UiNode): string {
 }
 const nameOf = (n: UiNode) => norm(n.name) || norm(n.label) || (NAMED_BY_CONTENT.includes(n.role) ? textOf(n) : norm(n.placeholder));
 const labelOf = (n: UiNode) => norm(n.label) || norm(n.name);
-const prefer = (es: Entry[], get: (n: UiNode) => string, want: string) => { const w = norm(want); const exact = es.filter((e) => get(e.n) === w); return exact.length ? exact : es.filter((e) => w && get(e.n).includes(w)); };
+const prefer = (es: Entry[], get: (n: UiNode) => string, want: string, only = false) => { const w = norm(want); const exact = es.filter((e) => get(e.n) === w); return exact.length || only ? exact : es.filter((e) => w && get(e.n).includes(w)); };
 const above = (e: Entry, test: (a: Entry) => boolean) => { for (let p = e.parent; p; p = p.parent) if (test(p)) return true; return false; };
 /** OS によって呼び名が違うものを、同じとみなす。iOS は、見出しを文字として、ウェブのチェックボックスをスイッチとして伝える */
 const sameRole = (have: string, want: string) => have === want || (want === 'checkbox' && have === 'switch') || (want === 'switch' && have === 'checkbox');
 
-function byText(es: Entry[], want: string): Entry[] {
-  const w = norm(want); const hit = new Set(es.filter((e) => textOf(e.n).includes(w)));
-  const parents = new Set([...hit].map((e) => e.parent));
-  return [...hit].filter((e) => !parents.has(e));
+function byText(es: Entry[], want: string, only = false): Entry[] {
+  const w = norm(want); const hit = new Set(es.filter((e) => { const s = textOf(e.n); return only ? s === w : s.includes(w); }));
+  // いちばん内側だけを残す。間に、大きさのない入れ物が挟まることもある
+  const outer = new Set<Entry>(); for (const e of hit) for (let p = e.parent; p; p = p.parent) outer.add(p);
+  return [...hit].filter((e) => !outer.has(e));
 }
 function search(all: Entry[], t: SurfaceTarget): Entry[] {
   let es = all.filter((e) => solid(e.n));
@@ -77,6 +78,7 @@ function search(all: Entry[], t: SurfaceTarget): Entry[] {
     return named.length ? named : prefer(byText(es, t.any), textOf, t.any);
   }
   if (t.css !== undefined) throw new CheckError('css は、ウェブの画面だけで使えます。role・name・label・text・testId で指してください');
+  if (t.frame !== undefined) throw new CheckError('frame は、ウェブと Electron だけで使えます');
   if (t.within) { const areas = new Set(search(all, t.within)); es = es.filter((e) => above(e, (a) => areas.has(a))); }
   if (t.testId !== undefined) es = es.filter((e) => e.n.id === t.testId);
   if (t.role) {
@@ -84,11 +86,11 @@ function search(all: Entry[], t: SurfaceTarget): Entry[] {
     es = hit.length || t.role !== 'heading' ? hit : es.filter((e) => e.n.role === 'text');
   }
   if (t.label !== undefined) {
-    const fields = es.filter((e) => FIELDS.includes(e.n.role)); const l = prefer(fields, labelOf, t.label);
-    es = l.length ? l : prefer(fields, (n) => norm(n.placeholder), t.label);
+    const fields = es.filter((e) => FIELDS.includes(e.n.role)); const l = prefer(fields, labelOf, t.label, t.exact);
+    es = l.length ? l : prefer(fields, (n) => norm(n.placeholder), t.label, t.exact);
   }
-  if (t.name !== undefined) es = prefer(es, nameOf, t.name);
-  if (t.text !== undefined) es = t.role || t.testId ? es.filter((e) => textOf(e.n).includes(norm(t.text))) : byText(es, t.text);
+  if (t.name !== undefined) es = prefer(es, nameOf, t.name, t.exact);
+  if (t.text !== undefined) es = t.role || t.testId ? es.filter((e) => t.exact ? textOf(e.n) === norm(t.text) : textOf(e.n).includes(norm(t.text))) : byText(es, t.text, t.exact);
   es = outermost(es);
   return t.nth !== undefined ? es.slice(t.nth, t.nth + 1) : es;
 }

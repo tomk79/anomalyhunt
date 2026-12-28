@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MacAppSurface } from '../../dist/surfaces/mac-app.js';
 import { AndroidAppSurface } from '../../dist/surfaces/android-app.js';
-import { IosAppSurface } from '../../dist/surfaces/ios-app.js';
+import { IosAppSurface, placeWidgets } from '../../dist/surfaces/ios-app.js';
 import { webRoles } from '../../dist/surfaces/ios-web.js';
 import { clearStart, findInTree, nest, openArea, showsInTree, textOf } from '../../dist/surfaces/tree.js';
 
@@ -184,4 +184,21 @@ test('macOS のウェブの画面でダイアログが開いている間は、�
   role = ''; assert.equal(await s.shows(['ひみつ']), false); role = 'dialog'; assert.equal(await s.shows(['ひみつ']), true);
   const zero = (kid) => [{ ...root(n('webview', '', {}, { ...n('dialog', '確認', {}, { ...n('button', 'はい'), rect: kid }), rect: [0, 0, 0, 0] })), role: 'window' }];
   s.tree = async () => zero([10, 10, 50, 20]); assert.equal(await s.shows(['ひみつ']), true, '大きさのない入れ物'); s.tree = async () => zero([0, 0, 0, 0]); assert.equal(await s.shows(['ひみつ']), false, '閉じたまま残っているもの');
+});
+test('iOS: ウィジェットの中身は、画面での位置に直し、間に大きさのない入れ物があっても1つに数える', () => {
+  const at = (rect, ...children) => ({ role: '', name: '', id: '', rect, enabled: true, children }), word = { ...at([42, 72, 80, 20]), role: 'text', name: '入口' };
+  const home = at([0, 0, 402, 874], at([0, 0, 402, 874], at([0, 0, 0, 0], at([24, 289, 168, 191], at([26, 291, 164, 164], at([0, 0, 164, 164], at([0, 0, 164, 164], word)))), { ...at([28, 88, 68, 91]), role: 'img', name: '別のアプリ' })));
+  const found = findInTree([placeWidgets(home)], { text: '入口' }); assert.equal(found.length, 1); assert.deepEqual(found[0].rect, { x: 68, y: 363, width: 80, height: 20 });
+  assert.deepEqual(findInTree([placeWidgets(home)], { role: 'img', name: '別のアプリ' })[0].rect, { x: 28, y: 88, width: 68, height: 91 }, 'ほかのものは動かさない');
+});
+test('iOS: 折れた線と、ホーム画面の長押しからホームへ戻るまでだけ、内部の機能で送る', async () => {
+  const s = new IosAppSurface({ kind: 'ios-app', path: 'x' }, '.'), sent = []; s.id = 'app'; s.rpc = { call: async (op, a) => { sent.push([op, a.app, a.points?.length ?? 0]); } }; const p = { x: 1, y: 2 }, home = s.outside.app('home');
+  await s.trace([p, p]); await s.trace([p, p, p]); await s.longPress(p, 1); await home.tap(p); await home.longPress(p, 1); await home.tap(p); await s.tap(p); await s.outside.home(); await home.tap(p);
+  const b = 'com.apple.springboard'; assert.deepEqual(sent, [['drag', 'app', 0], ['path', 'app', 3], ['press', 'app', 0], ['tap', b, 0], ['path', b, 1], ['path', b, 1], ['tap', 'app', 0], ['home', 'app', 0], ['tap', b, 0]]);
+});
+test('Android: 文字を選んだときのつまみと帯を、ダイアログとみなさない', async () => {
+  const at = (rect, over = {}, ...children) => ({ package: 'app', name: '', id: '', rect, enabled: true, children, ...over }), b = (name, rect, id = '') => at(rect, { role: 'button', name, id });
+  const bar = at([0, 600, 980, 160], {}, b('Copy', [477, 630, 142, 126], 'floating_toolbar_menu_item_text')), grip = at([216, 846, 116, 105]), main = at([0, 0, 1080, 2400], {}, b('追加', [800, 1400, 200, 100])), ask = at([100, 900, 880, 500], {}, b('はい', [200, 1200, 200, 100])), list = at([200, 1000, 600, 300], {}, b('赤', [220, 1020, 200, 100]));
+  const covered = async (...roots) => { const s = new AndroidAppSurface({ kind: 'android-app', path: 'x' }, '.'); s.id = 'app'; s.screen = [1080, 2400]; s.rpc = { call: async () => structuredClone(roots) }; const all = await s.tree(); return Object.fromEntries(['Copy', '追加', 'はい', '赤'].flatMap((name) => findInTree(all, { role: 'button', name }).map((f) => [name, !!f.coveredBy]))); };
+  assert.deepEqual(await covered(bar, grip, grip, main), { Copy: false, 追加: false }); assert.deepEqual(await covered(ask, main), { 追加: true, はい: false }); assert.deepEqual(await covered(list, ask, main), { 追加: true, はい: true, 赤: false }, 'いちばん手前だけを押せる');
 });

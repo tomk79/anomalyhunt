@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
 import path from 'node:path';
 import type { AndroidAppTarget, Rect } from '../types.js';
@@ -10,10 +11,11 @@ import { DeviceWindow } from '../platform/device-window.js';
 import { canCaptureScreen, run } from '../platform/mac.js';
 import { Rpc } from '../platform/rpc.js';
 import { NativeSurface } from './native-surface.js';
-import type { AppStart, Found } from './surface.js';
+import type { AppStart, Found, Outside, Point, Surface } from './surface.js';
 import { nest, showsInTree, webDialog, type UiNode } from './tree.js';
 
 /** アプリの途中に、OS が出す画面。許可・共有先・ファイルや写真の選択・サインイン。ほかのアプリ（設定・ブラウザなど）は、製品の画面とはみなさない */
+const KEYBOARD = `${RUNNER}/.Keyboard`;
 const OS_PARTS = new Set(['android', 'com.google.android.gms', 'com.android.credentialmanager', ...['permissioncontroller', 'packageinstaller', 'intentresolver', 'documentsui', 'providers.media.module', 'photopicker'].flatMap((n) => [`com.android.${n}`, `com.google.android.${n}`])]);
 /** 文字のある部品だけを囲んだ大きさ */
 function contentSize(root: UiNode): [number, number] {
@@ -22,6 +24,7 @@ function contentSize(root: UiNode): [number, number] {
   go(root); return box[2] > box[0] ? [box[2] - box[0], box[3] - box[1]] : [0, 0];
 }
 
+const isToolbar = (n: UiNode): boolean => /^floating_toolbar/.test(n.id ?? '') || n.children.some(isToolbar);
 /** `dumpsys window windows` から、画面に出ているウィンドウの持ち主を取り出す。OS がいつも出している帯と、別に見るキーボードは除く */
 export function visibleWindows(dump: string): string[] {
   return dump.split(/\n(?=\s*Window #\d+ )/).filter((b) => /^\s*Window #\d+ /.test(b) && b.match(/\bisVisible=(\w+)/)?.[1] !== 'false' && !/\bty=(NAVIGATION_BAR|NAVIGATION_BAR_PANEL|STATUS_BAR|INPUT_METHOD)\b/.test(b)).map((b) => b.match(/\bpackage=(\S+)/)?.[1] ?? '');
@@ -35,10 +38,10 @@ export class AndroidAppSurface extends NativeSurface {
   private kill = () => { this.socket?.destroy(); this.runner?.kill(); };
   constructor(private target: AndroidAppTarget, private dir: string) { super(); }
 
-  async preflight() {
+  async preflight(headless = false) {
     if (!(await avds()).includes(AVD)) throw new AbortError(`専用のエミュレーター「${AVD}」がありません`, ['次のコマンドで作れます: npx anomalyhunt emulator create', '普段お使いのエミュレーターは使いません'], 'preflight');
     await checkBuildTools();
-    if (!await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、エミュレーターに重ねる位置を求めるため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
+    if (!headless && !await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、エミュレーターに重ねる位置を求めるため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
   }
   async launch(options: AppStart) {
     this.options = options; const apk = path.resolve(this.dir, this.target.path);
@@ -46,7 +49,7 @@ export class AndroidAppSurface extends NativeSurface {
     this.id = stdout.match(/^package: name='([^']+)'/m)?.[1] ?? ''; this.activity = this.target.activity ?? stdout.match(/^launchable-activity: name='([^']+)'/m)?.[1] ?? '';
     if (!this.id || !this.activity) throw new AbortError('APK から、起動する画面を読み取れませんでした', ['targets の activity に、起動する画面の名前を書いてください']);
     this.release = await claim('emulator', '専用エミュレーター');
-    const runner = await buildRunner(this.dir); const { adb, stop } = await connectEmulator(); this.adb = adb; this.stop = stop;
+    const runner = await buildRunner(this.dir); const { adb, stop } = await connectEmulator(options.headless); this.adb = adb; this.stop = stop;
     // キーボードが、初めて入力するときに手書きの案内を重ねて、押したつもりの場所を隠す。専用のエミュレーターなので止めておく
     await adb.shell('settings', 'put', 'secure', 'stylus_handwriting_enabled', '0').catch(() => {});
     await adb.install(runner, RUNNER); await this.startRunner();
@@ -68,10 +71,13 @@ export class AndroidAppSurface extends NativeSurface {
       s.destroy(); await delay(300);
     }
   }
-  private async calibrate() { await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); this.screen = [sw, sh]; return { x, y, width, height, screen: [sw, sh] }; }); }
-  override async recalibrate() { if (!this.window.ready) await this.calibrate(); }
+  private async calibrate() {
+    if (this.options.headless) { this.screen = (await this.rpc.call<number[]>('marker')).slice(4); return; } // 枠を出さないので、ウィンドウの位置は要らない
+    await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); this.screen = [sw, sh]; return { x, y, width, height, screen: [sw, sh] }; });
+  }
+  override async recalibrate() { if (!this.options.headless && !this.window.ready) await this.calibrate(); }
 
-  private extras() { return Object.entries({ ...this.options.env, ...this.target.env, ANOMALYHUNT: '1' }).flatMap(([k, v]) => ['--es', k, v]); }
+  private extras() { return Object.entries(this.envFor(this.target.env)).flatMap(([k, v]) => ['--es', k, v]); }
   protected async startApp(start: string) {
     this.typed = '';
     const out = await this.adb.shell('am', 'start', '-W', '-n', `${this.id}/${this.activity}`, ...this.extras()); if (/^Error/m.test(out)) throw new AbortError('アプリを起動できませんでした', [out.trim()]);
@@ -85,15 +91,68 @@ export class AndroidAppSurface extends NativeSurface {
   protected override async leave() { await this.rpc.call('key', { key: 'HOME' }); await delay(1500); }
   async halt() { await this.verifyIsolation(); await this.adb.shell('am', 'force-stop', this.id); }
   /** つなぎ先が別の端末に入れ替わっていないかを、消す直前にも確かめる */
-  async clearOwnData() { await this.verifyIsolation(); const out = await this.adb.shell('pm', 'clear', this.id); if (!out.includes('Success')) throw new AbortError('アプリのデータを消せませんでした', [out.trim()], 'safety'); }
+  async clearOwnData() { await this.verifyIsolation(); const out = await this.adb.shell('pm', 'clear', this.id); if (!out.includes('Success')) throw new AbortError('アプリのデータを消せませんでした', [out.trim()], 'safety'); await this.dropAdded(); }
   protected async tree() {
-    const roots = await this.inFront(async () => { const all = (await this.rpc.call<UiNode[]>('tree')).filter((r) => r.package !== RUNNER && !/launcher/i.test(r.package ?? '')); const top = all.find((r) => r.role !== 'keyboard'); return top && top.package !== this.id && !OS_PARTS.has(top.package ?? '') ? [] : all.filter((r) => r.role === 'keyboard' || r.package === this.id || OS_PARTS.has(r.package ?? '')); });
+    const roots = await this.inFront(async () => { const all = (await this.rpc.call<UiNode[]>('tree')).filter((r) => r.package !== RUNNER && (r.package === this.id || !/launcher/i.test(r.package ?? ''))); const top = all.find((r) => r.role !== 'keyboard'); return top && top.package !== this.id && !OS_PARTS.has(top.package ?? '') ? [] : all.filter((r) => r.role === 'keyboard' || r.package === this.id || OS_PARTS.has(r.package ?? '')); });
     // 画面いっぱいではないウィンドウは、手前に重なったダイアログ。OS の許可の画面は、ウィンドウは画面いっぱいで中身だけが小さく、後ろのアプリは一覧に出てこない
     const small = (h: number, w: number) => w * h < this.screen[0] * this.screen[1] * 0.85;
-    for (const r of roots) if (!r.role && (small(r.rect[2], r.rect[3]) || r.package !== this.id && small(...contentSize(r)))) r.role = 'dialog';
-    return roots.map(nest);
+    // 文字を選んだときの、つまみは中身がなく、「コピー」などの帯は後ろを押せる。どちらもダイアログではない
+    const shown = roots.filter((r) => r.role || contentSize(r)[0] || r.rect[2] * r.rect[3] > this.screen[0] * this.screen[1] * 0.02);
+    const front = shown.filter((r) => !r.role && (small(r.rect[2], r.rect[3]) || r.package !== this.id && small(...contentSize(r)))); // 手前から順
+    if (front.some((r) => !isToolbar(r))) front[0].role = 'dialog';
+    return shown.map(nest);
   }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.rpc.call('tap', p); await delay(80); }
+  /** 途中の位置に打つ間だけ、キーボードを操作役のものに替える。ふだんの入力（type）は中身ごと置き換えるので、途中には打てず、飾り付きの文も壊れる */
+  private usualKeyboard?: string;
+  async insert(text: string) {
+    if (!this.usualKeyboard) {
+      this.usualKeyboard = (await this.adb.shell('settings', 'get', 'secure', 'default_input_method')).trim();
+      await this.adb.shell('ime', 'enable', KEYBOARD); await this.adb.shell('ime', 'set', KEYBOARD);
+    }
+    if (!await this.rpc.call<boolean>('insert', { text })) throw new CheckError('文字を入力できませんでした。先に、入力欄を押してください');
+  }
+  async insertEnd() { const id = this.usualKeyboard; this.usualKeyboard = undefined; if (id) { await this.adb.shell('ime', 'set', id); await this.adb.shell('ime', 'disable', KEYBOARD); } }
+  async doubleTap(p: Point) { await this.rpc.call('doubleTap', p); }
+  async trace(points: Point[], fast = false) { await this.rpc.call('path', { points: points.map((p) => [p.x, p.y]), seconds: fast ? 0.12 : 0.25, fast }); }
+  /** t.device.addFile で入れたもの。次の項目の始めと、終わるときに消す */
+  private added: string[] = [];
+  private async dropAdded() { if (!this.added.length) return; for (const f of this.added.splice(0)) await this.adb.shell('rm', '-f', f); await this.scan(); }
+  readonly outside: Outside = {
+    home: async () => { await this.rpc.call('key', { key: 'HOME' }); await delay(1500); },
+    open: async (id = this.id) => {
+      const activity = id === this.id ? `${this.id}/${this.activity}` : (await this.adb.shell('cmd', 'package', 'resolve-activity', '--brief', '-c', 'android.intent.category.LAUNCHER', id)).trim().split('\n').at(-1) ?? '';
+      // 一覧から開くときと同じ形で開くと、動いているアプリは、開き直さずに手前へ出る
+      const out = activity.includes('/') ? await this.adb.shell('am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', activity) : 'Error'; if (/^Error/m.test(out)) throw new CheckError(`アプリ「${id}」を手前に出せません。専用のエミュレーターに入っているかを確かめてください`); await delay(500);
+    },
+    // 通信と位置合わせは共有し、読む相手だけを変える
+    app: (id): Surface => {
+      const s: AndroidAppSurface = Object.create(this); s.id = id; if (id !== 'home') return s;
+      const find = s.find.bind(s); let known = false;
+      s.find = async (t) => { if (!known) { s.id = await this.launcher(); known = true; } return find(t); }; return s;
+    },
+    addFile: async (file) => {
+      await this.verifyIsolation(); const to = `/sdcard/${/\.(png|jpe?g|webp|gif|heic)$/i.test(file) ? 'Pictures' : /\.(mp4|mov|m4v|webm)$/i.test(file) ? 'Movies' : 'Download'}/${path.basename(file)}`;
+      const size = await this.adb.shell('stat', '-c', '%s', to).then((x) => Number(x.trim()), () => null);
+      if (size !== null && !this.added.includes(to) && size !== (await stat(file)).size) throw new CheckError(`端末に、同じ名前の別のファイル「${path.basename(file)}」がすでにあります。ファイルの名前を変えてください`);
+      await this.adb.run('push', file, to); this.added.push(to); await this.scan();
+    },
+    readFile: async (name, group) => {
+      if (group) throw new CheckError('group は、iOS のアプリだけで使えます'); await this.verifyIsolation();
+      if (path.isAbsolute(name) || name.split('/').includes('..')) throw new CheckError('アプリの保存場所の中の、相対パスで書いてください（例: files/notes.json）');
+      // 失敗の理由は、中身とは別に、先に確かめる
+      const said = (e: any) => `${e.stderr}${e.stdout}`, none = () => new CheckError(`アプリの保存場所に「${name}」がありません`), quoted = (p: string) => `'${p.replaceAll("'", "'\\''")}'`;
+      const release = await this.adb.shell('run-as', this.id, 'ls', name).then(() => false, (e) => { if (/not debuggable/.test(said(e))) return true; throw none(); });
+      if (!release) return this.adb.raw(`run-as ${this.id} cat ${quoted(name)}`);
+      // 配布用のアプリは、OS がほかから読ませない。Google Play のないエミュレーターでだけ、管理者の権限で読める
+      if (await this.adb.shell('su', '0', 'id', '-u').then((x) => x.trim() !== '0', () => true)) throw new CheckError('配布用にビルドしたアプリの保存場所は、Google Play のないシステムイメージで作った専用エミュレーターでだけ読めます。作り直し方: npx anomalyhunt guide targets');
+      const file = `/data/user/0/${this.id}/${name}`; await this.adb.shell('su', '0', 'ls', file).catch(() => { throw none(); });
+      return this.adb.raw(`su 0 cat ${quoted(file)}`);
+    },
+  };
+  private async launcher() { const out = await this.adb.shell('cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME'); return out.trim().split('\n').at(-1)!.split('/')[0]; }
+  /** 写真やファイルの一覧に、入れたものを反映する */
+  private async scan() { await this.adb.shell('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary').catch(() => {}); }
   async longPress(p: { x: number; y: number }, seconds: number) { await this.rpc.call('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.rpc.call('drag', { ...from, toX: to.x, toY: to.y, hold: 0.6, seconds: 0.8 }); }
   protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.rpc.call('drag', { ...from, toX: to.x, toY: to.y }); }
@@ -116,7 +175,7 @@ export class AndroidAppSurface extends NativeSurface {
   async alive() { return this.rpc.alive && this.rpc.call('ping', {}, 5000).then(() => true, () => false); }
   async close() {
     this.window.stop(); process.off('exit', this.kill);
-    if (this.adb && await this.adb.isOurs()) { await this.halt().catch(() => {}); for (const p of this.ports) await this.adb.run(...p).catch(() => {}); if (this.stop) await this.adb.run('emu', 'kill').catch(() => {}); }
+    if (this.adb && await this.adb.isOurs()) { await this.halt().catch(() => {}); await this.dropAdded().catch(() => {}); for (const p of this.ports) await this.adb.run(...p).catch(() => {}); if (this.stop) await this.adb.run('emu', 'kill').catch(() => {}); }
     this.socket?.end(); this.runner?.kill(); this.stop?.();
     await this.release?.();
   }

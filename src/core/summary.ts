@@ -1,0 +1,14 @@
+import type { Category } from '../types.js';
+import type { ItemReport, ItemResult } from '../session.js';
+
+const NAMES: Record<ItemResult, string> = { passed: '成功', failed: '失敗', skipped: '対象外', stopped: '中止' };
+const time = (ms: number) => { const s = ms / 1000; return s < 60 ? `${s.toFixed(1)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`; };
+const count = (list: ItemReport[]) => (Object.keys(NAMES) as ItemResult[]).map((k) => [k, list.filter((r) => r.result === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${NAMES[k]} ${n}`).join('・');
+/** 実行の終わりに出す、結果の数・カテゴリごとの時間・失敗の一覧 */
+export function summarize(reports: ItemReport[], categories: Category[]): string {
+  const sum = (list: ItemReport[]) => list.reduce((a, r) => a + r.ms, 0);
+  const lines = [`\n結果: ${count(reports)}（${time(sum(reports))}）`];
+  for (const c of categories) { const list = reports.filter((r) => c.items.some((i) => i.id === r.id)); if (list.length) lines.push(`  ${c.id}  ${c.title}: ${count(list)}（${time(sum(list))}）`); }
+  const bad = reports.filter((r) => r.result === 'failed' || (r.result === 'stopped' && r.message)); if (bad.length) lines.push('うまくいかなかった項目:', ...bad.map((r) => `  ${r.id}  ${r.message ?? ''}`));
+  return lines.join('\n');
+}

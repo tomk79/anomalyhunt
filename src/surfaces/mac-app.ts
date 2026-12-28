@@ -2,14 +2,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { MacAppTarget, Rect } from '../types.js';
+import type { MacAppTarget, Rect, WindowBounds } from '../types.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
 import { canCaptureScreen, captureWindowPng, run } from '../platform/mac.js';
-import { changed, LIBRARY, snapshot } from '../platform/snapshot.js';
+import { UsualData } from '../platform/snapshot.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { NativeSurface } from './native-surface.js';
-import type { AppStart, Found, SurfaceTarget } from './surface.js';
+import type { AppStart, Found, Point, SurfaceTarget } from './surface.js';
 import { showsInTree, webDialog, type TreeFound, type UiNode } from './tree.js';
 
 const plist = async (file: string, key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', file])).stdout.trim();
@@ -18,9 +18,10 @@ const plist = async (file: string, key: string) => (await run('plutil', ['-extra
 export class MacAppSurface extends NativeSurface {
   readonly view = 'mac-app';
   private helper?: MacHelper; private child?: ChildProcess; private folder!: TestFolder;
-  private exe = ''; private bundleId = ''; private appName = ''; private before?: Map<string, string>; private told = false; private log = '';
+  private exe = ''; private bundleId = ''; private appName = ''; private usual?: UsualData; private told = false; private log = '';
   private kill = () => { this.child?.kill('SIGKILL'); };
   constructor(private target: MacAppTarget, private name: string, private dir: string) { super(); }
+  get appDir() { return this.folder?.dir; }
 
   async preflight() {
     (await MacHelper.open(this.dir)).close();
@@ -37,28 +38,28 @@ export class MacAppSurface extends NativeSurface {
     this.helper = await MacHelper.open(this.dir);
     await this.begin('/');
   }
-  /** 普段のデータの場所の、いまの状態 */
-  private async usual() {
-    const names = [...new Set([this.bundleId, `${this.bundleId}.plist`, `${this.bundleId}.binarycookies`, `${this.bundleId}.savedState`, this.appName])];
-    const now = await snapshot(LIBRARY.flatMap((l) => names.map((n) => path.join(os.homedir(), 'Library', l, n)))).catch((e) => { throw this.refuse(`普段のデータの場所を読めません（${messageOf(e)}）`); });
-    if (!now) throw this.refuse('普段のデータのファイルが多すぎて、書き換わっていないかを確かめられません'); return now;
-  }
   private refuse(why: string) { return new AbortError(`アプリが、テスト専用の場所だけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を自分で決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください', 'テスト用に、別の識別子（CFBundleIdentifier）でビルドする方法もあります'], 'safety'); }
   /** 最初の起動の前から、普段のデータが変わっていないか */
-  private async untouched() { const p = this.before && changed(this.before, await this.usual()); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
+  private async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
   protected async startApp(start: string) {
     if (start !== '/') throw new CheckError('macOS のアプリでは、start に「/」以外を書けません');
-    this.before ??= await this.usual(); this.log = '';
+    await (this.usual ??= new UsualData([this.bundleId, this.appName])).remember().catch((e) => { throw this.refuse(messageOf(e)); }); this.log = '';
     const home = this.folder.dir;
-    this.child = spawn(this.exe, this.target.args ?? [], { cwd: this.dir, env: { ...process.env, ...this.options.env, ...this.target.env, HOME: home, CFFIXED_USER_HOME: home, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    this.child = spawn(this.exe, this.launchOptions?.args ?? this.target.args ?? [], { cwd: this.dir, env: { ...this.envFor(this.target.env, process.env), HOME: home, CFFIXED_USER_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const s of [this.child.stdout!, this.child.stderr!]) s.on('data', (d) => { this.log = (this.log + d).slice(-2000); });
     this.child.on('error', () => {}); process.once('exit', this.kill);
     for (let i = 0; i < 150; i++) {
       if (!this.running) throw new AbortError('アプリが起動せずに終わりました', [this.log.trim()]);
-      if (await this.helper!.call('place', { pid: this.child.pid, x: this.options.area.x, y: this.options.area.y }).catch(() => false)) return;
+      // 開き直したときは動かさない。アプリが、前の位置に戻すかどうかを確かめられるようにするため
+      if (this.placed ? await this.ask<unknown>('bounds').then(() => this.ask('activate')).then(() => true, () => false) : await this.helper!.call('place', { pid: this.child.pid, x: this.options.area.x, y: this.options.area.y }).catch(() => false)) {
+        const { area, shared } = this.options; if (!this.placed && shared) { const b = await this.bounds(); if (b.width > area.width || b.height > area.height) await this.setBounds({ width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) }); }
+        this.placed = true; return;
+      }
       await delay(200);
     }
   }
+  /** 一度、置き場所を決めたか。項目の始めに決め直す */
+  private placed = false;
   private get running() { return !!this.child?.pid && this.child.exitCode === null && this.child.signalCode === null; }
   async verifyIsolation() {
     if (!this.running) throw this.refuse('アプリが動いていません');
@@ -76,7 +77,7 @@ export class MacAppSurface extends NativeSurface {
     c.kill('SIGTERM'); for (let i = 0; i < 30 && this.running; i++) await delay(100);
     if (this.running) { c.kill('SIGKILL'); for (let i = 0; i < 30 && this.running; i++) await delay(100); }
   }
-  async clearOwnData() { await this.folder.clear(); }
+  async clearOwnData() { await this.folder.clear(); this.placed = false; }
 
   private ask<T = any>(op: string, args: object = {}) { return this.helper!.call<T>(op, { pid: this.child!.pid, ...args }); }
   protected async tree(complete = false) {
@@ -101,6 +102,13 @@ export class MacAppSurface extends NativeSurface {
   /** 読み残しがあるか、ウィンドウが1つも読めないか、ウェブのダイアログの後ろを読めなければ、映っているとみなす */
   override async shows(texts: string[]) { try { const roots = await this.tree(true); return !roots.some((r) => r.role !== 'menubar') || webDialog(roots) || showsInTree(roots, texts); } catch { return true; } }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); await this.ask('tap', p); }
+  async front() { await this.ask('activate'); await delay(300); }
+  async hover(p: Point) { await this.ask('hover', p); }
+  async rightClick(p: Point) { await this.ask('tap', { ...p, right: true }); }
+  async doubleTap(p: Point) { await this.ask('tap', { ...p, clicks: 2 }); }
+  async trace(points: Point[], fast = false) { await this.ask('path', { points: points.map((p) => [p.x, p.y]), fast }); }
+  async bounds(): Promise<WindowBounds> { const [x, y, width, height] = await this.ask<number[]>('bounds'); return { x, y, width, height }; }
+  async setBounds(b: Partial<WindowBounds>) { await this.ask('bounds', { set: { ...await this.bounds(), ...b } }); await delay(200); }
   async longPress(p: { x: number; y: number }, seconds: number) { await this.ask('press', { ...p, seconds }); }
   async drag(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('drag', { ...from, toX: to.x, toY: to.y }); }
   protected async scroll(from: { x: number; y: number }, to: { x: number; y: number }) { await this.ask('scroll', { x: from.x, y: from.y, dx: to.x - from.x, dy: to.y - from.y }); }
@@ -123,4 +131,9 @@ export async function executableOf(app: string): Promise<string> {
   if (!app.endsWith('.app')) return app;
   await readFile(path.join(app, 'Contents', 'Info.plist')).catch(() => { throw new AbortError(`アプリがありません: ${app}`, ['targets の path と build を確かめてください']); });
   return path.join(app, 'Contents', 'MacOS', await plist(path.join(app, 'Contents', 'Info.plist'), 'CFBundleExecutable'));
+}
+/** .app の識別子と名前 */
+export async function appInfo(app: string) {
+  const info = path.join(app, 'Contents', 'Info.plist'); const id = await plist(info, 'CFBundleIdentifier').catch(() => { throw new AbortError(`アプリがありません: ${app}`, ['targets の path と build を確かめてください']); });
+  return { id, name: path.basename(app, '.app') };
 }

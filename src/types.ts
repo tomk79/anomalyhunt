@@ -21,7 +21,13 @@ interface AppTarget extends TargetCommon {
   env?: Record<string, string>;
 }
 /** Chrome。ウェブアプリと、画面だけをブラウザで開けるアプリに使います */
-export interface ChromeTarget extends WebTarget { kind: 'chrome'; /** 既定は 'pc' */ size?: 'pc' | 'mobile' }
+export interface ChromeTarget extends WebTarget {
+  kind: 'chrome';
+  /** 既定は 'pc' */
+  size?: 'pc' | 'mobile';
+  /** 表示の条件と、ページを開く前の準備。項目の browser と合わせて使い、同じものは項目のほうが優先されます */
+  browser?: BrowserOptions;
+}
 /** 専用の iOS シミュレーターの Safari */
 export interface SafariIosTarget extends WebTarget { kind: 'safari-ios' }
 export interface ElectronTarget extends AppTarget {
@@ -30,7 +36,17 @@ export interface ElectronTarget extends AppTarget {
   entry?: string;
   /** 配布と同じ形のアプリ（.app）。書くと、entry の代わりにこれを起動します */
   path?: string;
+  /** アプリの場所の後ろに付ける、起動の引数 */
   args?: string[];
+  /** アプリの場所より前に置く引数（例：['-r', './test/block-network.cjs']）。entry で起動するときだけ使えます。相対パスは、設定ファイルのフォルダが基準です */
+  electronArgs?: string[];
+  /**
+   * 普段のデータとの分け方。既定の 'userData' は、--user-data-dir でテスト専用のフォルダを渡します。
+   * 'home' は、ホームフォルダごとテスト専用のものに差し替えます。app.setPath を呼ぶアプリや、書類フォルダにも保存するアプリに使います
+   */
+  isolation?: 'userData' | 'home';
+  /** 新しく開いたウィンドウが、ほかと重なるときに、空いている場所へ動かします。既定は false（アプリが決めた位置のまま） */
+  tileWindows?: boolean;
 }
 /** macOS のアプリ（Tauri など） */
 export interface MacAppTarget extends AppTarget { kind: 'mac-app'; /** .app の場所 */ path: string; args?: string[] }
@@ -39,6 +55,36 @@ export interface IosAppTarget extends AppTarget { kind: 'ios-app'; /** シミュ
 /** 専用の Android エミュレーターに入れるアプリ */
 export interface AndroidAppTarget extends AppTarget { kind: 'android-app'; /** .apk の場所 */ path: string; /** 起動する画面。省くと、アプリの一覧から開く画面 */ activity?: string }
 export type TargetConfig = ChromeTarget | SafariIosTarget | ElectronTarget | MacAppTarget | IosAppTarget | AndroidAppTarget;
+
+/** ブラウザ（Chrome）の表示の条件と、ページを開く前の準備 */
+export interface BrowserOptions {
+  /** 表示領域の大きさ */
+  viewport?: { width: number; height: number };
+  /** 例：'America/New_York' */
+  timezone?: string;
+  /** 配色（ダークモード）。既定は、Mac の設定のまま */
+  colorScheme?: 'light' | 'dark';
+  /** ページのコードより先に、ページの中で動かす関数。ページを開くたびに動きます。外側の変数は使えません */
+  init?: () => void;
+  /** 通信の差し替え。先に書いたものが優先されます */
+  routes?: Route[];
+}
+/** 差し替えの答え。'abort' は通信の失敗、'pass' は本物へ通します */
+export type RouteAnswer = 'abort' | 'pass' | { status?: number; headers?: Record<string, string>; /** JSON にして返す値 */ json?: unknown; /** 文字のまま返す中身 */ body?: string; contentType?: string };
+export interface RouteRequest { url: string; method: string; headers: Record<string, string>; body: string | null }
+export interface Route { /** 宛先。'https://api.example.com/**' のような形（* は / 以外、** はすべて）か、正規表現 */ url: string | RegExp; answer: RouteAnswer | ((request: RouteRequest) => RouteAnswer | Promise<RouteAnswer>) }
+
+/** アプリそのものを動かす実行先の、起動の条件。実行先の設定に重ねます */
+export interface LaunchOptions {
+  /** 実行先の env に重ねます。undefined を書いたものは渡しません */
+  env?: Record<string, string | undefined>;
+  /** 書くと、実行先の args の代わりに使います */
+  args?: string[];
+  /** 書くと、実行先の electronArgs の代わりに使います */
+  electronArgs?: string[];
+}
+/** 1つの項目の中で一緒に動かす、2つ目からのアプリ */
+export interface InstanceOptions { start?: string; launch?: LaunchOptions; browser?: BrowserOptions }
 
 /** 画面の中の対象。文字列だけを書くと「その名前の、押せるものか文字」を指します。 */
 export type Target = string | TargetSpec;
@@ -55,6 +101,10 @@ export interface TargetSpec {
   testId?: string;
   /** ウェブの画面（Electron の画面を含む）専用の逃げ道。ほかの対象では使えません */
   css?: string;
+  /** name・label・text を、一部ではなく全体の一致で探します */
+  exact?: boolean;
+  /** iframe の中を探します。iframe の title・aria-label・name か、URL の一部を書きます。入れ子なら外側から順に並べます。ウェブと Electron だけで使えます */
+  frame?: string | string[];
   /** この中だけを探します */
   within?: TargetSpec;
   /** 複数あるときの順番（0 から）。並び順そのものを確かめるときだけ使います */
@@ -63,15 +113,27 @@ export interface TargetSpec {
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
-export interface TestContext {
-  /** 人に見せる1ステップ。操作・期待する結果・中身の順に書きます。 */
-  step(operation: string, expect: string, body: () => Promise<void> | void): Promise<void>;
+/** 判定の指定 */
+export interface SeeOptions { /** この判定だけの制限時間（ミリ秒）。省くと、設定の timeout */ timeout?: number }
+export interface WindowBounds { x: number; y: number; width: number; height: number }
+export type SwipeDirection = 'up' | 'down' | 'left' | 'right';
+
+/** 1つのアプリの画面に対する、操作と判定 */
+export interface AppContext {
   /** アプリ内のページを開きます（例：'/settings'）。モバイルのアプリでは、アプリが受け付ける URL（例：'myapp://settings'）を書きます。 */
   open(path: string): Promise<void>;
   /** 枠を出してから押します。 */
   tap(target: Target): Promise<void>;
+  /** 続けて2回押します。 */
+  doubleTap(target: Target): Promise<void>;
+  /** マウスを重ねます。モバイルの実行先では使えません。 */
+  hover(target: Target): Promise<void>;
+  /** 右クリックします。開いたメニューの項目は、続けて t.tap で押します。モバイルの実行先では使えません。 */
+  rightClick(target: Target): Promise<void>;
   /** 入力欄の中身を消してから、1文字ずつ入力します。secret を付けた値とパスワード欄の値は、パネルにも記録にも出しません。 */
   fill(target: Target, text: string, options?: { secret?: boolean }): Promise<void>;
+  /** 中身を消さずに、いまカーソルのある場所へ1文字ずつ打ちます。 */
+  type(text: string, options?: { secret?: boolean }): Promise<void>;
   /** 選択欄から、表示名で選びます。OS の選択メニューは開きません。 */
   select(target: Target, optionLabel: string): Promise<void>;
   /** 対象が見えるところまでスクロールします。 */
@@ -84,22 +146,83 @@ export interface TestContext {
   longPress(target: Target, seconds?: number): Promise<void>;
   /** from を押したまま、to まで動かします。 */
   drag(from: Target, to: Target): Promise<void>;
+  /** 対象の中に、押したまま線を描きます。点は、対象の左上を [0, 0]、右下を [1, 1] とする割合で、2つ以上並べます。 */
+  draw(target: Target, points: [number, number][]): Promise<void>;
+  /** 対象の上から、指で払います。distance は動かす長さ（既定は、対象の大きさの7割か 200 の、大きいほう）。 */
+  swipe(target: Target, direction: SwipeDirection, distance?: number): Promise<void>;
+  /** ファイルの選択を開くもの（input type="file" か、それを開くボタン）を押し、ファイルを渡します。相対パスは、設定ファイルのフォルダが基準です。 */
+  attach(target: Target, files: string | string[]): Promise<void>;
+  /** 対象の上に、ファイルを落とします。 */
+  dropFiles(target: Target, files: string | string[]): Promise<void>;
+  /** いまカーソルのある場所に貼り付けます。Mac のクリップボードは使いません。 */
+  paste(content: string | { files: string | string[] }): Promise<void>;
   /** キーを押します（例：'Enter'、'Meta+S'）。 */
   key(keys: string): Promise<void>;
   /** PC のアプリのメニューバーから選びます（例：t.menu('ファイル', '保存')）。 */
   menu(...names: string[]): Promise<void>;
+
+  /** これから操作するウィンドウを、タイトルか URL の一部で選びます。何も渡さなければ、自動（手前に来たもの）に戻します。Electron だけで使えます。 */
+  window(which?: { title?: string; url?: string; /** 複数あるときの、開いた順番（0 から） */ nth?: number }, /** パネルに出す呼び名 */ name?: string): Promise<void>;
+  /** ウィンドウの位置と大きさを変えます。位置は、画面の左上が原点です。Chrome の幅と高さは、表示領域の大きさです。 */
+  setWindow(bounds: Partial<WindowBounds>): Promise<void>;
+  /** ウィンドウの位置と大きさを確かめます。書いたものだけを比べます。 */
+  seeWindow(bounds: Partial<WindowBounds>, options?: SeeOptions): Promise<void>;
+
+  /** 次に開く alert・confirm・prompt への答えを、先に決めておきます。true は OK、false はキャンセル、文字は prompt への答えです。 */
+  answerDialog(answer: boolean | string): Promise<void>;
+  /** 決めておいた答えで閉じたダイアログの文言を、開いた順に確かめます。 */
+  seeDialog(message: string, options?: SeeOptions): Promise<void>;
+  /** 通信を差し替えます。後から書いたものが優先されます。Chrome と Electron だけで使えます。 */
+  route(url: Route['url'], answer: Route['answer']): Promise<void>;
+
+  /** 最後の手段。ページの中で関数を動かし、返した値を受け取ります。関数の中では、外側の変数を使えません。値は arg で渡します。 */
+  evaluate<R, A = undefined>(description: string, fn: (arg: A) => R | Promise<R>, arg?: A, options?: SeeOptions): Promise<R>;
+  /** 最後の手段。Electron のメインプロセスで関数を動かします。1つ目の引数は、require('electron') の中身です。 */
+  evaluateMain<R, A = undefined>(description: string, fn: (electron: any, arg: A) => R | Promise<R>, arg?: A, options?: SeeOptions): Promise<R>;
+
   /** 見えるようになるまで待って確かめます。 */
-  see(target: Target): Promise<void>;
+  see(target: Target, options?: SeeOptions): Promise<void>;
   /** 見えなくなるまで待って確かめます。 */
-  notSee(target: Target): Promise<void>;
+  notSee(target: Target, options?: SeeOptions): Promise<void>;
+  /** スクロールしなくても、画面の中に全体が入っていることを確かめます。 */
+  seeInView(target: Target, options?: SeeOptions): Promise<void>;
+  /** 押せる状態（有効）であることを確かめます。 */
+  seeEnabled(target: Target, options?: SeeOptions): Promise<void>;
+  /** 無効になっていることを確かめます。 */
+  seeDisabled(target: Target, options?: SeeOptions): Promise<void>;
   /** 入力欄の値を確かめます。 */
-  seeValue(target: Target, value: string): Promise<void>;
+  seeValue(target: Target, value: string, options?: SeeOptions): Promise<void>;
   /** 見えている数を確かめます。 */
-  seeCount(target: Target, count: number): Promise<void>;
+  seeCount(target: Target, count: number, options?: SeeOptions): Promise<void>;
+}
+
+/** 専用のシミュレーターとエミュレーターで、テスト対象のアプリの外を扱います */
+export interface DeviceContext {
+  /** ホーム画面へ戻ります。 */
+  home(): Promise<void>;
+  /** アプリを手前に出します。id は、iOS のバンドル ID か、Android のパッケージ名。省くと、テスト対象のアプリに戻ります（開き直しはしません）。 */
+  open(id?: string): Promise<void>;
+  /** ほかのアプリの画面への、操作と判定。'home' は、ホーム画面（ウィジェットを含む）です。先に home か open で、その画面を出しておきます。 */
+  app(id: string, /** パネルに出す呼び名 */ name?: string): AppContext;
+  /** 端末へファイルを入れます。画像と動画は写真のアプリから、ほかはファイルのアプリから選べます。相対パスは、設定ファイルのフォルダが基準です。 */
+  addFile(file: string): Promise<void>;
+  /** テスト対象のアプリが保存したファイルを読みます。パスは、アプリの保存場所の中の相対パスです。 */
+  readFile(path: string, options?: { /** iOS の App Group の中を読むとき */ group?: string }): Promise<Buffer>;
+}
+
+export interface TestContext extends AppContext {
+  /** 人に見せる1ステップ。操作・期待する結果・中身の順に書きます。 */
+  step(operation: string, expect: string, body: () => Promise<void> | void): Promise<void>;
+  /** 人に操作してもらうステップ。パネルに操作を示し、中身の判定が満たされるまで、長めに待ちます。 */
+  byHand(operation: string, expect: string, body: () => Promise<void> | void, options?: { /** 待つ上限（ミリ秒）。既定は5分 */ timeout?: number }): Promise<void>;
   /** 自由な判定。関数が true を返すまで待ちます。例外は「まだ満たさない」とみなします。 */
-  check(description: string, test: () => unknown): Promise<void>;
+  check(description: string, test: () => unknown, options?: SeeOptions): Promise<void>;
   /** 動きを人に見せるための間。速度の設定に従います。 */
   watch(ms: number): Promise<void>;
+  /** 項目の instances に書いた、一緒に動いているアプリ */
+  app(name: string): AppContext;
+  /** アプリの外の操作。ios-app と android-app だけで使えます。 */
+  readonly device: DeviceContext;
   /** いま選ばれている実行条件 */
   readonly env: { /** 実行先の名前。targets を書いていなければ view と同じ */ target: string; view: ViewKind | Exclude<TargetKind, 'chrome' | 'safari-ios'>; app?: AppMode; services: Record<string, string>; url: string };
 }
@@ -113,10 +236,24 @@ export interface Item {
   prepare?: (ctx: PrepareContext) => Promise<void> | void;
   /** この項目を実行しない表示方法か、実行先の名前 */
   skipOn: string[];
+  /** この項目だけの、起動の条件。アプリそのものを動かす実行先で使います。ウェブの実行先では動かせないので、skipOn に書いてください */
+  launch?: LaunchOptions;
+  /** この項目だけの、ブラウザの条件。Chrome だけで使えます。ほかの実行先は、skipOn に書いてください */
+  browser?: BrowserOptions;
+  /** 一緒に動かす、2つ目からのアプリ。名前を付け、t.app(名前) で操作します。保存先は、それぞれに分かれます */
+  instances?: Record<string, InstanceOptions>;
+  /** 項番を指定したときだけ動かします。全件とカテゴリの実行には含めません */
+  manual?: boolean;
   run: (t: TestContext) => Promise<void>;
 }
 export interface Category { id: string; title: string; items: Item[] }
-export interface PrepareContext { url: string; dir?: string; env: Record<string, string> }
+export interface PrepareContext {
+  url: string; dir?: string; env: Record<string, string>;
+  /** アプリの保存場所にしている、テスト専用のフォルダ。Electron では userData、isolation: 'home' と macOS のアプリではホームフォルダ */
+  appDir?: string;
+  /** 項目の instances ごとの保存先 */
+  instances: Record<string, { dir?: string; appDir?: string }>;
+}
 
 export interface AppLaunch {
   /** アプリを起動するコマンド */
@@ -138,7 +275,11 @@ export interface StorageContext {
   marker: string;
   /** fileStorage の場合の、テスト専用フォルダ */
   dir: string;
+  /** アプリの保存場所にしている、テスト専用のフォルダ。Electron では userData、isolation: 'home' と macOS のアプリではホームフォルダ */
+  appDir?: string;
   env: Record<string, string>;
+  /** 項目の instances で一緒に動かす、2つ目からのアプリなら、その名前 */
+  instance?: string;
 }
 
 /** 保存先。fileStorage / customStorage / browserStorage / appStorage で作ります。 */
@@ -146,7 +287,7 @@ export interface Storage {
   kind: 'file' | 'custom' | 'browser' | 'app';
   name: string;
   env: Record<string, string>;
-  /** @internal */ open(projectDir: string): Promise<OpenedStorage>;
+  /** @internal */ open(projectDir: string, /** 一緒に動かす、2つ目からのアプリの名前 */ instance?: string): Promise<OpenedStorage>;
 }
 export interface OpenedStorage {
   dir: string;
@@ -157,6 +298,8 @@ export interface OpenedStorage {
   /** 動いているアプリ越しに見えた目印 */
   seenByApp(ctx: StorageContext): Promise<unknown>;
   reset(ctx: StorageContext): Promise<void>;
+  /** 初期データを置きます。アプリ自身の保存場所も空にした後に呼ばれます */
+  seed?(ctx: StorageContext): Promise<void>;
   /** ブラウザの中だけに保存する場合 true。確認の対象が Surface になる */
   browserOnly: boolean;
 }
@@ -198,6 +341,8 @@ export interface Config {
   features?: Feature[];
   /** 自動判定の制限時間（ミリ秒）。既定は 8000 */
   timeout?: number;
+  /** 操作パネルと、entry で起動する Electron の本体の場所（.app か実行ファイル）。省くと、このプロジェクトの electron を使います */
+  electron?: string;
   issue?: { /** 'owner/name'。省略時は git の origin */ repo?: string; labels?: string[] };
   agent?: { /** 確認後、依頼文を標準入力で受け取るコマンド */ command?: string };
 }

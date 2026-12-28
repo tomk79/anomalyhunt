@@ -1,128 +1,225 @@
-import { realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { _electron, type ElectronApplication, type Page } from 'playwright-core';
-import type { ElectronTarget, Rect } from '../types.js';
-import { AbortError, BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
+import { fileURLToPath } from 'node:url';
+import { _electron, type Dialog, type ElectronApplication, type Page } from 'playwright-core';
+import type { ElectronTarget, LaunchOptions, Rect, Route, WindowBounds } from '../types.js';
+import { AbortError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
 import { captureWindowPng } from '../platform/mac.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { inPage } from './in-page.js';
-import { executableOf } from './mac-app.js';
-import type { AppStart, Found, SurfaceTarget } from './surface.js';
-import { findInTree, showsInTree, type TreeFound, type UiNode } from './tree.js';
-import { WebSurface } from './web-surface.js';
+import { appInfo, executableOf } from './mac-app.js';
+import { UsualData } from '../platform/snapshot.js';
+import { PlaywrightSurface } from './playwright-surface.js';
+import type { AppStart, Found, Point, SurfaceTarget } from './surface.js';
+import { findInTree, showsInTree, solid, type TreeFound, type UiNode } from './tree.js';
 
+/** 差し替えたホームフォルダに、普段と同じように用意しておくフォルダ */
+const HOME_FOLDERS = ['Library/Application Support', 'Documents', 'Downloads', 'Desktop', 'Pictures', 'Music', 'Movies'];
+/** アプリに保存先を尋ねる場所の名前。temp は OS が決めるので、確かめない */
+const PLACES = ['home', 'appData', 'userData', 'sessionData', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos', 'logs', 'crashDumps'];
+/** まだないフォルダは、ある親までの本当の場所で比べる */
+async function real(p: string): Promise<string> { return realpath(p).catch(async () => path.dirname(p) === p ? p : path.join(await real(path.dirname(p)), path.basename(p))); }
+/** Electron の本体の場所。決めていなければ、プロジェクトに入っているものを使います */
+export async function electronBinary(dir: string, given?: string): Promise<string> {
+  if (given) return executableOf(path.resolve(dir, given));
+  try { return createRequire(path.join(dir, 'package.json'))('electron') as string; }
+  catch (e) { throw new AbortError('このプロジェクトに Electron が見つかりません', ['npm install を済ませてください', '別の場所にあるものを使うときは、設定の electron に、本体の場所を書いてください', messageOf(e).split('\n')[0]], 'preflight'); }
+}
+
+/** OS が描いた部品か */
+const isNative = (found?: Found) => !!(found as TreeFound | undefined)?.node;
 /** Electron のアプリ。画面の中はウェブと同じように、OS のダイアログとメニューは macOS の操作役で扱います。 */
-export class ElectronSurface extends WebSurface {
+export class ElectronSurface extends PlaywrightSurface {
   readonly view = 'electron';
   private app?: ElectronApplication; private helper?: MacHelper; private folder!: TestFolder; private options!: AppStart; private pid = 0;
-  private unsupported?: string; private inDialog = false; private start = '/';
+  private inDialog = false; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page;
   private kill = () => { try { this.app?.process().kill('SIGKILL'); } catch { /* すでに終わっている */ } };
-  constructor(private target: ElectronTarget, private name: string, private dir: string) { super(); }
+  constructor(private target: ElectronTarget, private name: string, private dir: string, private binary?: string) { super(); }
+  get appDir() { return this.folder?.dir; }
+  private get home() { return this.target.isolation === 'home'; }
 
   async preflight() { (await MacHelper.open(this.dir)).close(); }
   async launch(options: AppStart) {
     this.options = options; this.appUrl = options.url;
-    this.folder = await testFolder(this.dir, `app-${this.name}`);
+    this.folder = await testFolder(this.dir, `${this.home ? 'home' : 'app'}-${this.name}`);
+    if (this.home) { this.usual = new UsualData(await this.names()); await this.furnish(); }
     this.helper = await MacHelper.open(this.dir);
     await this.begin('/');
   }
-  async begin(start: string) {
-    this.start = start; this.unsupported = undefined;
-    const { entry, path: packaged, args = [] } = this.target;
-    let executablePath: string;
-    if (packaged) executablePath = await executableOf(path.resolve(this.dir, packaged));
-    else try { executablePath = createRequire(path.join(this.dir, 'package.json'))('electron') as string; } catch (e) { throw new AbortError('このプロジェクトに Electron が見つかりません', ['npm install を済ませてください', messageOf(e).split('\n')[0]], 'preflight'); }
-    const { ELECTRON_RUN_AS_NODE: _, ...env } = { ...process.env, ...this.options.env, ...this.target.env, ANOMALYHUNT: '1' } as Record<string, string>;
+  protected contextOf() { return this.app!.context(); }
+  private routes: [Route['url'], Route['answer']][] = [];
+  override async route(url: Route['url'], answer: Route['answer']) { this.routes.push([url, answer]); await super.route(url, answer); }
+  async setArea(area: Rect, shared: boolean) { this.options = { ...this.options, area, shared }; }
+  override async front() { if (!this.options.headless) await (await this.app!.browserWindow(await this.page())).evaluate((w) => { w.show(); w.focus(); }); }
+  private async furnish() { if (this.home) for (const f of HOME_FOLDERS) await mkdir(path.join(this.folder.dir, f), { recursive: true }); }
+  /** 普段のデータの場所に付く、アプリの名前。ソースからの起動では、本体の識別子はどのアプリも同じなので使わない */
+  private async names(): Promise<string[]> {
+    if (this.target.path) { const { id, name } = await appInfo(path.resolve(this.dir, this.target.path)); return [id, name]; }
+    for (let at = path.resolve(this.dir, this.target.entry ?? '.'), up = path.dirname(at); ; at = up, up = path.dirname(at)) {
+      const p = await readFile(path.join(at, 'package.json'), 'utf8').then((t) => JSON.parse(t), () => null); const names = [p?.productName, p?.name].filter((n) => typeof n === 'string' && n); if (names.length) return names;
+      if (at === this.dir || at === up) break;
+    }
+    throw new AbortError('アプリの名前が分からず、普段のデータが書き換わっていないかを確かめられないため、起動せずに中止しました', ['アプリの package.json に、name か productName を書いてください'], 'safety');
+  }
+  async begin(start: string, launch?: LaunchOptions) { this.forgetDialogs(); this.routes = []; await this.startWith(start, launch, true); }
+  private async startWith(start: string, launch: LaunchOptions | undefined, place: boolean) {
+    this.start = start; this.launchOptions = launch; this.chosen = undefined;
+    const { entry, path: packaged } = this.target; const args = launch?.args ?? this.target.args ?? [], first = launch?.electronArgs ?? this.target.electronArgs ?? [];
+    if (packaged && first.length) throw new AbortError('electronArgs は、entry で起動するときだけ使えます（配布と同じ形のアプリは、Node の先読みなどの引数を受け取りません）', ['項目の launch か、実行先の electronArgs を見直してください']);
+    const executablePath = packaged ? await executableOf(path.resolve(this.dir, packaged)) : await electronBinary(this.dir, this.binary);
+    const home = this.folder.dir, { headless } = this.options;
+    const env = Object.fromEntries(Object.entries({ ...process.env, ...this.options.env, ...this.target.env, ...launch?.env, ...(this.home ? { HOME: home, CFFIXED_USER_HOME: home } : {}), ANOMALYHUNT: '1', ELECTRON_RUN_AS_NODE: undefined }).filter(([, v]) => v !== undefined)) as Record<string, string>;
+    await this.usual?.remember();
     try {
-      this.app = await _electron.launch({ executablePath, args: [`--user-data-dir=${this.folder.dir}`, ...(packaged ? [] : [path.resolve(this.dir, entry ?? '.')]), ...args], cwd: this.dir, env, chromiumSandbox: true, colorScheme: null, timeout: 60_000 });
+      this.app = await _electron.launch({ executablePath, args: [
+        // ホームを差し替えると、OS のキーチェーンが見つからず、尋ねる画面が開いて止まる。普段のキーチェーンにも触れさせない
+        ...(this.home ? ['--use-mock-keychain'] : [`--user-data-dir=${home}`]),
+        ...(headless && !packaged ? ['-r', fileURLToPath(new URL('../../ui/hidden.cjs', import.meta.url))] : []), ...first,
+        ...(packaged ? [] : [path.resolve(this.dir, entry ?? '.')]), ...args], cwd: this.dir, env, chromiumSandbox: true, colorScheme: null, timeout: 60_000 });
       process.once('exit', this.kill);
       this.pid = await this.app.evaluate(() => process.pid);
-      this.app.on('window', (p) => this.watch(p)); this.app.windows().forEach((p) => this.watch(p));
-      await this.order(); const first = await this.app.firstWindow({ timeout: 30_000 }); await first.waitForLoadState('load');
+      for (const r of this.routes) await super.route(...r); // 開き直しても、差し替えは続ける
+      this.app.on('window', (p) => this.watchDialogs(p)); this.app.windows().forEach((p) => this.watchDialogs(p));
+      await this.order(); const shown = await this.app.firstWindow({ timeout: 30_000 }); await shown.waitForLoadState('load');
       // 準備ができてから表示するアプリがある。出てこなければ、最初のウィンドウを出す
-      for (const until = Date.now() + 10_000; !await this.page().then(() => true, () => false); await delay(100)) if (Date.now() > until) { await (await this.app.browserWindow(first)).evaluate((w) => w.show()); break; }
+      for (const until = Date.now() + 10_000; !await this.page().then(() => true, () => false); await delay(100)) if (Date.now() > until) { await (await this.app.browserWindow(shown)).evaluate((w) => w.show()); break; }
       await (await this.page()).waitForLoadState('load');
     } catch (e) {
-      await this.halt();
+      await this.stop();
       throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
     }
-    const { x, y } = this.options.area;
-    await (await this.app.browserWindow(await this.page())).evaluate((w: any, at) => { w.setPosition(at.x, at.y); w.show(); w.focus(); }, { x: Math.round(x), y: Math.round(y) });
+    const { x, y, width, height } = this.options.area;
+    // 開き直したときは動かさない。アプリが、前の位置に戻すかどうかを確かめられるようにするため
+    await (await this.app.browserWindow(await this.page())).evaluate((w: any, { at, fit, headless }) => {
+      if (at && fit) { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }
+      if (at) w.setPosition(at.x, at.y); if (headless) w.showInactive(); else { w.show(); w.focus(); }
+    }, { at: place ? { x: Math.round(x), y: Math.round(y) } : null, fit: this.options.shared ? { width: Math.floor(width), height: Math.floor(height) } : null, headless });
     if (start !== '/') await this.open(this.appUrl ? new URL(start, this.appUrl).href : start);
   }
-  private watch(p: Page) { p.on('dialog', (d) => { if (d.type() === 'beforeunload') return void d.accept().catch(() => {}); this.unsupported = `画面の中の ${d.type()}「${d.message()}」が開きました（操作できないため、閉じました）`; void d.dismiss().catch(() => {}); }); }
-  /** 表示されているウィンドウのうち、最後に開いたか、手前に来たもの。閉じる代わりに隠すアプリもあるので、開いた順だけでは決めない */
-  private async page(): Promise<Page> {
+  /** 見えているウィンドウと、手前に来た順番 */
+  private async visible(): Promise<{ page: Page; order: number; id: number; title: string }[]> {
     const app = this.app; if (!app) throw new CheckError('アプリが終了しました');
-    const at = new Map(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => [w.id, (globalThis as any).anomalyhuntOrder?.get(w.id) ?? 0] as [number, number])));
-    let best: Page | undefined, most = -1;
-    for (const p of app.windows()) {
-      if (p.isClosed()) continue;
-      if (!this.ids.has(p)) { const id = await app.browserWindow(p).then((h) => h.evaluate((w) => w.id)).catch(() => 0); if (id) this.ids.set(p, id); }
-      const k = at.get(this.ids.get(p) ?? 0); if (k !== undefined && k > most) { most = k; best = p; }
+    const at = new Map(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => [w.id, [(globalThis as any).anomalyhuntOrder?.get(w.id) ?? 0, w.getTitle()]] as [number, [number, string]])));
+    const out: { page: Page; order: number; id: number; title: string }[] = [];
+    for (const page of app.windows()) {
+      if (page.isClosed()) continue;
+      if (!this.ids.has(page)) { const id = await app.browserWindow(page).then((h) => h.evaluate((w) => w.id)).catch(() => 0); if (id) this.ids.set(page, id); }
+      const id = this.ids.get(page) ?? 0, k = at.get(id); if (k) out.push({ page, id, order: k[0], title: k[1] });
     }
-    if (!best) throw new CheckError('アプリのウィンドウが、画面に出ていません'); return best;
+    return out.sort((a, b) => a.id - b.id);
+  }
+  /** t.window で選んだウィンドウ。選んでいないか、閉じられたら、見えているもののうち、最後に開いたか、手前に来たもの。閉じる代わりに隠すアプリもあるので、開いた順だけでは決めない */
+  protected async page(): Promise<Page> {
+    if (this.chosen?.isClosed()) this.chosen = undefined;
+    const all = await this.visible(); const best = this.chosen ? all.find((w) => w.page === this.chosen) : all.reduce<typeof all[0] | undefined>((a, b) => a && a.order > b.order ? a : b, undefined);
+    if (!best) throw new CheckError(this.chosen ? 't.window で選んだウィンドウが、画面に出ていません' : 'アプリのウィンドウが、画面に出ていません'); return best.page;
   }
   private ids = new WeakMap<Page, number>();
+  async useWindow(which?: { title?: string; url?: string; nth?: number }) {
+    this.guard(); if (!which) { this.chosen = undefined; return 1; }
+    const hits: Page[] = [];
+    for (const { page, title } of await this.visible()) if ((which.title === undefined || title.includes(which.title) || (await page.title().catch(() => '')).includes(which.title)) && (which.url === undefined || page.url().includes(which.url))) hits.push(page);
+    const picked = which.nth !== undefined ? hits.slice(which.nth, which.nth + 1) : hits; if (picked.length !== 1) return picked.length;
+    this.chosen = picked[0]; await (await this.app!.browserWindow(picked[0])).evaluate((w) => { w.show(); w.focus(); }); return 1;
+  }
+  async bounds(): Promise<WindowBounds> { return (await this.app!.browserWindow(await this.page())).evaluate((w) => w.getBounds()); }
+  async setBounds(want: Partial<WindowBounds>) { await (await this.app!.browserWindow(await this.page())).evaluate((w, b) => { w.setBounds({ ...w.getBounds(), ...b }); }, want); }
+  async evaluateMain(fn: Function, arg: unknown) { if (!this.app) throw new CheckError('アプリが終了しました'); return this.app.evaluate(fn as any, arg); }
   /** ウィンドウが開いた順と、手前に来た順を、アプリの側で数えます */
   private order() {
-    return this.app!.evaluate(({ app, BrowserWindow }) => {
+    return this.app!.evaluate(({ app, BrowserWindow }, { area, tile, hide }) => {
       const at = new Map<number, number>(); let n = 0; (globalThis as any).anomalyhuntOrder = at; const up = (w: { id: number }) => { at.set(w.id, ++n); };
+      if (hide) { const off = (w: Electron.BrowserWindow) => { w.setOpacity(0); w.setIgnoreMouseEvents(true); }; BrowserWindow.getAllWindows().forEach(off); app.on('browser-window-created', (_e, w) => off(w)); }
+      type Box = { x: number; y: number; width: number; height: number }; const apart = (a: Box, b: Box) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+      /** ほかと重なっていれば、右隣か下の、空いている場所へ動かす。なければ、少しずらす */
+      const settle = (w: Electron.BrowserWindow) => {
+        if (w.isDestroyed() || w.isModal() || w.getParentWindow()) return; const me = w.getBounds(), others = BrowserWindow.getAllWindows().filter((o) => o !== w && o.isVisible()).map((o) => o.getBounds()); if (others.every((o) => apart(me, o))) return;
+        const spots = others.flatMap((o) => [{ x: o.x + o.width, y: o.y }, { x: o.x, y: o.y + o.height }, { x: o.x - me.width, y: o.y }]); const last = others.at(-1)!;
+        const free = spots.find((p) => { const b = { ...me, ...p }; return b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height && others.every((o) => apart(b, o)); }); const to = free ?? { x: last.x + 40, y: last.y + 40 };
+        w.setPosition(Math.round(to.x), Math.round(to.y));
+      };
+      if (tile) app.on('browser-window-created', (_e, w) => { setImmediate(() => { if (w.isDestroyed()) return; if (w.isVisible()) settle(w); else w.once('show', () => settle(w)); }); });
       for (const w of BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id)) { up(w); w.on('show', () => up(w)); }
       const f = BrowserWindow.getFocusedWindow(); if (f) up(f);
       app.on('browser-window-created', (_e, w) => { up(w); w.on('show', () => up(w)); }); app.on('browser-window-focus', (_e, w) => up(w));
-    });
+    }, { area: this.options.area, tile: !!this.target.tileWindows, hide: !!this.options.headless });
   }
-  private guard() { if (this.unsupported) { const m = this.unsupported; this.unsupported = undefined; throw new CheckError(m); } }
 
   async verifyIsolation() {
+    if (this.home) return this.verifyHome();
     const used = await this.app!.evaluate(({ app }) => [app.getPath('userData'), app.getPath('sessionData')]).catch(() => []);
     const real = await Promise.all(used.map((p) => realpath(p).catch(() => p)));
-    if (real.length !== 2 || real.some((p) => p !== this.folder.dir)) throw new AbortError(`アプリが、テスト専用の保存先を使っていないため、何も消さずに中止しました。\n理由: 保存先が ${real.join('、') || '不明'} になっています`, ['アプリが app.setPath で保存先を決めている場合は、環境変数 ANOMALYHUNT があるときは変えないようにするなど、製品側の対応が要ります。利用者に相談してください'], 'safety');
+    if (real.length !== 2 || real.some((p) => p !== this.folder.dir)) throw new AbortError(`アプリが、テスト専用の保存先を使っていないため、何も消さずに中止しました。\n理由: 保存先が ${real.join('、') || '不明'} になっています`, ["アプリが app.setPath で保存先を決めている場合は、実行先に isolation: 'home' を書くと、ホームフォルダごと差し替えて動かせます", 'それでも同じ場所を使うときは、環境変数 ANOMALYHUNT があるときは変えないようにするなど、製品側の対応が要ります。利用者に相談してください'], 'safety');
   }
-  async halt() {
+  /** アプリが使う場所が、すべてテスト専用のホームの中にあるか。普段の保存場所が書き換わっていないか */
+  private async verifyHome() {
+    const used = await this.app!.evaluate(({ app }, places) => [...places.flatMap((k) => { try { return [[k, app.getPath(k as 'home')]]; } catch { return []; } }), ['os.homedir()', process.env.HOME ?? '']], PLACES).catch(() => [] as string[][]);
+    if (!['home', 'userData', 'sessionData'].every((k) => used.some(([n]) => n === k))) throw this.refuse('アプリが使う場所を確かめられません');
+    for (const [k, p] of used) { const at = await real(p); if (at !== this.folder.dir && !at.startsWith(`${this.folder.dir}/`)) throw this.refuse(`${k} が、テスト専用のフォルダの外（${p}）を指しています`); }
+    await this.untouched();
+    // アプリが自分で名前を付け替えることもある。「Electron」は、開発中のほかのアプリと共通なので見張らない
+    const own = await this.app!.evaluate(({ app }) => [app.getName(), app.getPath('userData').split('/').pop() ?? '']).catch(() => []);
+    await this.usual!.add(own.filter((n) => n !== 'Electron')).catch((e) => { throw this.refuse(messageOf(e)); });
+  }
+  private refuse(why: string) { return new AbortError(`アプリが、テスト専用のホームフォルダだけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を絶対パスで決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください'], 'safety'); }
+  /** 普段のデータの場所が書き換わったことを、もう伝えたか */
+  private told = false;
+  private async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
+  /** 終わるときに書かれた分も、何かを消す前に確かめる */
+  async halt() { await this.stop(); await this.untouched(); }
+  private async stop() {
     process.off('exit', this.kill); const app = this.app; this.app = undefined; if (!app) return;
     const p = app.process(); await Promise.race([app.close().catch(() => {}), delay(4000)]);
     if (p.exitCode === null && p.signalCode === null) { p.kill('SIGKILL'); await Promise.race([new Promise((r) => p.once('exit', r)), delay(3000)]); }
   }
-  override async clearOwnData() { await this.folder.clear(); }
+  override async clearOwnData() { await this.folder.clear(); await this.furnish(); }
   protected async clearCookies() {}
-  async restart() { await this.halt(); await this.begin(this.start); }
+  async restart() { await this.halt(); await this.startWith(this.start, this.launchOptions, false); }
 
-  /** OS が描いたダイアログ。開いている間は、画面の中を押せない */
+  /** OS が描いたダイアログと、開いているメニュー。開いている間は、画面の中を押せない */
   private async dialogs(complete = false): Promise<UiNode[]> {
-    const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog') out.push(n); else n.children.forEach(go); };
+    const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog' || (n.role === 'menu' && solid(n))) out.push(n); else n.children.forEach(go); };
     (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete })).filter((r) => r.role !== 'menubar').forEach(go); return out;
   }
-  protected async runInPage(args: Parameters<typeof inPage>) {
-    this.guard();
-    return (await this.page()).evaluate(`(${inPage})(...${JSON.stringify(args)})`).catch((e) => { throw /context was destroyed|Cannot find context|has been closed/.test(messageOf(e)) ? new BusyError() : e; });
+  /** Electron は、ページの alert と confirm を OS のダイアログで出す。Playwright から答えるだけでは画面に残り、後の操作をふさぐので、そのボタンを押して答える */
+  protected override async closeDialog(d: Dialog, answer: boolean | string) {
+    const within = (n: UiNode): UiNode[] => [n, ...n.children.flatMap(within)]; const message = d.message().trim().split('\n')[0];
+    const find = async () => (await this.dialogs().catch(() => [])).map(within).find((all) => all.some((n) => n.role === 'button' && n.name === 'OK') && (!message || all.some((n) => `${n.name ?? ''}${n.value ?? ''}`.includes(message))));
+    for (let i = 0, pressed = false; i < 30; i++) {
+      const all = await find(); if (pressed && !all) return;
+      const button = all && (all.find((n) => n.role === 'button' && n.name === (answer === false ? 'Cancel' : 'OK')) ?? all.find((n) => n.role === 'button')); if (button?.path) { await this.helper!.call('action', { pid: this.pid, path: button.path }).catch(() => {}); pressed = true; }
+      await delay(100);
+    }
+    await super.closeDialog(d, answer);
   }
   override async find(target: SurfaceTarget): Promise<Found[]> {
     const open = await this.dialogs();
-    if (open.length) { const hit = 'css' in target ? [] : findInTree(open, target); if (hit.length) return hit.map((f) => ({ ...f, offscreen: false })); /* OS のメニューは、ウィンドウの外にも出る。見えていない場所は、押す直前に操作役が断る */ }
+    if (open.length) { const hit = 'css' in target || 'frame' in target ? [] : findInTree(open, target); if (hit.length) return hit.map((f) => ({ ...f, offscreen: false })); /* OS のメニューは、ウィンドウの外にも出る。見えていない場所は、押す直前に操作役が断る */ }
     const found = await super.find(target);
-    return open.length ? found.map((f) => ({ ...f, coveredBy: f.coveredBy ?? 'OS のダイアログ' })) : found;
+    return open.length ? found.map((f) => ({ ...f, coveredBy: f.coveredBy ?? (open.some((n) => n.role === 'dialog') ? 'OS のダイアログ' : '開いているメニュー') })) : found;
   }
   override async shows(texts: string[]) {
     try { for (const p of this.app!.windows()) if (await p.evaluate(`(${inPage})(...${JSON.stringify(['shows', null, texts])})`)) return true; return showsInTree(await this.dialogs(true), texts); } catch { return true; }
   }
-  async tap({ x, y }: { x: number; y: number }, signal?: AbortSignal, found?: Found) {
-    const node = (found as TreeFound | undefined)?.node;
-    if (node) { if (signal?.aborted) throw new StopError(); await this.helper!.call('tap', { pid: this.pid, x, y }); return; }
-    this.guard(); const page = await this.page(); await page.mouse.move(x, y, { steps: 12 });
-    if (signal?.aborted) throw new StopError();
-    await page.mouse.click(x, y, { delay: 60 });
+  override async tap({ x, y }: Point, signal?: AbortSignal, found?: Found) {
+    if (!isNative(found)) return super.tap({ x, y }, signal);
+    if (signal?.aborted) throw new StopError(); await this.helper!.call('tap', { pid: this.pid, x, y });
   }
-  async longPress({ x, y }: { x: number; y: number }, seconds: number) { const { mouse } = await this.page(); await mouse.move(x, y); await mouse.down(); await delay(seconds * 1000); await mouse.up(); }
-  async drag(from: { x: number; y: number }, to: { x: number; y: number }) { const { mouse } = await this.page(); await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }
+  override async doubleTap(p: Point, found?: Found) { if (isNative(found)) await this.helper!.call('tap', { pid: this.pid, ...p, clicks: 2 }); else await super.doubleTap(p); }
+  /** OS のメニューは、本物のカーソルの位置に開く。開くまでの間だけ、押す場所へ移しておく */
+  override async rightClick(p: Point) {
+    const at = this.options.headless ? null : await this.toScreen({ ...p, width: 0, height: 0 }); const was = at && await this.helper!.call<[number, number]>('cursor', { pid: this.pid, x: at.x, y: at.y });
+    try { await super.rightClick(p); await delay(400); } finally { if (was) await this.helper!.call('cursor', { pid: this.pid, x: was[0], y: was[1] }).catch(() => {}); }
+  }
   /** OS のダイアログの入力欄には、画面の中のキー入力は届かない */
   override async clearFocused(found?: Found) {
-    this.inDialog = !!(found as TreeFound | undefined)?.node; if (!this.inDialog) return super.clearFocused();
+    this.inDialog = isNative(found); if (!this.inDialog) return super.clearFocused();
     if (found?.secret || found?.value) await this.helper!.call('clear', { pid: this.pid });
   }
+  /** OS のダイアログの欄にカーソルがあるかは、ページからは分からない */
+  override async focused() { this.inDialog = (await this.dialogs()).some((d) => d.role === 'dialog'); return this.inDialog ? null : super.focused(); }
   async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text }); else await (await this.page()).keyboard.type(text); }
   async key(key: string, modifiers: string[]) {
     // アプリのメニューに割り当てたショートカットは、OS からのキー入力でないと届かない
@@ -133,7 +230,7 @@ export class ElectronSurface extends WebSurface {
   async back() { await (await this.page()).goBack({ waitUntil: 'load' }); }
   async reload() { await (await this.page()).reload({ waitUntil: 'load' }); }
   async toScreen(rect: Rect, found?: Found) {
-    if ((found as TreeFound | undefined)?.node) return rect;
+    if (isNative(found)) return rect;
     const b = await (await this.app!.browserWindow(await this.page())).evaluate((w: any) => w.isMinimized() ? null : w.getContentBounds()) as Rect | null;
     return b && { x: b.x + rect.x, y: b.y + rect.y, width: rect.width, height: rect.height };
   }
@@ -141,7 +238,10 @@ export class ElectronSurface extends WebSurface {
     if ((await this.dialogs()).length) { const [w] = await this.helper!.call<{ id: number }[]>('windows', { pid: this.pid }); if (w) return captureWindowPng(w.id).catch((e) => { throw new Error(`OS のダイアログが開いている間の画像には、「画面収録」の権限が要ります（${messageOf(e)}）`); }); }
     return (await this.page()).screenshot();
   }
-  async settle() { this.guard(); }
   async alive() { return !!this.app && this.app.windows().length > 0 && !!this.helper?.alive; }
-  async close() { await this.halt(); this.helper?.close(); }
+  async close(): Promise<string | void> {
+    await this.stop(); this.helper?.close();
+    // もう中止はできないので、知らせるだけにする
+    if (!this.told) return this.untouched().then(() => undefined, messageOf);
+  }
 }

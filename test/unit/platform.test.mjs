@@ -3,7 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { Adb } from '../../dist/platform/android.js';
+import { Adb, pickImage } from '../../dist/platform/android.js';
+import { AndroidAppSurface } from '../../dist/surfaces/android-app.js';
 import { assertNoBuild, runBuild } from '../../dist/core/app.js';
 import { userTemp } from '../../dist/platform/mac.js';
 import { claim } from '../../dist/platform/claim.js';
@@ -81,4 +82,23 @@ test('端末へ送る値は、コマンドの引数にも、失敗したとき�
   const e = await new Adb(bin, 'emulator-1').shell('am', 'start', '--es', 'KEY', "ひみつ'の値").then(() => null, (x) => x);
   assert.ok(e); assert.doesNotMatch(`${e.message}${e.cmd}${e.stack}`, /ひみつ/); assert.doesNotMatch(await readFile(path.join(dir, 'args'), 'utf8'), /ひみつ/);
   assert.equal(await readFile(path.join(dir, 'stdin'), 'utf8'), `'am' 'start' '--es' 'KEY' 'ひみつ'\\''の値' </dev/null\n`);
+});
+test('エミュレーターは、新しい版を優先し、同じ版では Google Play のないものを選ぶ', () => {
+  const i = (api, kind) => `system-images;android-${api};${kind};arm64-v8a`; const all = [i(9, 'google_apis'), i(36, 'google_apis_playstore'), i(36, 'google_apis_ps16k'), i(36, 'default'), i(36, 'google_apis')];
+  assert.equal(pickImage(all), i(36, 'google_apis')); assert.equal(pickImage(all.slice(0, 4)), i(36, 'default')); assert.equal(pickImage(all.slice(0, 3)), i(36, 'google_apis_playstore')); assert.equal(pickImage([]), undefined);
+});
+test('Android の保存ファイルは、デバッグ用なら run-as で、配布用なら管理者の権限があるときだけ読む', async () => {
+  const read = async ({ debug, root, name = 'files/a.txt' }) => {
+    const s = new AndroidAppSurface({ kind: 'android-app', path: 'x' }, '.'), log = []; s.id = 'com.example.app';
+    s.adb = { isOurs: async () => true, raw: async (c) => { log.push(c); return Buffer.from('中身'); }, shell: async (...a) => {
+      if (a[0] === 'run-as' && !debug) throw Object.assign(new Error('x'), { stderr: 'run-as: package not debuggable: com.example.app', stdout: '' });
+      if (a[0] === 'su' && !root) throw Object.assign(new Error('x'), { stderr: 'su: inaccessible or not found', stdout: '' });
+      if (a.includes('ls') && !a.at(-1).endsWith('files/a.txt')) throw Object.assign(new Error('x'), { stderr: 'No such file or directory', stdout: '' });
+      return a.includes('id') ? '0\n' : ''; } };
+    const body = await s.outside.readFile(name).then(String, (e) => e.message); return { body, log };
+  };
+  assert.deepEqual(await read({ debug: true, root: true }), { body: '中身', log: ["run-as com.example.app cat 'files/a.txt'"] });
+  assert.deepEqual(await read({ root: true }), { body: '中身', log: ["su 0 cat '/data/user/0/com.example.app/files/a.txt'"] });
+  assert.match((await read({})).body, /Google Play のない.*guide targets/); for (const c of [{ debug: true }, { root: true }]) assert.match((await read({ ...c, name: 'files/ない' })).body, /「files\/ない」がありません/);
+  assert.match((await read({ debug: true, name: '../b' })).body, /相対パス/);
 });

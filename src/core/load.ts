@@ -56,13 +56,22 @@ export async function loadProject(configPath?: string, cwd = process.cwd()): Pro
   return { dir, config, categories: categories.sort(byId) };
 }
 
-/** 'all'・'4'・'4-1' を、実行する項目に直します。 */
+/** 前に付いた 0 の違いをなくします（'03-01' と '3-1' を同じとみなす） */
+const plain = (id: string) => id.split('-').map((p) => /^\d+$/.test(p) ? String(Number(p)) : p).join('-');
+/** 書いたとおりの番号を先に探し、なければ、0 の付き方だけが違うものを探します */
+function pick<T extends { id: string }>(list: T[], s: string): T | undefined {
+  const same = list.find((x) => x.id === s); if (same) return same;
+  const near = list.filter((x) => plain(x.id) === plain(s)); if (near.length > 1) throw new AbortError(`「${s}」に当たるものが ${near.length} 個あります（${near.map((x) => x.id).join('・')}）`, ['一覧にあるとおりの番号を書いてください: npx anomalyhunt list']);
+  return near[0];
+}
+/** 'all'・'4'・'4-1' を、実行する項目に直します。manual の項目は、項番で指定したときだけ含めます。 */
 export function selectItems(categories: Category[], selectors: string[]): Item[] {
-  const all = categories.flatMap((c) => c.items);
-  if (!selectors.length || selectors.includes('all')) return all;
+  const all = categories.flatMap((c) => c.items), auto = all.filter((i) => !i.manual);
+  if (!selectors.length || selectors.includes('all')) { if (!auto.length) throw new AbortError('全件に含める項目がありません（どれも manual です）', ['項番を指定して実行してください']); return auto; }
   const picked = new Set<Item>();
   for (const s of selectors) {
-    const hit = s.includes('-') ? all.filter((i) => i.id === s) : categories.find((c) => c.id === s)?.items ?? [];
+    const category = pick(categories, s), one = category ? undefined : pick(all, s); const hit = category ? category.items.filter((i) => !i.manual) : one ? [one] : [];
+    if (category?.items.length && !hit.length) throw new AbortError(`カテゴリ ${category.id} の項目は、どれも manual です`, [`項番を指定して実行してください: ${category.items.map((i) => i.id).join('・')}`]);
     if (!hit.length) throw new AbortError(`「${s}」に当たるカテゴリか項目がありません`, ['一覧: npx anomalyhunt list']);
     hit.forEach((i) => picked.add(i));
   }
@@ -83,5 +92,6 @@ export function checkFeatures({ config, categories }: Project): { errors: string
   const names = config.targets ? [...Object.keys(config.targets), 'pc', 'mobile', 'ios', 'electron', 'mac-app', 'ios-app', 'android-app'] : ['pc', 'mobile', 'ios'];
   for (const c of categories) for (const i of c.items) for (const s of i.skipOn) if (!names.includes(s)) errors.push(`項目 ${i.id} の skipOn にある「${s}」は、実行先にも表示方法にもありません`);
   for (const c of categories) for (const i of c.items) if (/\bcss\s*:/.test(i.run.toString())) warnings.push(`項目 ${i.id} は css で対象を指しています。ウェブ以外では動きません`);
+  for (const c of categories) for (const i of c.items) { const [name] = /\.evaluate(Main)?\s*\(/.exec(i.run.toString()) ?? []; if (name) warnings.push(`項目 ${i.id} は t${name.replace(/\s*\($/, '')} で処理を直接動かしています。画面の操作で同じことができないかを確かめてください`); }
   return { errors, warnings };
 }

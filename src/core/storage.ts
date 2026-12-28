@@ -111,8 +111,8 @@ export function fileStorage(options: FileStorageOptions): Storage {
   if (!/^[\w-]+$/.test(name)) throw new Error(`fileStorage の name は英数字・_・- だけにしてください: ${name}`);
   return {
     kind: 'file', name: `テスト専用フォルダ（${name}）`, env: {},
-    async open(projectDir): Promise<OpenedStorage> {
-      const { dir, marker, read, assertInside, clear } = await testFolder(projectDir, name);
+    async open(projectDir, instance): Promise<OpenedStorage> {
+      const { dir, marker, read, assertInside, clear } = await testFolder(projectDir, instance ? `${name}--${instance}` : name);
       return {
         dir, marker, env: { [options.env]: dir }, browserOnly: false,
         readMarker: async () => { await assertInside(); return read(); },
@@ -121,10 +121,8 @@ export function fileStorage(options: FileStorageOptions): Storage {
           if (typeof seen === 'string' && path.isAbsolute(seen) && await realpath(seen) === dir) return marker;
           return seen;
         },
-        reset: async (ctx) => {
-          await clear();
-          await options.seed?.(ctx);
-        },
+        reset: async () => { await clear(); },
+        seed: async (ctx) => { await options.seed?.(ctx); },
       };
     },
   };
@@ -163,9 +161,10 @@ export function customStorage(options: CustomStorageOptions): Storage {
 }
 
 /** サーバーに何も保存せず、アプリ自身の保存場所だけを使うネイティブアプリ用。分けられているかは、実行先ごとの仕組みで確かめます。 */
-export function appStorage(options: { /** ほかの場所（サーバー・書類フォルダなど）に保存しないと言える理由 */ reason: string }): Storage {
+export function appStorage(options: { /** ほかの場所（サーバー・書類フォルダなど）に保存しないと言える理由 */ reason: string; /** リセット後に、初期データを置きます。場所は ctx.appDir です */ seed?: (ctx: StorageContext) => Promise<void> | void }): Storage {
   if (!options?.reason) throw new Error('appStorage には reason（ほかの場所に保存しないと言える理由）が必要です');
-  return { ...browserStorage(options), kind: 'app', name: `アプリ自身の保存場所だけ（${options.reason}）` };
+  const base = browserStorage(options);
+  return { ...base, kind: 'app', name: `アプリ自身の保存場所だけ（${options.reason}）`, open: async (dir) => ({ ...await base.open(dir), seed: async (ctx) => { await options.seed?.(ctx); } }) };
 }
 
 /** サーバーに何も保存せず、ブラウザの中だけに保存するアプリ用。 */

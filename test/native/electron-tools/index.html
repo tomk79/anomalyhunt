@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>道具</title>
+<h1>道具だめし</h1><p id="info"></p>
+<label>書類<input id="text"></label><button onclick="api.call('save', text.value).then(show)">書く</button>
+<button onclick="api.call('more')">付箋を開く</button><button onclick="say(confirm('消しますか？') ? '消しました' : 'やめました')">確認する</button>
+<div id="area" style="padding:20px;border:1px solid" oncontextmenu="api.call('menu').then(say)" ondragover="event.preventDefault()" ondrop="event.preventDefault();say('落ちた: '+api.pathOf(event.dataTransfer.files[0]))">ここで右クリック</div>
+<input type="file" aria-label="選ぶ" onchange="say('選んだ: '+api.pathOf(this.files[0]))"><output id="out"></output>
+<script>const say = (x) => { out.textContent = x; }; const show = () => api.call('info').then((x) => { info.textContent = x; }); show();</script>

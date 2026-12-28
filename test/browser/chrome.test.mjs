@@ -46,7 +46,7 @@ test('pc: 伏せる値が見えているかを、いろいろな現れ方で見�
   body = '<input value="!!">'; await s.open(url); assert.equal(await s.shows(['!!hunter2']), true, '記号で始まる値の入力途中'); assert.equal(await s.shows(['hunter2']), false);
   // 指を動かしている途中で止めたら、押さない
   body = '<button onclick="document.title=1">押す</button>'; await s.open(url); const [f] = await s.find({ any: '押す' }); const stop = new AbortController(); const p = s.tap({ x: f.rect.x + 5, y: f.rect.y + 5 }, stop.signal); stop.abort();
-  await assert.rejects(p, { name: 'StopError' }); await new Promise((r) => setTimeout(r, 200)); assert.equal(await s.page.title(), '');
+  await assert.rejects(p, { name: 'StopError' }); await new Promise((r) => setTimeout(r, 200)); assert.equal(await s.tab.title(), '');
 });
 test('pc: 区画に切り取られて見えないものと、上に重なったものを見分け、見えている場所へドラッグする', async (t) => {
   let body = ''; const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(`<meta charset=utf-8><style>*{box-sizing:border-box}</style>${body}`); });

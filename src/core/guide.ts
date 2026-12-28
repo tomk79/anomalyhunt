@@ -11,6 +11,7 @@ export const TOPICS: Record<string, { about: string; files: string[] }> = {
   coverage: { about: '機能の一覧と対応表', files: ['guide/coverage.md'] },
   storage: { about: 'テスト専用のストレージとリセット', files: ['guide/storage.md'] },
   stubs: { about: '外部サービスの切り替えとスタブ', files: ['guide/stubs.md'] },
+  recipes: { about: 'ライブラリにない操作を、自分のプロジェクトで補う手順', files: ['guide/recipes.md'] },
   sample: { about: '動く見本（仕様・設定・シナリオ）。ウェブと Electron', files: ['sample/SPEC.md', 'sample/anomalyhunt.config.mjs', 'sample/scenarios/1-notes.scenario.mjs', 'sample/scenarios/2-settings.scenario.mjs', 'sample/scenarios/3-quote.scenario.mjs', 'sample/electron/SPEC.md', 'sample/electron/anomalyhunt.config.mjs', 'sample/electron/scenarios/1-notes.scenario.mjs'] },
 };
 

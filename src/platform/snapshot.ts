@@ -1,4 +1,5 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 const LIMIT = 50_000;
@@ -35,4 +36,25 @@ export async function snapshot(places: string[]): Promise<Map<string, string> | 
 export function changed(before: Map<string, string>, now: Map<string, string>): string | undefined {
   // 親のフォルダより、中のファイルのほうが手がかりになる
   return [...new Set([...before.keys(), ...now.keys()])].filter((p) => before.get(p) !== now.get(p)).sort((a, b) => b.length - a.length)[0];
+}
+
+/** 普段のデータの場所を見張ります。比べる相手は、最初の起動の前の状態です */
+export class UsualData {
+  private before?: Map<string, string>;
+  /** names は、保存場所のフォルダやファイルの名前になりうるもの（識別子とアプリの名前） */
+  constructor(private names: string[]) {}
+  private async now(own = this.names) {
+    const names = [...new Set(own.flatMap((n) => [n, `${n}.plist`, `${n}.binarycookies`, `${n}.savedState`]))];
+    const all = await snapshot(LIBRARY.flatMap((l) => names.map((n) => path.join(os.homedir(), 'Library', l, n)))).catch((e) => { throw new Error(`普段のデータの場所を読めません（${e.message}）`); });
+    if (!all) throw new Error('普段のデータのファイルが多すぎて、書き換わっていないかを確かめられません'); return all;
+  }
+  /** 最初の1回だけ控えます */
+  async remember() { this.before ??= await this.now(); }
+  /** 起動して分かった名前も見張ります。その場所は、いまの状態と比べます */
+  async add(names: string[]) {
+    const more = [...new Set(names)].filter((n) => n && !this.names.includes(n)); if (!more.length || !this.before) return;
+    for (const [k, v] of await this.now(more)) if (!this.before.has(k)) this.before.set(k, v); this.names = [...this.names, ...more];
+  }
+  /** 控えてから変わったもの。なければ undefined */
+  async touched(): Promise<string | undefined> { return this.before && changed(this.before, await this.now()); }
 }

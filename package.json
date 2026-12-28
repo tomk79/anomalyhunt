@@ -21,9 +21,6 @@
     "react-native"
   ],
   "type": "module",
-  "os": [
-    "darwin"
-  ],
   "engines": {
     "node": ">=22.18"
   },
@@ -63,11 +60,14 @@
     "sample": "node dist/cli.js --config sample/anomalyhunt.config.mjs"
   },
   "dependencies": {
-    "electron": "^44.13.3",
     "playwright-core": "^1.66.1"
+  },
+  "peerDependencies": {
+    "electron": ">=28"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "electron": "^44.13.3",
     "typescript": "^7.1.2"
   }
 }
