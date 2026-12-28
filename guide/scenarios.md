@@ -76,7 +76,7 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 | `t.open(パス)` `t.back()` `t.reload()` | ページの移動 |
 | `t.scrollTo(対象)` | 見えるところまでスクロールする |
 | `t.restart()` | アプリを終了して開き直す。保存したデータは残る。ウェブでは、項目の始めのページを開き直す |
-| `t.longPress(対象, 秒)` `t.drag(どこから, どこへ)` | 長押し、ドラッグ。iOS の Safari では使えない |
+| `t.longPress(対象, 秒)` `t.drag(どこから, どこへ)` | 長押し、ドラッグ。ドラッグの2つの対象は、同時に画面に収まる必要がある。iOS の Safari では使えない |
 | `t.key('Meta+S')` | キーを押す。iOS の Safari では使えない。iOS のアプリは `Enter` だけ、Android は `Enter`・`Tab`・`Escape`・`Backspace`・`Space` だけ |
 | `t.menu('ファイル', '保存')` | macOS のメニューバーから選ぶ。`electron` と `mac-app` だけ |
 | `t.watch(ミリ秒)` | 動きを見せるための間 |

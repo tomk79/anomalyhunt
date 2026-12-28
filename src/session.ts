@@ -271,7 +271,11 @@ export class Session {
     if (it.prepare) await this.within(async () => { await it.prepare!(prepare); }, 'prepare');
     await env.surface.recalibrate();
     await this.gate.pass();
-    if (env.surface.begin) { await env.surface.begin(it.start); await env.surface.verifyIsolation?.(); }
+    if (env.surface.begin) {
+      await env.surface.begin(it.start); await env.surface.verifyIsolation?.();
+      // fileStorage の確認は、保存先に書き込むことがある。置いたばかりの初期データを壊すので、読むだけの customStorage に限る
+      if ((this.to.target?.storage ?? this.project.config.storage).kind === 'custom') await env.safety.verifyAgain();
+    }
     else await env.surface.open(new URL(it.start, env.ctx.url).href);
     return env;
   }

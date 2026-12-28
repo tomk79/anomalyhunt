@@ -13,7 +13,7 @@ interface TargetCommon {
 }
 interface WebTarget extends TargetCommon { /** 設定の app の、どちらを開くか */ app: AppMode }
 interface AppTarget extends TargetCommon {
-  /** 実行の前に、アプリをビルドするコマンド */
+  /** アプリをビルドするコマンド。コマンドを起動して最初に実行するときと、パネルで実行先などの条件を変えたときに動きます */
   build?: string;
   /** 画面を開発サーバーから読む場合か、アプリが使う API サーバーも一緒に起動する場合だけ。設定の app の、どちらを起動しておくか */
   app?: AppMode;

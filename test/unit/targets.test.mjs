@@ -56,7 +56,28 @@ test('開き直しとキーは実行先に届き、できない操作は理由�
 test('画面越しにしか確かめられない保存先では、起動した後に確かめる', async (t) => {
   const seen = []; const storage = { kind: 'custom', name: 'x', env: { A: '1' }, open: async () => ({ dir: '', marker: 'm', env: { A: '1' }, browserOnly: false, readMarker: async () => 'm', seenByApp: async ({ screen }) => { seen.push(!!screen); return await screen.shows('押す') ? 'm' : 'ちがう'; }, reset: async () => { seen.push('reset'); } }) };
   const surface = new FakeApp(); surface.find = async (q) => (q.text ?? q.any) === '押す' ? [{ rect: { x: 1, y: 1, width: 9, height: 9 }, inView: true, disabled: false }] : [];
-  const { s, ui } = await run(t, [look('1-1')], surface, { storage }); await s.handle({ type: 'start', selectors: ['all'] }); await ui.until((x) => x.phase === 'finished'); assert.deepEqual(seen, [true, 'reset']);
+  const { s, ui } = await run(t, [look('1-1')], surface, { storage }); await s.handle({ type: 'start', selectors: ['all'] }); await ui.until((x) => x.phase === 'finished'); assert.deepEqual(seen, [true, 'reset', true]);
+});
+test('消した後に普段の接続先へ戻るアプリでは、シナリオを始めずに中止する', async (t) => {
+  const surface = new FakeApp(); let cleared = false; const clear = surface.clearOwnData.bind(surface); surface.clearOwnData = async () => { cleared = true; await clear(); };
+  const storage = { kind: 'custom', name: 'x', env: {}, open: async () => ({ dir: '', marker: 'm', env: {}, browserOnly: false, readMarker: async () => 'm', reset: async () => {}, seenByApp: async ({ screen }) => { await screen.shows('押す'); if (!cleared) return 'm'; await screen.restart(); return '普段の接続先'; } }) };
+  const { s, ui } = await run(t, [look('1-1')], surface, { storage }); await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => v.phase === 'aborted');
+  assert.match(x.problem.message, /シナリオを始めずに中止/); assert.doesNotMatch(x.problem.message, /何も消さずに/); assert.equal(x.current.stepIndex, 0); assert.ok(!surface.log.includes('restart'), '初めて起動したときの画面を失わせない');
+});
+test('fileStorage の確認は、初期データを置いた後には繰り返さない', async (t) => {
+  let looks = 0; const storage = { kind: 'file', name: 'x', env: {}, open: async () => ({ dir: '', marker: 'm', env: {}, browserOnly: false, readMarker: async () => 'm', reset: async () => {}, seenByApp: async ({ screen }) => { await screen.shows('押す'); looks++; return 'm'; } }) };
+  const { s, ui } = await run(t, [look('1-1')], new FakeApp(), { storage }); await s.handle({ type: 'start', selectors: ['all'] }); await ui.until((x) => x.phase === 'finished'); assert.equal(looks, 1);
+});
+test('ドラッグは、移動先も1つに決まり、画面に入ってから動かす', async (t) => {
+  const at = (y, more = {}) => ({ rect: { x: 0, y, width: 20, height: 20 }, inView: true, disabled: false, ...more });
+  const go = async (places, onReveal = () => {}) => {
+    const surface = new FakeApp(); const drags = []; surface.find = async (q) => places[q.any] ?? []; surface.reveal = async (q) => onReveal(q.any, places); surface.drag = async (a, b) => { drags.push([a.y, b.y]); };
+    const { s, ui } = await run(t, [item('1-1', 'x', async (t) => { await t.step('動かす', '動く', () => t.drag('元', '先')); })], surface, { timeout: 1500 }); await s.handle({ type: 'start', selectors: ['all'] }); const x = await ui.until((v) => ['finished', 'failed'].includes(v.phase)); return { drags, x };
+  };
+  const two = await go({ 元: [at(100)], 先: [at(200), at(300)] }); assert.deepEqual(two.drags, []); assert.match(two.x.problem.message, /「先」が 2 個あり/);
+  const scrolled = await go({ 元: [at(500)], 先: [at(900, { inView: false })] }, (_k, p) => { p.元 = [at(100)]; p.先 = [at(500)]; }); assert.equal(scrolled.x.phase, 'finished', scrolled.x.problem?.message); assert.deepEqual(scrolled.drags, [[110, 510]], 'スクロールした後の位置で動かす');
+  const far = await go({ 元: [at(100)], 先: [at(900, { inView: false })] }, (k, p) => { p.元 = [at(100, { inView: k === '元' })]; p.先 = [at(500, { inView: k === '先' })]; }); assert.deepEqual(far.drags, []); assert.match(far.x.problem.message, /同時に画面に収まりません/);
+  const over = await go({ 元: [at(100)], 先: [at(200, { coveredBy: 'つまみ', disabled: true })] }); assert.deepEqual(over.drags, [[110, 210]], '重なっていても、離す場所には使える');
 });
 test('開発サーバーを使うアプリでも、画面越しの確認は起動した後に行い、URL での確認は起動の前にも行う', async (t) => {
   const make = (seenByApp) => ({ kind: 'custom', name: 'x', env: {}, open: async () => ({ dir: '', marker: 'm', env: {}, browserOnly: false, readMarker: async () => 'm', seenByApp, reset: async () => {} }) });
