@@ -147,7 +147,10 @@ func perform(_ r: [String: Any]) throws -> Any? {
   case "clear":
     if let e = panelFocus(app) { guard AXUIElementSetAttributeValue(e, "AXValue" as CFString, "" as CFString) == .success else { throw Failure("このダイアログの欄には、入力できませんでした") }; return nil }
     // Cmd+A は「すべてを選択」のメニューがないアプリでは効かない。末尾へ移り、先頭まで選んで消す
-    press(125, .maskCommand); press(126, [.maskCommand, .maskShift]); press(51, []); return nil
+    press(125, .maskCommand); press(126, [.maskCommand, .maskShift]); press(51, [])
+    // 日本語入力が有効だと、消し終わる前に送った文字が失われる。空になるのを待ってから、次の入力へ進む
+    for _ in 0..<50 { usleep(20_000); guard let f = get(app, "AXFocusedUIElement"), !text(f as! AXUIElement, "AXValue").isEmpty else { break } }
+    usleep(50_000); return nil
   case "type": // 文字は、このアプリだけに送る。ほかのアプリの入力欄には入らない
     for c in r["text"] as? String ?? "" { for down in [true, false] { let u = Array(String(c).utf16); let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down); e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); e?.flags = []; e?.postToPid(pid) }; usleep(4_000) }; return nil
   case "key":
