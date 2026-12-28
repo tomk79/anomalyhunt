@@ -61,6 +61,9 @@ test('pc: 区画に切り取られて見えないものと、上に重なった�
     ['区画が位置の基準ではないので、切り取られない', `<div style="${box}">${aim('position:absolute;top:300px;left:0;width:90px')}</div>${lid}`, false],
     ['区画が位置の基準なので、切り取られる', `<div style="${box};position:relative">${aim('position:absolute;top:300px;left:0;width:90px')}</div>${lid}`, true],
     ['固定した部品は、区画に切り取られない', `<div style="${box};position:relative">${aim('position:fixed;top:300px;left:0;width:90px')}</div>${lid}`, false],
+    ['contain で切り取られる', `<div style="height:100px;contain:paint">${far}${aim()}</div>`, true],
+    ['clip-path で切り取られる', `<div style="clip-path:inset(0 0 60px 0)">${far}${aim()}</div>`, true],
+    ['Web Components の中で見えていて、上に幕がある', `<div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='${aim()}'</script>${lid}`, false],
     ['画面より縦に長い', '<div data-testid=x style="height:1500px">先</div>', false],
   ]) { body = html; await s.open(url); const f = await s.find({ testId: 'x' }); assert.deepEqual([f.length, f[0].offscreen], [1, offscreen], what); }
   body = `<div style="${box}">${far}${aim()}${far}</div>`; await s.open(url); await s.reveal({ testId: 'x' }); await new Promise((r) => setTimeout(r, 1200)); assert.equal((await s.find({ testId: 'x' }))[0].offscreen, false, 'スクロールすると見える');

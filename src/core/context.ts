@@ -62,9 +62,9 @@ export function createContext(o: { surface: Surface; gate: Gate; hooks: ContextH
       const f = all[0], prev = last; last = f.rect;
       if (!prev || Math.abs(prev.x - f.rect.x) + Math.abs(prev.y - f.rect.y) + Math.abs(prev.width - f.rect.width) + Math.abs(prev.height - f.rect.height) > 1) return { ok: false, why: `${d}の動きが止まりません` };
       if ((drop ? f.offscreen : !f.inView || f.coveredBy) && !revealed) { revealed = true; last = undefined; await surface.reveal(target, step); return { ok: false, why: `${d}までスクロールできません` }; }
+      if (f.coveredBy && !drop) return { ok: false, why: `${d}が、ほかのもの（${f.coveredBy}）に隠れています` };
       if (f.offscreen) return { ok: false, why: `${d}までスクロールできません` };
       if (drop) return { ok: true, value: f };
-      if (f.coveredBy) return { ok: false, why: `${d}が、ほかのもの（${f.coveredBy}）に隠れています` };
       if (f.disabled) return { ok: false, why: `${d}が無効になっています` };
       return { ok: true, value: f };
     });
