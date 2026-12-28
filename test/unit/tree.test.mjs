@@ -108,6 +108,11 @@ test('ウェブの画面で親からはみ出したものは、本当に映っ�
   s.ask = async (op, a) => { asked.push([op, a]); return shown; }; const seen = async () => (await s.find({ role: 'button', name: '札' }))[0].inView;
   shown = true; assert.equal(await seen(), true); shown = false; assert.equal(await seen(), false); assert.equal((await s.find({ role: 'button', name: '札' }))[0].offscreen, true); assert.deepEqual(asked[0], ['shown', { x: 530, y: 20, path: [0, 0, 2, 7], above: 3 }]);
 });
+test('ウィンドウに収まらない部品も、中心が親からはみ出していれば、映っているかを尋ねる', async () => {
+  const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let shown = false; s.ask = async () => shown;
+  s.tree = async () => [{ ...root({ ...n('webview', '', { path: [0, 0] }, { ...n('', '', { path: [0, 0, 2] }), rect: [0, 0, 400, 40], children: [{ ...n('button', '札', { path: [0, 0, 2, 7] }), rect: [350, 10, 600, 20] }] }), rect: [0, 0, 800, 600] }), rect: [0, 0, 800, 600] }];
+  const get = async () => (await s.find({ role: 'button', name: '札' }))[0]; const hidden = await get(); assert.equal(hidden.offscreen, true); assert.deepEqual(hidden.clips.at(-1), [0, 0, 400, 40]); shown = true; assert.equal((await get()).offscreen, false);
+});
 test('ウィンドウの外に出たメニューは、映っていれば押せるとみなす', async () => {
   const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'x', '/'); let shown = true; s.ask = async () => shown;
   s.tree = async () => [{ ...root({ ...n('menuitem', '複製'), rect: [500, 10, 60, 20] }), rect: [0, 0, 400, 300] }]; const off = async () => (await s.find({ role: 'menuitem', name: '複製' }))[0].offscreen;

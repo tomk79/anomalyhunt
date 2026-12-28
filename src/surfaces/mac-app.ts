@@ -87,7 +87,7 @@ export class MacAppSurface extends NativeSurface {
   }
   /** ウェブの画面のスクロール区画は、部品として伝わらない。親からはみ出しているものは、その場所に本当に映っているかを尋ねる */
   protected override async seen(found: TreeFound[]) {
-    if (found.length !== 1 || !found[0].outside || !found[0].inView) return found;
+    if (found.length !== 1 || !found[0].outside || found[0].offscreen) return found;
     const [f] = found; const { clip, path } = f.outside!;
     if (await this.shown(f, path?.length)) return found;
     return [{ ...f, inView: false, offscreen: true, clips: [...f.clips, clip] }];

@@ -48,3 +48,20 @@ test('pc: 伏せる値が見えているかを、いろいろな現れ方で見�
   body = '<button onclick="document.title=1">押す</button>'; await s.open(url); const [f] = await s.find({ any: '押す' }); const stop = new AbortController(); const p = s.tap({ x: f.rect.x + 5, y: f.rect.y + 5 }, stop.signal); stop.abort();
   await assert.rejects(p, { name: 'StopError' }); await new Promise((r) => setTimeout(r, 200)); assert.equal(await s.page.title(), '');
 });
+test('pc: 区画に切り取られて見えないものと、上に重なったものを見分け、見えている場所へドラッグする', async (t) => {
+  let body = ''; const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(`<meta charset=utf-8><style>*{box-sizing:border-box}</style>${body}`); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`; const s = new ChromiumSurface('pc');
+  t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); }); await s.launch({ url, area: { x: 0, y: 30, width: 1200, height: 900 } });
+  const box = 'height:100px;width:200px;overflow:auto', far = '<div style="height:300px"></div>', aim = (style = '') => `<div data-testid=x style="height:40px;${style}">先</div>`, lid = '<div style="position:fixed;inset:0;z-index:9">幕</div>';
+  for (const [what, html, offscreen] of [
+    ['区画の下に隠れている', `<div style="${box}">${far}${aim()}${far}</div>`, true],
+    ['Web Components の中の区画に隠れている', `<div id=h>${far}${aim()}</div><script>h.attachShadow({mode:'open'}).innerHTML='<div style="${box}"><slot></slot></div>'</script>`, true],
+    ['見えていて、上に幕がある', aim() + lid, false],
+    ['区画の中で見えていて、上に幕がある', `<div style="${box}">${aim()}${far}</div>${lid}`, false],
+    ['区画が位置の基準ではないので、切り取られない', `<div style="${box}">${aim('position:absolute;top:300px;left:0;width:90px')}</div>${lid}`, false],
+    ['区画が位置の基準なので、切り取られる', `<div style="${box};position:relative">${aim('position:absolute;top:300px;left:0;width:90px')}</div>${lid}`, true],
+    ['固定した部品は、区画に切り取られない', `<div style="${box};position:relative">${aim('position:fixed;top:300px;left:0;width:90px')}</div>${lid}`, false],
+    ['画面より縦に長い', '<div data-testid=x style="height:1500px">先</div>', false],
+  ]) { body = html; await s.open(url); const f = await s.find({ testId: 'x' }); assert.deepEqual([f.length, f[0].offscreen], [1, offscreen], what); }
+  body = `<div style="${box}">${far}${aim()}${far}</div>`; await s.open(url); await s.reveal({ testId: 'x' }); await new Promise((r) => setTimeout(r, 1200)); assert.equal((await s.find({ testId: 'x' }))[0].offscreen, false, 'スクロールすると見える');
+});

@@ -171,14 +171,28 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     el.focus(); setValue(el, option.value); el.dispatchEvent(new Event('change', { bubbles: true }));
     return 'ok';
   }
+  /** その位置が、スクロールの区画などで切り取られているか。中身を切り取るのは、位置の基準になる親をたどった先の区画だけ */
+  const cut = (el: any, x: number, y: number): boolean => {
+    let at = getComputedStyle(el).position;
+    for (let e = el, p; ; e = p) {
+      // 最前面に出したダイアログやポップオーバーは、親に切り取られない
+      try { if (e.matches(':modal, :popover-open')) return false; } catch { /* 古いブラウザにはない */ }
+      p = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host; if (!p || p === document.body || p === document.documentElement) return false;
+      const s = getComputedStyle(p), holds = s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /paint|layout|strict|content/.test(s.contain);
+      if (at === 'fixed' ? !holds : at === 'absolute' && !holds && s.position === 'static') continue;
+      at = s.position; if (['inline', 'contents'].includes(s.display)) continue;
+      const r = p.getBoundingClientRect(); if ((s.overflowX !== 'visible' && (x < r.left || x > r.right)) || (s.overflowY !== 'visible' && (y < r.top || y > r.bottom))) return true;
+    }
+  };
   return found.map((el: any) => {
     const box = boxOf(el)!; const r = box.getBoundingClientRect();
     const cx = r.x + r.width / 2; const cy = r.y + r.height / 2;
     const inView = r.x >= ox - 1 && r.y >= oy - 1 && r.right <= ox + vw + 1 && r.bottom <= oy + vh + 1;
-    const offscreen = cx < ox || cy < oy || cx >= ox + vw || cy >= oy + vh;
     let coveredBy: string | undefined;
     const top: any = (box.getRootNode() as Document).elementFromPoint?.(cx, cy);
     if (top && !(top === box || box.contains(top) || top.closest?.('label')?.control === el)) coveredBy = `<${top.tagName.toLowerCase()}> ${norm(top.innerText).slice(0, 30)}`;
+    // その位置に対象が映っていないときは、上に重なっているのか、切り取られているのかを見分ける
+    const offscreen = cx < ox || cy < oy || cx >= ox + vw || cy >= oy + vh || (!!coveredBy && cut(box, cx, cy));
     const checkable = ['checkbox', 'radio'].includes(el.type);
     return {
       rect: { x: r.x - ox, y: r.y - oy, width: r.width, height: r.height }, inView, offscreen, coveredBy,
