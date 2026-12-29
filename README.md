@@ -81,11 +81,22 @@ npx anomalyhunt all --target android
 
 ```sh
 git clone https://github.com/tomk79/anomalyhunt.git && cd anomalyhunt
-npm install && npm run build
-npm run sample                                                      # パネルを開く
-node dist/cli.js --config sample/electron/anomalyhunt.config.mjs    # Electron の見本
-node dist/cli.js 1-1 --config sample/broken.config.mjs              # わざと失敗させる
-node dist/cli.js all --config sample/unsafe.config.mjs              # 接続先を確認できず、中止する
+npm install
+npm run sample               # 下の4つを順に、全件動かす（どれかが失敗したら、そこで止まる）
+npm run sample:web           # ウェブアプリの見本を、PC 幅の Chrome で動かす
+npm run sample:mobile        # 同じ見本を、スマートフォン幅の Chrome で動かす
+npm run sample:ios           # 同じ見本を、iOS シミュレーターの Safari で動かす
+npm run sample:electron      # Electron の見本
+npm run sample:broken        # わざと失敗させ、止まった画面と記録を見る
+node dist/cli.js all --config sample/unsafe.config.mjs   # 接続先を確認できず、中止する
+```
+
+どれも、先に `npm run build` を済ませてから、本物の操作パネルを開きます。`sample` は、1つ終わるたびにパネルを閉じて次へ進みます。そのほかは、パネルを開いたまま待ちます。`--` の後ろに、項目やオプションを渡せます（`sample` には渡せません）。
+
+```sh
+npm run sample:web -- 1-2 --speed 0.5      # 1つの項目を、ゆっくり眺める
+npm run sample:web -- --app built          # 組み立てた版で動かす
+npm run sample:ios -- all --keep-going --speed max --exit   # 最後まで止まらずに動かし、かかった時間を見る
 ```
 
 ## 開発

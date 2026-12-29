@@ -57,7 +57,12 @@
     "test:desktop": "npm run build && node --test --test-timeout=300000 \"test/native/desktop.test.mjs\"",
     "test:mobile": "npm run build && node --test --test-timeout=600000 \"test/native/mobile.test.mjs\"",
     "test:all": "npm test && npm run test:ui && npm run test:browser && npm run test:ios && npm run test:mobile && npm run test:desktop",
-    "sample": "node dist/cli.js --config sample/anomalyhunt.config.mjs"
+    "sample": "npm run build && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs --view mobile && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs --view ios && node dist/cli.js all --exit --config sample/electron/anomalyhunt.config.mjs",
+    "sample:web": "npm run build && node dist/cli.js --config sample/anomalyhunt.config.mjs",
+    "sample:mobile": "npm run sample:web -- --view mobile",
+    "sample:ios": "npm run sample:web -- --view ios",
+    "sample:electron": "npm run build && node dist/cli.js --config sample/electron/anomalyhunt.config.mjs",
+    "sample:broken": "npm run build && node dist/cli.js --config sample/broken.config.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.66.1"
