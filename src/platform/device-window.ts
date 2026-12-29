@@ -49,7 +49,7 @@ export class DeviceWindow {
     if (await screenLocked()) throw lockedError(this.hints);
     throw new AbortError(`${this.name}のウィンドウの位置を求められませんでした`, ['ウィンドウが、最小化されずに画面に出ているかを確かめてください', ...this.hints], 'preflight');
   }
-  /** 位置合わせの済んだウィンドウが、項目の間に動かされて、作業領域からはみ出していないかを確かめます。はみ出していれば、calibrate と同じく動かします */
+  /** 位置合わせの済んだウィンドウが、項目の間に動かされて、作業領域からはみ出していないかを確かめます。はみ出していれば、calibrate と同じく動かします。動かす間に大きさが変わると ready でなくなるので、呼んだ側で calibrate し直します */
   async keepIn(area?: Rect) {
     const t = this.tracker, b = t?.bounds; if (!t || !b || !this.ready) return;
     t.bounds = await this.bringInto(t.window, b, area);
@@ -61,7 +61,9 @@ export class DeviceWindow {
   private async bringInto(w: Pick<MacWindow, 'id' | 'pid'>, now: Rect, area?: Rect): Promise<Rect> {
     if (!area || within(now, area)) return now;
     const screens = await screenRects().catch(() => []), mid = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
-    if (screens.some((s) => !within({ ...mid, width: 0, height: 0 }, s) && within(now, s))) return now;
+    const others = screens.filter((s) => !within({ ...mid, width: 0, height: 0 }, s));
+    const seen = (b: Rect) => within(b, area) || others.some((s) => within(b, s));
+    if (seen(now)) return now;
     const fitsIn = (b: Rect) => b.width <= area.width + 1 && b.height <= area.height + 1;
     const tooBig = (b: Rect) => new AbortError(`${this.name}のウィンドウが大きく、画面の見える範囲（操作パネルの左側）に収まりません`, [`ウィンドウを小さくしてから（全画面表示なら戻してから）、もう一度始めてください。いまは ${Math.round(b.width)}×${Math.round(b.height)}、収まるのは ${Math.floor(area.width)}×${Math.floor(area.height)} までです`, ...this.hints], 'preflight');
     if (!fitsIn(now)) throw tooBig(now);
@@ -71,7 +73,7 @@ export class DeviceWindow {
     try {
       // 操作役を初めてビルドする間に、ウィンドウが動いたかもしれない。いまの位置で探す
       const from = await read(); if (!from) throw new Error('ウィンドウが見えなくなりました');
-      if (!fitsIn(from)) throw tooBig(from); if (within(from, area)) return from;
+      if (seen(from)) return from; if (!fitsIn(from)) throw tooBig(from);
       const to = fitInto(from, area)!;
       await helper.call('move', { pid: w.pid, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
     } catch (e) { throw e instanceof AbortError ? e : stuck([`自動では動かせませんでした（${messageOf(e)}）`]); }
