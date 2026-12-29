@@ -64,10 +64,10 @@ export class MacAppSurface extends NativeSurface {
   private async settleWindow() {
     const { area, shared } = this.options;
     for (let i = 0; ; i++) {
-      const b = await this.bounds(), size = shared ? { width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) } : b;
+      const b = await this.bounds(), size = shared ? { width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) } : { width: b.width, height: b.height };
       const to = fitInto({ ...b, ...size }, area) ?? b; if (size.width === b.width && size.height === b.height && to.x === b.x && to.y === b.y) return;
       // 起動の画面からいつもの画面に替わるなど、調べた後に手前のウィンドウが入れ替わったら、調べ直す。別のウィンドウを動かさないため
-      try { await this.ask('bounds', { set: { x: to.x, y: to.y, ...size }, expect: [b.x, b.y, b.width, b.height] }); await delay(200); return; }
+      try { await this.ask('bounds', { set: { ...size, x: to.x, y: to.y }, expect: [b.x, b.y, b.width, b.height] }); await delay(200); return; }
       catch (e) {
         if (messageOf(e) !== 'SWITCHED') throw e;
         if (i >= 4) throw new AbortError('アプリの手前のウィンドウが入れ替わり続け、置き場所を決められませんでした', ['実行先に keepWindowPosition: true を書くと、動かさずに進みます']);
