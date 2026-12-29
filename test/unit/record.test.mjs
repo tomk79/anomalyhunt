@@ -75,10 +75,13 @@ test('伏せる値が画面に見えているときは、画像を残さない',
 test('伏せる欄に前の中身が残っているか、中身を読めないときは、画像を残さない。空にできれば残す', async (t) => {
   let stuck; const surface = new FakeSurface({ tap: async () => { if (stuck === '押せない') throw new Error('押せない'); }, clearFocused: async (f) => { if (f.id !== stuck) surface.elements[f.id].value = ''; }, shows: async (xs) => Object.values(surface.elements).some((e) => e.value && xs.some((x) => x.includes(e.value))) });
   const it = item('1-1', 'x', async (c) => { await c.step('消す', '消える', async () => { await c.fill('欄', '', { secret: true }); await c.fill('別', '', { secret: true }); await c.see('変化'); }); }); const { s, ui } = await session(t, [it], { surface, port: 4872 });
-  for (const [left, value, kept, more] of [['欄', 'hunter2', true], ['別', 'hunter2', true], ['', 'hunter2', false], ['押せない', 'hunter2', true], ['', undefined, true], ['', undefined, false, { secret: true }]]) {
+  for (const [left, value, kept, more] of [['欄', 'hunter2', true], ['別', 'hunter2', true], ['', 'hunter2', false], ['押せない', 'hunter2', true], ['', undefined, true], ['', undefined, false, { secret: true }], ['', 'hunter2', true, { disabled: true }], ['', 'hunter2', true, { coveredBy: '幕' }]]) {
     stuck = left; surface.elements = { 欄: { id: '欄', value, ...more }, 別: { id: '別', value: 'hunter3' } }; await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' });
     assert.equal(ui.last.record.screenshot === null, kept, `${left} ${value}`); if (kept) assert.match(ui.last.record.noScreenshot, /伏せる値/); await s.handle({ type: 'closeRecord', memo: '' });
   }
+  // 枠を出して、押すのを待っている間
+  stuck = ''; surface.elements = { 欄: { id: '欄', value: 'hunter2' }, 別: { id: '別', value: '' } }; let framed; surface.toScreen = async (r) => { framed = true; return r; }; await s.handle({ type: 'start', selectors: ['1-1'] }); while (!framed) await wait(10);
+  await s.handle({ type: 'anomaly' }); assert.equal(surface.elements.欄.value, 'hunter2', 'まだ消していない'); assert.equal(ui.last.record.screenshot, null);
 });
 test('次の項目の準備中でも、前の画面に残る伏せた値を、画像に残さない', async (t) => {
   const surface = new FakeSurface(); surface.elements.変化 = {}; let resets = 0, release; const clear = surface.clearOwnData.bind(surface);

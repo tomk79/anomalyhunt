@@ -101,11 +101,11 @@ export function createContext(o: ContextOptions): RunningContext {
     /** t.window で付けた呼び名 */
     let named: string | undefined;
 
-    /** 操作できる状態になるまで待ち、動きが止まった位置を返します。drop は、ドラッグの移動先。押さないので、ほかのものが重なっていても、無効でもよい */
-    async function actionable(target: SurfaceTarget, drop = false): Promise<Found> {
+    /** 操作できる状態になるまで待ち、動きが止まった位置を返します。drop は、ドラッグの移動先。押さないので、ほかのものが重なっていても、無効でもよい。seen には、操作できないものも含めて、見つけるたびに渡します */
+    async function actionable(target: SurfaceTarget, drop = false, seen?: (f: Found) => void): Promise<Found> {
       let last: Rect | undefined, revealed = false;
       return until(async () => {
-        const all = await surface.find(target); const d = describeTarget(target);
+        const all = await surface.find(target); const d = describeTarget(target); if (seen) all.forEach(seen);
         if (!all.length) return { ok: false, why: `${d}が見つかりません` };
         if (all.length > 1) return { ok: false, why: `${d}が ${all.length} 個あり、どれを指すか決められません` };
         const f = all[0], prev = last; last = f.rect;
@@ -119,17 +119,17 @@ export function createContext(o: ContextOptions): RunningContext {
       });
     }
     /** 枠を出し、人が見つけるまで待ちます。その間のウィンドウの移動にも付いていきます。 */
-    async function point(target: SurfaceTarget): Promise<Found> {
-      const found = await actionable(target);
+    async function point(target: SurfaceTarget, seen?: (f: Found) => void): Promise<Found> {
+      const found = await actionable(target, false, seen);
       let on = true;
       const follow = (async () => { while (on) { hooks.frame(await surface.toScreen(found.rect, found).catch(() => null)); await delay(120); } })().catch(() => {});
       try { await gate.sleep(FRAME_MS); } finally { on = false; await follow; hooks.frame(null); }
       // 待っている間に画面が変わることがあるので、位置を取り直す
-      return actionable(target);
+      return actionable(target, false, seen);
     }
     const center = ({ rect }: Found) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
     async function press(target: SurfaceTarget, seen?: (f: Found) => void) {
-      const found = await point(target); seen?.(found); focusSecret = secretTargets.has(JSON.stringify(target));
+      const found = await point(target, seen); focusSecret = secretTargets.has(JSON.stringify(target));
       await surface.tap(center(found), abort.signal, found);
       return found;
     }
