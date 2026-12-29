@@ -23,21 +23,23 @@ export async function openPanel(t, args, config = 'anomalyhunt.config.mjs') {
   return { panel, phase, shot, exited, log: () => log, text: (id) => panel.textContent(`#${id}`) };
 }
 
-test('パネルで選んで始め、速度・一時停止・1ステップ送り・終えるが動く', async (t) => {
+test('パネルで選んだ行から最後まで動き、速度・再生と一時停止・1ステップ送りが動き、実行中に別の行へ切り替えられる', async (t) => {
   const { panel, phase, shot, text } = await openPanel(t, []);
-  await phase('idle'); await shot('1-idle');
+  await phase('idle'); await shot('1-idle'); assert.equal(await text('playLabel'), '再生');
   assert.deepEqual(await panel.locator('#opt-view option').allTextContents(), ['PC 表示', 'モバイル表示', 'iOS シミュレーター']);
   await panel.selectOption('#opt-view', 'mobile'); await panel.selectOption('#opt-app', 'built'); await panel.click('[data-speed="4"]');
-  await panel.click('[data-pick="1-3"]'); await phase('running'); assert.equal(await text('itemId'), '1-3');
-  await panel.click('#pause'); assert.equal(await text('pause'), '再開');
+  await panel.click('[data-pick="1-3"]'); await phase('running'); assert.equal(await text('itemId'), '1-3'); assert.equal(await text('progress'), '1 / 4 項目', '選んだ行から最後まで'); assert.equal(await text('playLabel'), '一時停止');
+  await panel.click('#play'); await panel.waitForFunction(() => document.body.dataset.mode === 'pause'); assert.equal(await text('playLabel'), '再生', '止めると「再生」に戻る');
   const at = await text('operation'); assert.match(at, /メニューを開く/); assert.match(await text('expect'), /「削除」のある/); await shot('2-paused');
   await new Promise((r) => setTimeout(r, 1500)); assert.equal(await text('operation'), at, '一時停止中は進まない');
   await panel.click('#step'); await panel.waitForFunction(() => document.body.dataset.mode === 'pause', null, { timeout: 20_000 }); assert.equal(await text('operation'), at);
   await panel.click('#step'); await panel.waitForFunction(() => document.body.dataset.mode === 'pause' && document.getElementById('operation').textContent.includes('「削除」を押す'), null, { timeout: 20_000 });
   await panel.click('[data-speed="0.5"]'); assert.equal(await panel.getAttribute('[data-speed="0.5"]', 'aria-pressed'), 'true');
-  await panel.click('[data-speed="4"]'); await panel.click('#pause'); await phase('finished');
-  assert.match(await text('catalog'), /1-3.*○ 済み/); await shot('3-finished');
-  await panel.click('[data-pick="2"]'); await phase('running'); await panel.click('#stop'); await phase('idle');
+  await panel.click('[data-speed="4"]'); await panel.click('#play'); assert.equal(await text('itemId'), '1-3', '止めたところから続ける');
+  await panel.waitForFunction(() => document.getElementById('itemId').textContent === '2-1', null, { timeout: 60_000 }); assert.match(await text('catalog'), /1-3.*○ 済み/);
+  await panel.click('[data-pick="3"]'); await panel.waitForFunction(() => document.getElementById('itemId').textContent === '3-1', null, { timeout: 30_000 }); assert.equal(await text('progress'), '1 / 1 項目', '実行中に選ぶと、その行から始め直す');
+  await phase('finished'); await shot('3-finished'); assert.equal(await text('playLabel'), '再生');
+  await panel.click('#play'); await phase('running'); assert.match(await text('progress'), /^1 \/ ([2-9]|\d\d+) 項目$/, '終わった後の「再生」は全件を始める');
 });
 test('失敗するとパネルに理由を出し、「異変！」から送る前の確認画面まで進む', async (t) => {
   const { panel, phase, shot, text } = await openPanel(t, ['1-1', '--speed', '4'], 'broken.config.mjs');
@@ -75,7 +77,8 @@ test('接続先を確認できないときは、パネルに理由を出して�
 });
 test('人に操作を頼むステップを目立たせ、できたら進む。個別に実行する項目は、全件に含めない', async (t) => {
   const { panel, phase, shot, text } = await openPanel(t, ['--speed', '4'], '../test/ui/by-hand/anomalyhunt.config.mjs');
-  assert.match(await panel.textContent('[data-pick="1-2"]'), /個別に実行/); await panel.click('#all'); await phase('running'); assert.ok(await panel.isHidden('#byHand')); assert.equal(await text('progress'), '1 / 1 項目'); await phase('finished');
+  assert.match(await panel.textContent('[data-pick="1-2"]'), /個別に実行/); await panel.click('#play'); await phase('running'); assert.ok(await panel.isHidden('#byHand')); assert.equal(await text('progress'), '1 / 1 項目'); await phase('finished');
+  await panel.click('[data-pick="1"]'); await phase('running'); assert.equal(await text('progress'), '1 / 1 項目', '後に続く manual は飛ばす'); await phase('finished');
   await panel.click('[data-pick="1-2"]'); await panel.waitForSelector('#byHand:not([hidden])'); assert.equal(await text('phase'), 'あなたの操作を待っています'); assert.equal(await text('opTitle'), 'お願いする操作'); assert.equal(await text('operation'), '画面を指で触る'); await shot('11-by-hand');
   await phase('finished'); assert.ok(await panel.isHidden('#byHand')); assert.match(await text('catalog'), /1-2.*○ 済み/);
 });

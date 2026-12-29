@@ -10,8 +10,9 @@ let state, builtOptions = '', recordDir, draftKey, recordsKey, removingId, askin
 const unsaved = () => state.record ? { memo: $('memo').value } : {};
 document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => cmd(b.dataset.cmd, b.closest('#failButtons') ? unsaved() : {})));
 document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => cmd('speed', { speed: Number(b.dataset.speed) })));
-$('pause').addEventListener('click', () => cmd(state.mode === 'pause' ? 'resume' : 'pause'));
-$('all').addEventListener('click', () => start(['all']));
+/** 音楽プレイヤーと同じく、1つのボタンで始める・一時停止・続きから再生を切り替える */
+const playing = (s) => s.phase === 'running' || s.phase === 'preparing';
+$('play').addEventListener('click', () => !playing(state) ? start(['all']) : cmd(state.mode === 'pause' ? 'resume' : 'pause'));
 $('save').addEventListener('click', () => cmd('saveMemo', { memo: $('memo').value }));
 $('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', memo: $('memo').value }));
 $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', memo: $('memo').value }));
@@ -36,10 +37,22 @@ function buildOptions(s) {
     ...(s.choices.target.length ? [pick('opt-target', '実行先', s.choices.target, s.options.target)] : [pick('opt-view', '表示', s.choices.view, s.options.view), pick('opt-app', 'アプリ', s.choices.app, s.options.app)]),
     ...s.choices.services.map((x) => pick(`opt-service-${x.name}`, `外部サービス: ${x.name}`, x.modes, s.options.services[x.name])));
 }
+/**
+ * プレイリストのように、押した行から最後まで動かします。押した項目は manual でも動かし、後に続く manual は飛ばします。
+ * カテゴリの行では、そのカテゴリの最初から続けます。続ける項目がなければ、カテゴリを渡して理由を出させます。
+ */
+function fromHere(catalog, id) {
+  const items = catalog.flatMap((c) => c.items.map((i) => ({ ...i, category: c.id })));
+  const head = catalog.find((c) => c.id === id);
+  const at = head ? items.findIndex((i) => i.category === id) : items.findIndex((i) => i.id === id);
+  if (at < 0) return [id];
+  const ids = items.slice(at).filter((i, n) => !i.manual || (n === 0 && !head)).map((i) => i.id);
+  return ids.length ? ids : [id];
+}
 function buildCatalog(s) {
   const row = (id, title, cls, result, current, manual) => {
-    const b = el('button', { className: `pick ${cls} ${result ?? ''}`, title: `${id} だけを実行する` }, el('span', { textContent: id }), el('span', { textContent: title }), el('i', { textContent: RESULT[result] ?? (manual ? '個別に実行' : '') }));
-    b.dataset.pick = id; if (current) b.setAttribute('aria-current', 'true'); b.addEventListener('click', () => start([id])); return b;
+    const b = el('button', { className: `pick ${cls} ${result ?? ''}`, title: `${id} から最後まで実行する` }, el('span', { textContent: id }), el('span', { textContent: title }), el('i', { textContent: RESULT[result] ?? (manual ? '個別に実行' : '') }));
+    b.dataset.pick = id; if (current) b.setAttribute('aria-current', 'true'); b.addEventListener('click', () => start(fromHere(state.catalog, id))); return b;
   };
   $('catalog').replaceChildren(...s.catalog.map((c) => el('div', { className: 'cat' }, row(c.id, c.title, 'head'), ...c.items.map((i) => row(i.id, i.title, '', i.result, s.current?.id === i.id, i.manual)))));
 }
@@ -55,11 +68,11 @@ function buildRecords(list) {
 }
 let lastCatalog = '';
 api.onState((s) => {
-  state = s; const c = s.current; const active = s.phase === 'running' || s.phase === 'preparing';
+  state = s; const c = s.current; const active = playing(s);
   document.body.dataset.phase = s.phase; document.body.dataset.mode = s.mode;
   $('itemId').textContent = c?.id ?? '－'; $('itemTitle').textContent = c?.title ?? s.project;
   $('progress').textContent = c ? `${s.progress.index} / ${s.progress.total} 項目` : '異変探しテスト';
-  $('phase').textContent = s.asking ? 'あなたの答えを待っています' : s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '下の一覧から選んで始めます' : s.mode === 'pause' ? '一時停止中' : c?.byHand ? 'あなたの操作を待っています' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
+  $('phase').textContent = s.asking ? 'あなたの答えを待っています' : s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '「再生」で全件を始めます。下の一覧で選んだ行から始めることもできます' : s.mode === 'pause' ? '一時停止中。「再生」で続きから進みます' : c?.byHand ? 'あなたの操作を待っています' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
   $('operation').textContent = c?.operation ?? ''; $('expect').textContent = c?.expect ?? ''; $('detail').textContent = c?.detail ?? '';
   $('step-info').hidden = !c?.operation; $('byHand').hidden = !(c?.byHand && active); $('opTitle').textContent = c?.byHand ? 'お願いする操作' : 'いまの操作';
   $('problem').hidden = !s.problem || !!s.draft;
@@ -69,8 +82,11 @@ api.onState((s) => {
   // 誤って Enter で認めないように、「いいえ」から始める
   if (asked !== askingKey) { askingKey = asked; if (s.asking) { $('askingTitle').textContent = s.asking.title; $('askingText').textContent = s.asking.message; $('answerYes').textContent = s.asking.yes; $('answerNo').textContent = s.asking.no; $('answerYes').disabled = $('answerNo').disabled = false; $('answerNo').focus(); } }
   $('notice').hidden = !s.notice; $('notice').textContent = s.notice ?? '';
-  $('pause').textContent = s.mode === 'pause' ? '再開' : '一時停止';
-  $('pause').disabled = $('step').disabled = !active || !!s.asking; // 答える前に止めると、作った後も止まったままになる $('stop').disabled = !active && s.phase !== 'failed';
+  const pausable = active && s.mode !== 'pause'; // 1ステップ送りの間も、押せば止まる
+  $('play').dataset.action = pausable ? 'pause' : 'play'; $('play').querySelector('.icon').textContent = pausable ? '❚❚' : '▶\uFE0E'; $('playLabel').textContent = pausable ? '一時停止' : '再生';
+  $('play').title = pausable ? 'いまの操作の後で止める' : active ? '止めたところから続ける' : '全件を始める';
+  // 答える前に止めると、作った後も止まったままになる。失敗で止まっている間は、下の「やり直す」「次へ」で進める
+  $('play').disabled = !!s.asking || s.phase === 'failed'; $('step').disabled = !active || !!s.asking;
   $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted' || !!s.asking; $('anomaly').hidden = !!s.record; $('openRecords').hidden = !!(s.record || s.records);
   document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === s.speed)));
 

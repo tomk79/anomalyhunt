@@ -21,7 +21,7 @@
 <p id="notice" role="status" hidden></p>
 <button id="anomaly" data-cmd="anomaly">異変！</button>
 <section id="controls">
-  <div class="row"><button id="pause"></button><button id="step" data-cmd="step">1ステップ送り</button><button id="stop" data-cmd="stop">終える</button></div>
+  <div class="row"><button id="play" class="primary"><span class="icon" aria-hidden="true"></span><span id="playLabel"></span></button><button id="step" data-cmd="step">1ステップ送り</button></div>
   <div class="row speeds" role="group" aria-label="速度"><button data-speed="0.5">ゆっくり</button><button data-speed="1">ふつう</button><button data-speed="2">2倍</button><button data-speed="4">4倍</button></div>
   <button id="openRecords" data-cmd="openRecords">記録の一覧</button>
 </section>
@@ -57,7 +57,6 @@
 </section>
 <section id="choose">
   <div id="options"></div>
-  <button id="all" class="primary">全件を始める</button>
   <div id="catalog"></div>
 </section>
 <script src="panel.js"></script>
