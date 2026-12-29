@@ -83,7 +83,7 @@ export async function showSimulator(udid: string) {
   if (await exists(hub)) await run('open', [`devices://device/open?id=${udid}`]);
   else await run('open', ['-a', path.join(dev, 'Applications', 'Simulator.app'), '--args', '-CurrentDeviceUDID', udid]);
 }
-export const simulatorWindow = () => new DeviceWindow((w: MacWindow) => SIMULATOR_APPS.includes(w.owner) && w.title.includes(DEVICE_NAME), 'シミュレーター',
+export const simulatorWindow = (dir: string) => new DeviceWindow((w: MacWindow) => SIMULATOR_APPS.includes(w.owner) && w.title.includes(DEVICE_NAME), 'シミュレーター', dir,
   ['ウィンドウに「Connecting display...」と出たまま変わらないときは、Device Hub を強制終了してから、もう一度実行してください']);
 
 /** ダイアログが開いていて、命令を受け付けなかった */
@@ -135,7 +135,12 @@ export class IosSimulatorSurface extends WebSurface {
   private device!: Device;
   private booted = false;
   private killDriver = () => { this.driver?.kill(); };
-  private window = simulatorWindow(); private release?: () => Promise<void>;
+  private window: DeviceWindow; private release?: () => Promise<void>;
+  /** 枠を重ねる作業領域。シミュレーターのウィンドウが、ここからはみ出していれば動かす */
+  private area!: Rect;
+  /** dir は、ウィンドウを動かす操作役を置くプロジェクトのフォルダ。省くと、いまのフォルダ */
+  constructor(dir = process.cwd()) { super(); this.window = simulatorWindow(dir); }
+  async setArea(area: Rect) { this.area = area; }
 
   private headless = false;
   async preflight(headless = false) { this.device = await simulatorPreflight(headless); }
@@ -173,8 +178,8 @@ export class IosSimulatorSurface extends WebSurface {
     }
   }
 
-  async launch({ url, headless = false }: Pick<AppStart, 'url' | 'area' | 'headless'>) {
-    this.appUrl = url; this.headless = headless;
+  async launch({ url, area, headless = false }: Pick<AppStart, 'url' | 'area' | 'headless'>) {
+    this.appUrl = url; this.headless = headless; this.area = area;
     this.release = await claim('simulator', '専用シミュレーター');
     this.device = await dedicatedDevice() ?? this.device; const { udid, state } = this.device; // 待っている間に、ほかの実行が終了させたかもしれない
     if (state !== 'Booted') { await simctl('boot', udid); this.booted = true; }
@@ -225,7 +230,7 @@ export class IosSimulatorSurface extends WebSurface {
     if (this.headless) return; // 枠を出さないので、ウィンドウの位置は要らない
     await this.s('POST', '/url', { url: MARKER_PAGE });
     // 開いた直後はツールバーを含む高さになるので、撮るたびに実際の大きさを読み直す
-    await this.window.calibrate(async () => { const [width, height] = await this.s('POST', '/execute/sync', { script: 'const r = document.querySelector("div").getBoundingClientRect(); return [r.width, r.height]', args: [] }); return { x: MARKER_INSET, y: MARKER_INSET, width, height }; });
+    await this.window.calibrate(async () => { const [width, height] = await this.s('POST', '/execute/sync', { script: 'const r = document.querySelector("div").getBoundingClientRect(); return [r.width, r.height]', args: [] }); return { x: MARKER_INSET, y: MARKER_INSET, width, height }; }, this.area);
   }
   override async recalibrate() { if (!this.headless && !this.window.ready) await this.calibrate(); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }

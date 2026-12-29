@@ -11,6 +11,7 @@ import { claim } from '../platform/claim.js';
 import { run, userTemp } from '../platform/mac.js';
 import { Rpc } from '../platform/rpc.js';
 import { buildTool } from '../platform/tools.js';
+import type { DeviceWindow } from '../platform/device-window.js';
 import { dedicatedDevice, freePort, showSimulator, simctl, simulatorPreflight, simulatorWindow, type Device } from './ios-simulator.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found, Outside, Point, Surface } from './surface.js';
@@ -43,11 +44,11 @@ const RESULTS = 'anomalyhunt-ios-runner-';
 export class IosAppSurface extends NativeSurface {
   readonly view = 'ios-app';
   private device!: Device; private booted = false; private runner?: ChildProcess; private rpc!: Rpc; private socket?: Socket; private app = ''; private id = '';
-  private window = simulatorWindow(); private release?: () => Promise<void>; private log = '';
+  private window: DeviceWindow; private release?: () => Promise<void>; private log = '';
   private results = '';
   private kill = () => { this.socket?.destroy(); this.runner?.kill('SIGKILL'); this.forget(); };
   private forget() { if (this.results) try { rmSync(this.results, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* 次に始めるときに消す */ } }
-  constructor(private target: IosAppTarget, private dir: string) { super(); }
+  constructor(private target: IosAppTarget, private dir: string) { super(); this.window = simulatorWindow(dir); }
 
   async preflight(headless = false) { this.device = await simulatorPreflight(headless); }
   async launch(options: AppStart) {
@@ -86,7 +87,7 @@ export class IosAppSurface extends NativeSurface {
       await delay(250);
     }
   }
-  private async calibrate() { if (!this.options.headless) await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); return { x, y, width, height, screen: [sw, sh] }; }); }
+  private async calibrate() { if (!this.options.headless) await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); return { x, y, width, height, screen: [sw, sh] }; }, this.options.area); }
   override async recalibrate() { if (!this.options.headless && !this.window.ready) await this.calibrate(); }
   private ask<T = any>(op: string, args: object = {}) { return this.rpc.call<T>(op, { app: this.id, ...args }); }
 

@@ -54,6 +54,7 @@ export default defineConfig({
 | `electronArgs` | `electron`（`entry` だけ） | アプリの場所より前に置く引数。先に読み込むファイル（`['-r', './test/block-network.cjs']`）など |
 | `isolation` | `electron` | 普段のデータとの分け方。`'userData'`（既定）か `'home'`（[下](#electron-をホームごと分ける)） |
 | `tileWindows` | `electron` | `true` にすると、新しく開いたウィンドウを、ほかと重ならない場所へ動かす |
+| `keepWindowPosition` | `electron`・`mac-app` | `true` にすると、項目の始めの起動でも、ウィンドウを動かさない。並べるときも縮めない（[下](#ウィンドウの置き場所)） |
 | `browser` | `chrome` | 大きさ・タイムゾーン・配色・通信の差し替えなど（[scenarios.md](scenarios.md#項目ごとの条件)） |
 | `activity` | `android-app` | 起動する画面。普通は省く |
 | `size` | `chrome` | `pc`（既定）か `mobile` |
@@ -61,6 +62,13 @@ export default defineConfig({
 
 どのアプリにも、環境変数（Android では extra）`ANOMALYHUNT=1` が渡ります。
 `env`・`args`・`electronArgs`・`browser` は、項目ごとに変えられます（[scenarios.md](scenarios.md#項目ごとの条件)）。
+
+### ウィンドウの置き場所
+
+操作パネルは画面の右端に出ます。その左側を、アプリを置く範囲にします。
+
+- **Electron と macOS のアプリ**：項目の始めの起動では、アプリが決めた位置（中央に置く、前の位置に戻すなど）のままにします。操作パネルの下や画面の外にはみ出すときだけ、はみ出した向きに、収まる位置まで寄せます。`t.restart()` で開き直したときは動かしません。`keepWindowPosition: true` にすると、項目の始めでも動かしません。並べるとき（[1つの項目で、アプリを複数動かす](scenarios.md#1つの項目でアプリを複数動かす)）も、縮めず、区画へ寄せません。
+- **iOS シミュレーターと Android エミュレーター**：ウィンドウがはみ出していれば、収まる位置まで動かします。操作パネルのない画面（副画面）に全部見えているときは、動かしません。この操作には「アクセシビリティ」の権限が要ります。権限がなくて動かせなければ、中止して知らせるので、ウィンドウを手で動かしてから始め直してください。
 
 ### ビルドのしかた
 
@@ -91,8 +99,8 @@ npx anomalyhunt emulator create   # Android：専用のエミュレーター「A
 | `chrome` | Google Chrome | なし |
 | `electron` | Xcode のコマンドラインツール | アクセシビリティ。OS のダイアログが開いている間の画像も残すなら、画面収録とシステムオーディオ録音 |
 | `mac-app` | Xcode のコマンドラインツール | アクセシビリティと、画面収録とシステムオーディオ録音 |
-| `ios-app`・`safari-ios` | Xcode（27.3 で確認。ほかの版は未確認）と、iOS のシミュレーター | 画面収録とシステムオーディオ録音 |
-| `android-app` | Android SDK（Platform 33 以上・Build-Tools・Emulator・システムイメージ）と JDK 11 以上 | 画面収録とシステムオーディオ録音 |
+| `ios-app`・`safari-ios` | Xcode（27.3 で確認。ほかの版は未確認）と、iOS のシミュレーター | 画面収録とシステムオーディオ録音。ウィンドウがはみ出したときに動かすなら、アクセシビリティ |
+| `android-app` | Android SDK（Platform 33 以上・Build-Tools・Emulator・システムイメージ）と JDK 11 以上 | 画面収録とシステムオーディオ録音。ウィンドウがはみ出したときに動かすなら、アクセシビリティと、Xcode のコマンドラインツール |
 
 - 専用のシミュレーターやエミュレーターがないまま始めると、操作パネルで、作るかを聞きます（`--headless` を端末から動かしたときは、端末で聞きます）。答える人がいないとき（端末につながっておらず、`--headless`・`--exit`・`--keep-going` のどれかを付けた実行）は、聞かずに中止するので、先に `create` を実行してください。
 - `emulator create` の後ろには、使うシステムイメージを書けます。省くと、入っている中で最も新しい版の、Google Play のないものを優先して選びます。

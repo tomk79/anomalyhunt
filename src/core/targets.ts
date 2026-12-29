@@ -24,11 +24,11 @@ export interface Destination {
 export const targetTitle = (name: string, t: TargetConfig) => t.title ?? `${name}（${KINDS[t.kind]}）`;
 
 export function destination(config: Config, o: { target?: string; view: ViewKind; app: AppMode }): Destination {
-  if (!config.targets) return { name: o.view, title: VIEWS[o.view], view: o.view, server: o.app, create: () => o.view === 'ios' ? new IosSimulatorSurface() : new ChromiumSurface(o.view) };
+  if (!config.targets) return { name: o.view, title: VIEWS[o.view], view: o.view, server: o.app, create: (dir) => o.view === 'ios' ? new IosSimulatorSurface(dir) : new ChromiumSurface(o.view) };
   const name = o.target ?? '', t = config.targets[name]; const base = { name, title: targetTitle(name, t), target: t, server: t.app };
   switch (t.kind) {
     case 'chrome': return { ...base, view: t.size ?? 'pc', create: () => new ChromiumSurface(t.size ?? 'pc') };
-    case 'safari-ios': return { ...base, view: 'ios', create: () => new IosSimulatorSurface() };
+    case 'safari-ios': return { ...base, view: 'ios', create: (dir) => new IosSimulatorSurface(dir) };
     case 'electron': return { ...base, view: t.kind, create: (dir, x) => new ElectronSurface(t, x ? `${name}--${x}` : name, dir, config.electron) };
     case 'mac-app': return { ...base, view: t.kind, create: (dir, x) => new MacAppSurface(t, x ? `${name}--${x}` : name, dir) };
     case 'ios-app': return { ...base, view: t.kind, create: (dir) => new IosAppSurface(t, dir) };

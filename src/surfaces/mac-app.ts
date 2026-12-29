@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { MacAppTarget, Rect, WindowBounds } from '../types.js';
+import { fitInto } from '../core/area.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
 import { canCaptureScreen, captureWindowPng, run } from '../platform/mac.js';
@@ -51,12 +52,19 @@ export class MacAppSurface extends NativeSurface {
     for (let i = 0; i < 150; i++) {
       if (!this.running) throw new AbortError('アプリが起動せずに終わりました', [this.log.trim()]);
       // 開き直したときは動かさない。アプリが、前の位置に戻すかどうかを確かめられるようにするため
-      if (this.placed ? await this.ask<unknown>('bounds').then(() => this.ask('activate')).then(() => true, () => false) : await this.helper!.call('place', { pid: this.child.pid, x: this.options.area.x, y: this.options.area.y }).catch(() => false)) {
-        const { area, shared } = this.options; if (!this.placed && shared) { const b = await this.bounds(); if (b.width > area.width || b.height > area.height) await this.setBounds({ width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) }); }
+      // ウィンドウが出るまでは、位置を尋ねると断られる
+      if (await this.ask<unknown>('bounds').then(() => this.ask('activate')).then(() => true, () => false)) {
+        if (!this.placed && !this.target.keepWindowPosition) await this.settleWindow();
         this.placed = true; return;
       }
       await delay(200);
     }
+  }
+  /** 並べるときは縮める。アプリが中央に置いたり、前の位置に戻したりした結果を残し、操作パネルの下や画面の外にはみ出すときだけ寄せる。大きさは、並べるとき以外は変えない。製品の見た目が変わるため */
+  private async settleWindow() {
+    const { area, shared } = this.options; let b = await this.bounds();
+    if (shared && (b.width > area.width || b.height > area.height)) { await this.setBounds({ width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) }); b = await this.bounds(); }
+    const to = fitInto(b, area); if (to) await this.setBounds(to);
   }
   /** 一度、置き場所を決めたか。項目の始めに決め直す */
   private placed = false;

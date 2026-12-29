@@ -34,9 +34,9 @@ export function visibleWindows(dump: string): string[] {
 export class AndroidAppSurface extends NativeSurface {
   readonly view = 'android-app';
   private adb!: Adb; private stop?: () => void; private ports: string[][] = []; private runner?: ChildProcess; private socket?: Socket; private rpc!: Rpc; private apk = ''; private id = ''; private activity = ''; private typed = ''; private screen = [0, 0];
-  private window = new DeviceWindow((w) => /qemu|emulator/i.test(w.owner) && w.title.includes(AVD), 'エミュレーター'); private release?: () => Promise<void>;
+  private window: DeviceWindow; private release?: () => Promise<void>;
   private kill = () => { this.socket?.destroy(); this.runner?.kill(); };
-  constructor(private target: AndroidAppTarget, private dir: string) { super(); }
+  constructor(private target: AndroidAppTarget, private dir: string) { super(); this.window = new DeviceWindow((w) => /qemu|emulator/i.test(w.owner) && w.title.includes(AVD), 'エミュレーター', dir); }
 
   async preflight(headless = false) {
     // 作るかを聞くのは、ほかの条件がそろってから。作った直後に、別の理由で中止しないように
@@ -80,7 +80,7 @@ export class AndroidAppSurface extends NativeSurface {
   }
   private async calibrate() {
     if (this.options.headless) { this.screen = (await this.rpc.call<number[]>('marker')).slice(4); return; } // 枠を出さないので、ウィンドウの位置は要らない
-    await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); this.screen = [sw, sh]; return { x, y, width, height, screen: [sw, sh] }; });
+    await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); this.screen = [sw, sh]; return { x, y, width, height, screen: [sw, sh] }; }, this.options.area);
   }
   override async recalibrate() { if (!this.options.headless && !this.window.ready) await this.calibrate(); }
 

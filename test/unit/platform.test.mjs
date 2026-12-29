@@ -9,6 +9,7 @@ import { assertNoBuild, runBuild } from '../../dist/core/app.js';
 import { userTemp } from '../../dist/platform/mac.js';
 import { claim } from '../../dist/platform/claim.js';
 import { changed, snapshot } from '../../dist/platform/snapshot.js';
+import { fitInto, within } from '../../dist/core/area.js';
 import { tempDir } from '../helper.mjs';
 
 test('普段のデータの変化に、上書き・追加・削除のどれでも気づく', async (t) => {
@@ -101,4 +102,30 @@ test('Android の保存ファイルは、デバッグ用なら run-as で、配�
   assert.deepEqual(await read({ root: true }), { body: '中身', log: ["su 0 cat '/data/user/0/com.example.app/files/a.txt'"] });
   assert.match((await read({})).body, /Google Play のない.*guide targets/); for (const c of [{ debug: true }, { root: true }]) assert.match((await read({ ...c, name: 'files/ない' })).body, /「files\/ない」がありません/);
   assert.match((await read({ debug: true, name: '../b' })).body, /相対パス/);
+});
+
+test('ウィンドウは、作業領域からはみ出すときだけ、はみ出した向きに寄せる', () => {
+  const area = { x: 0, y: 25, width: 1540, height: 1000 };
+  // アプリが中央に置いたもの・前の位置に戻したものは、そのまま
+  assert.equal(fitInto({ x: 370, y: 200, width: 800, height: 600 }, area), null);
+  assert.equal(fitInto({ x: 0, y: 25, width: 1540, height: 1000 }, area), null);
+  // 丸めの 1 のずれでは動かさない
+  assert.equal(fitInto({ x: -1, y: 25, width: 800, height: 600 }, area), null);
+  // 画面の左の外・上の外（メニューバーの下）
+  assert.deepEqual(fitInto({ x: -300, y: 200, width: 400, height: 800 }, area), { x: 0, y: 200 });
+  assert.deepEqual(fitInto({ x: 100, y: 0, width: 400, height: 800 }, area), { x: 100, y: 25 });
+  // 右の操作パネルの下・下の外
+  assert.deepEqual(fitInto({ x: 1400, y: 900, width: 400, height: 300 }, area), { x: 1140, y: 725 });
+  // 領域より大きい向きは、左上の端に合わせる。もう一度確かめても動かさない
+  assert.deepEqual(fitInto({ x: 500, y: 300, width: 1800, height: 600 }, area), { x: 0, y: 300 });
+  assert.equal(fitInto({ x: 0, y: 300, width: 1800, height: 600 }, area), null);
+  // 並べたときの、右の区画
+  assert.deepEqual(fitInto({ x: 200, y: 100, width: 600, height: 400 }, { x: 770, y: 25, width: 770, height: 1000 }), { x: 770, y: 100 });
+});
+
+test('ウィンドウが、範囲の中に全部見えているか', () => {
+  const screen = { x: -1920, y: 0, width: 1920, height: 1080 };
+  assert.equal(within({ x: -1500, y: 100, width: 400, height: 800 }, screen), true);
+  assert.equal(within({ x: -100, y: 100, width: 400, height: 800 }, screen), false);
+  assert.equal(within({ x: -1900, y: 0, width: 400, height: 1200 }, screen), false);
 });

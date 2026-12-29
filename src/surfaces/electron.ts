@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron, type Dialog, type ElectronApplication, type Page } from 'playwright-core';
 import type { ElectronTarget, LaunchOptions, Rect, Route, WindowBounds } from '../types.js';
+import { fitInto } from '../core/area.js';
 import { AbortError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
 import { captureWindowPng } from '../platform/mac.js';
@@ -90,12 +91,14 @@ export class ElectronSurface extends PlaywrightSurface {
       await this.stop();
       throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
     }
-    const { x, y, width, height } = this.options.area;
+    const win = await this.app.browserWindow(await this.page()), { area, shared } = this.options;
     // 開き直したときは動かさない。アプリが、前の位置に戻すかどうかを確かめられるようにするため
-    await (await this.app.browserWindow(await this.page())).evaluate((w: any, { at, fit, headless }) => {
-      if (at && fit) { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }
-      if (at) w.setPosition(at.x, at.y); if (headless) w.showInactive(); else { w.show(); w.focus(); }
-    }, { at: place ? { x: Math.round(x), y: Math.round(y) } : null, fit: this.options.shared ? { width: Math.floor(width), height: Math.floor(height) } : null, headless });
+    if (place && !this.target.keepWindowPosition) {
+      if (shared) await win.evaluate((w: any, fit) => { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }, { width: Math.floor(area.width), height: Math.floor(area.height) });
+      // アプリが中央に置いたり、前の位置に戻したりした結果を残す。操作パネルの下や画面の外にはみ出すときだけ寄せる
+      const to = fitInto(await win.evaluate((w: any) => w.getBounds()), area); if (to) await win.evaluate((w: any, p) => w.setPosition(p.x, p.y), to);
+    }
+    await win.evaluate((w: any, headless) => { if (headless) w.showInactive(); else { w.show(); w.focus(); } }, !!headless);
     if (start !== '/') await this.open(this.appUrl ? new URL(start, this.appUrl).href : start);
   }
   /** 見えているウィンドウと、手前に来た順番 */

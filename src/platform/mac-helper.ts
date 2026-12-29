@@ -9,12 +9,13 @@ import { buildTool } from './tools.js';
 /** macOS のアプリの、OS が描く部分（ダイアログ・メニュー・ウィンドウ）の操作役 */
 export class MacHelper {
   private constructor(private child: ChildProcess, private rpc: Rpc) {}
-  static async open(projectDir: string): Promise<MacHelper> {
+  /** why は、権限がないときに伝える、要る理由です */
+  static async open(projectDir: string, why = 'アプリのダイアログやメニューを読み、押すため'): Promise<MacHelper> {
     const swift = (await run('xcrun', ['swiftc', '--version']).catch(() => { throw new AbortError('Swift のコンパイラーがありません', ['次のコマンドで、開発ツールを入れてください: xcode-select --install'], 'preflight'); })).stdout;
     const dir = await buildTool(projectDir, 'macos', swift, async (src, out) => { await run('xcrun', ['swiftc', '-O', path.join(src, 'helper.swift'), '-o', path.join(out, 'helper')], { timeout: 120_000 }); });
     const child = spawn(path.join(dir, 'helper'), { stdio: ['pipe', 'pipe', 'ignore'] });
     const helper = new MacHelper(child, new Rpc(child.stdout!, child.stdin!));
-    if (!await helper.rpc.call('trusted')) { helper.close(); throw new AbortError('「アクセシビリティ」の権限が必要です（アプリのダイアログやメニューを読み、押すため）', ['設定場所: システム設定 > プライバシーとセキュリティ > アクセシビリティ', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight'); }
+    if (!await helper.rpc.call('trusted')) { helper.close(); throw new AbortError(`「アクセシビリティ」の権限が必要です（${why}）`, ['設定場所: システム設定 > プライバシーとセキュリティ > アクセシビリティ', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight'); }
     if (await screenLocked()) { helper.close(); throw lockedError(); }
     return helper;
   }

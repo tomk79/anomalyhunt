@@ -47,9 +47,18 @@ export interface ElectronTarget extends AppTarget {
   isolation?: 'userData' | 'home';
   /** 新しく開いたウィンドウが、ほかと重なるときに、空いている場所へ動かします。既定は false（アプリが決めた位置のまま） */
   tileWindows?: boolean;
+  /** 項目の始めの起動でも、ウィンドウを動かしません。並べるときも、縮めず、区画へ寄せません。既定は false（操作パネルとの境や画面の外にはみ出すときだけ、収まる位置まで動かし、そのほかはアプリが決めた位置のまま） */
+  keepWindowPosition?: boolean;
 }
 /** macOS のアプリ（Tauri など） */
-export interface MacAppTarget extends AppTarget { kind: 'mac-app'; /** .app の場所 */ path: string; args?: string[] }
+export interface MacAppTarget extends AppTarget {
+  kind: 'mac-app';
+  /** .app の場所 */
+  path: string;
+  args?: string[];
+  /** 項目の始めの起動でも、ウィンドウを動かしません。並べるときも、縮めず、区画へ寄せません。既定は false（操作パネルとの境や画面の外にはみ出すときだけ、収まる位置まで動かし、そのほかはアプリが決めた位置のまま） */
+  keepWindowPosition?: boolean;
+}
 /** 専用の iOS シミュレーターに入れるアプリ（Capacitor・React Native・ネイティブ） */
 export interface IosAppTarget extends AppTarget { kind: 'ios-app'; /** シミュレーター用にビルドした .app の場所 */ path: string; args?: string[] }
 /** 専用の Android エミュレーターに入れるアプリ */

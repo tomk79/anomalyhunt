@@ -11,12 +11,14 @@ export const run = promisify(execFile);
 export const userTemp = async () => (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'])).stdout.trim();
 const jxa = async (script: string, ...args: string[]) => (await run('osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeout: 15_000 })).stdout.trim();
 
-export interface MacWindow { id: number; owner: string; title: string; bounds: Rect }
+export interface MacWindow { id: number; /** 持ち主のアプリのプロセス */ pid: number; owner: string; title: string; bounds: Rect }
 const LIST = `ObjC.import('CoreGraphics');ObjC.import('Foundation');ObjC.import('unistd');
-function windows(){return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1,0))).filter(w=>w.kCGWindowLayer===0).map(w=>({id:w.kCGWindowNumber,owner:w.kCGWindowOwnerName||'',title:w.kCGWindowName||'',bounds:{x:+w.kCGWindowBounds.X,y:+w.kCGWindowBounds.Y,width:+w.kCGWindowBounds.Width,height:+w.kCGWindowBounds.Height}}))}`;
+function windows(){return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1,0))).filter(w=>w.kCGWindowLayer===0).map(w=>({id:w.kCGWindowNumber,pid:w.kCGWindowOwnerPID,owner:w.kCGWindowOwnerName||'',title:w.kCGWindowName||'',bounds:{x:+w.kCGWindowBounds.X,y:+w.kCGWindowBounds.Y,width:+w.kCGWindowBounds.Width,height:+w.kCGWindowBounds.Height}}))}`;
 
 export const listWindows = async (): Promise<MacWindow[]> => JSON.parse(await jxa(`${LIST}\nJSON.stringify(windows())`));
 
+/** つないでいる画面の範囲。ウィンドウと同じく、主画面の左上を原点にします */
+export const screenRects = async (): Promise<Rect[]> => JSON.parse(await jxa(`ObjC.import('AppKit');const s=$.NSScreen.screens,a=[];for(let i=0;i<s.count;i++){const f=s.objectAtIndex(i).frame;a.push([f.origin.x,f.origin.y,f.size.width,f.size.height])}JSON.stringify(a)`)).map(([x, y, width, height]: number[], _: number, all: number[][]) => ({ x, y: all[0][3] - y - height, width, height }));
 /** 「画面収録」の権限があるか。確認のダイアログは出しません。 */
 export const canCaptureScreen = async () => await jxa(`ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess()`) === 'true';
 

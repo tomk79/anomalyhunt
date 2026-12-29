@@ -1,6 +1,8 @@
 import type { Rect } from '../types.js';
-import { AbortError, delay } from '../core/errors.js';
-import { captureWindow, findMarker, listWindows, lockedError, pixelRatio, screenLocked, WindowTracker, type MacWindow } from './mac.js';
+import { fitInto, within } from '../core/area.js';
+import { AbortError, delay, messageOf } from '../core/errors.js';
+import { MacHelper } from './mac-helper.js';
+import { captureWindow, findMarker, listWindows, lockedError, pixelRatio, screenLocked, screenRects, WindowTracker, type MacWindow } from './mac.js';
 
 const fits = (m: { x: number; y: number; scale: number; width: number; height: number }, [w, h]: number[]) => m.x > -3 && m.y > -3 && m.x + w * m.scale < m.width + 3 && m.y + h * m.scale < m.height + 3;
 /** シミュレーターやエミュレーターを映すウィンドウ。目印を撮影して、端末の中の位置を Mac の画面の位置に直します。 */
@@ -8,11 +10,15 @@ export class DeviceWindow {
   private tracker?: WindowTracker;
   /** ウィンドウの左上を基準にした、端末の画面の位置と縮尺 */
   private map?: { x: number; y: number; scale: number; width: number; height: number };
-  constructor(private mine: (w: MacWindow) => boolean, private name: string, private hints: string[] = []) {}
+  /** dir は、ウィンドウを動かす操作役を置くプロジェクトのフォルダ */
+  constructor(private mine: (w: MacWindow) => boolean, private name: string, private dir: string, private hints: string[] = []) {}
 
   get ready() { const b = this.tracker?.bounds, m = this.map; return !!b && !!m && b.width === m.width && b.height === m.height; }
-  /** 出ている目印の大きさと、端末の画面の左上からの位置を受け取ります。撮るたびに読み直します。 */
-  async calibrate(marker: () => Promise<Rect & { /** 端末の画面全体の大きさ */ screen?: number[] }>) {
+  /**
+   * 出ている目印の大きさと、端末の画面の左上からの位置を受け取ります。撮るたびに読み直します。
+   * ウィンドウが作業領域（area）からはみ出していれば、中へ動かします。撮影は画面の外の部分も写すので、確かめないと、見えないまま進んでしまうためです。
+   */
+  async calibrate(marker: () => Promise<Rect & { /** 端末の画面全体の大きさ */ screen?: number[] }>, area?: Rect) {
     for (let i = 0; i < 30; i++) {
       await delay(300);
       const mark = await marker();
@@ -30,14 +36,38 @@ export class DeviceWindow {
         const map = { x: m.x / px - mark.x * scale, y: m.y / px - mark.y * scale, scale, width: w.bounds.width, height: w.bounds.height };
         // 端末の画面がウィンドウからはみ出すなら、求め方が間違っている。誤った場所を指さない
         if (mark.screen && !fits(map, mark.screen)) break;
+        // 位置と縮尺は、ウィンドウの左上が基準なので、動かしても変わらない
+        const moved = await this.bringInto(w, later, area);
         this.map = map;
         if (this.tracker?.window.id !== w.id) { this.tracker?.stop(); this.tracker = new WindowTracker(w); }
-        this.tracker.bounds = later;
+        this.tracker.bounds = moved;
         return;
       }
     }
     if (await screenLocked()) throw lockedError(this.hints);
     throw new AbortError(`${this.name}のウィンドウの位置を求められませんでした`, ['ウィンドウが、最小化されずに画面に出ているかを確かめてください', ...this.hints], 'preflight');
+  }
+  /**
+   * 作業領域からはみ出していれば、大きさを変えずに、いちばん近い収まる位置へ動かします。動かせなければ、理由と直し方を伝えて中止します。
+   * 操作パネルのない画面（副画面）に全部見えているときは、動かしません。
+   */
+  private async bringInto(w: MacWindow, now: Rect, area?: Rect): Promise<Rect> {
+    if (!area || !fitInto(now, area)) return now;
+    const screens = await screenRects().catch(() => []), mid = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+    if (screens.some((s) => !within({ ...mid, width: 0, height: 0 }, s) && within(now, s))) return now;
+    const stuck = (hints: string[]) => new AbortError(`${this.name}のウィンドウが、画面の見える範囲（操作パネルの左側）からはみ出しています`, ['ウィンドウを手で、操作パネルの左側に収まる位置へ動かしてから、もう一度始めてください', ...hints, ...this.hints], 'preflight');
+    const helper = await MacHelper.open(this.dir, `${this.name}のウィンドウを、見える位置へ動かすため`).catch((e) => { throw stuck(e instanceof AbortError ? [e.message, ...e.hints] : [messageOf(e)]); });
+    const read = async () => (await listWindows()).find((x) => x.id === w.id)?.bounds;
+    try {
+      // 操作役を初めてビルドする間に、ウィンドウが動いたかもしれない。いまの位置で探す
+      const from = await read(); if (!from) throw new Error('ウィンドウが見えなくなりました');
+      const to = fitInto(from, area); if (!to) return from;
+      await helper.call('move', { pid: w.pid, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
+    } catch (e) { throw stuck([`自動では動かせませんでした（${messageOf(e)}）`]); }
+    finally { helper.close(); }
+    // 一覧に新しい位置が出るまで、少しかかることがある。画面の端などで、OS が押し戻すこともある
+    for (let i = 0; i < 10; i++) { const after = await read(); if (after && !fitInto(after, area)) return after; await delay(100); }
+    throw stuck(['自動で動かしましたが、収まる位置に置けませんでした']);
   }
   toScreen(r: Rect): Rect | null {
     // 大きさが変わると縮尺が分からない。誤った場所を指すより、出さない
