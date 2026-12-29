@@ -182,7 +182,8 @@ func perform(_ r: [String: Any]) throws -> Any? {
   case "move": // ほかのアプリ（シミュレーターなど）のウィンドウを、大きさを変えずに動かす。どのウィンドウかは、いまの位置と大きさと題名で決める。1つに決まらなければ、どれも動かさない
     guard let from = r["from"] as? [Double], from.count == 4 else { throw Failure("動かすウィンドウの位置がありません") }
     var hits = (get(app, "AXWindows") as? [AXUIElement] ?? []).filter { let f = frame($0); return zip([f.minX, f.minY, f.width, f.height], from).allSatisfy { abs($0 - $1) < 2 } }
-    if hits.count > 1, let title = r["title"] as? String { hits = hits.filter { text($0, "AXTitle") == title } }
+    // 探す間に目当てのウィンドウが動き、別のウィンドウが元の場所にあることもある。1つだけ合っても、題名を確かめる
+    if let title = r["title"] as? String { hits = hits.filter { text($0, "AXTitle") == title } }
     guard hits.count == 1, let w = hits.first else { throw Failure(hits.isEmpty ? "動かすウィンドウが見つかりません" : "同じ位置と大きさのウィンドウが重なっていて、どれを動かすか決められません") }
     var p = at; guard AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!) == .success else { throw Failure("ウィンドウを動かせませんでした") }
     usleep(100_000); let f = frame(w); return [f.minX, f.minY, f.width, f.height]
