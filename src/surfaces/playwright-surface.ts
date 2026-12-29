@@ -11,7 +11,7 @@ const DIALOG_MS = 800;
 /** 項目の終わりに、差し替えた通信の応答を待つ時間 */
 const ANSWER_MS = 1000;
 /** 文の中の URL から、? や # より後ろと、認証の情報を除く。トークンなどが入ることがある */
-export const plainUrls = (text: string) => text.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>「」（）]+/gi, (x) => { try { const u = new URL(x); return `${u.protocol}//${u.host}${u.pathname}`; } catch { return x.replace(/[?#].*/, ''); } });
+export const plainUrls = (text: string) => text.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"<>]+/gi, (x) => URL.canParse(x) ? x.replace(/[?#].*/, '').replace(/\/\/[^/]*@/, '//') : x.replace(/:\/\/.*/, '://…'));
 /** ページの切り替え中で、答えられなかったことを示すエラー */
 const moving = (e: unknown) => /context was destroyed|Cannot find context|has been closed|Frame was detached/.test(messageOf(e));
 
@@ -106,7 +106,7 @@ export abstract class PlaywrightSurface extends WebSurface {
         await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
       } catch (e) {
         if (/already handled|has been closed/.test(messageOf(e))) return;
-        if (round === this.round) this.unsupported = plainUrls(`通信の差し替えでつまずきました（${q.url()}）: ${messageOf(e).split('\n')[0]}`); await r.abort().catch(() => {});
+        if (round === this.round) this.unsupported = `通信の差し替えでつまずきました（${plainUrls(q.url())}）: ${plainUrls(messageOf(e).split('\n')[0])}`; await r.abort().catch(() => {});
       }
     };
     await this.contextOf().route(url, (r) => { const work = reply(r); this.answering.add(work); return work.finally(() => { this.answering.delete(work); }); });

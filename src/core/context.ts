@@ -38,6 +38,8 @@ export interface RunningContext {
   guard: <T>(body: () => Promise<T> | T) => Promise<T>;
   /** 伏せると決めた値 */
   secretTexts: ReadonlySet<string>;
+  /** 伏せる欄の前の中身を読めず、画面に残っていても見つけられないか */
+  unreadable: () => boolean;
   /** 最後に操作したか、確かめた画面 */
   active: () => Surface;
   /** 以後、この項目からは画面にも進行にも触れられなくします。始まっていた画面の操作が終わったら true、終わらなければ false */
@@ -68,6 +70,8 @@ export function createContext(o: ContextOptions): RunningContext {
   const mask = maskWith(secretTexts);
   /** 伏せる入力があったか。空にするだけのときは、伏せる値が分からないまま、前の値が残ることもある */
   let hiding = false;
+  /** 伏せる欄の前の中身を読めなかったか。残っていても、画面から見つけられない */
+  let unreadable = false;
 
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
   async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>, { timeout = patience ?? o.timeout, noAnswer = '画面の状態を確かめられません' }: SeeOptions & { noAnswer?: string } = {}): Promise<T> {
@@ -124,8 +128,8 @@ export function createContext(o: ContextOptions): RunningContext {
       return actionable(target);
     }
     const center = ({ rect }: Found) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
-    async function press(target: SurfaceTarget) {
-      const found = await point(target); focusSecret = secretTargets.has(JSON.stringify(target));
+    async function press(target: SurfaceTarget, seen?: (f: Found) => void) {
+      const found = await point(target); seen?.(found); focusSecret = secretTargets.has(JSON.stringify(target));
       await surface.tap(center(found), abort.signal, found);
       return found;
     }
@@ -154,12 +158,15 @@ export function createContext(o: ContextOptions): RunningContext {
       const t = normalize(target);
       const hide = () => { hiding = true; secretTargets.add(JSON.stringify(t)); if (text) secretTexts.add(text); };
       if (options?.secret) hide();
+      // 押せなかったり、欄を空にできなかったり、アプリが書き戻したりすると、前の中身が残る。それも伏せる。パスワード欄は、画面には「•」しか出ない
+      const hideOld = (x: Found) => { if (x.value?.trim()) secretTexts.add(x.value); else if (x.value === undefined && !x.secret) unreadable = true; };
       return op(`${describeTarget(t)}に入力する`, async () => {
-        const before = await press(t);
+        const before = await press(t, (x) => { if (x.secret || secretTargets.has(JSON.stringify(t))) hideOld(x); });
         // 押す前も後も、普通の入力欄だと確かめられたときだけ、値を見せる
         const now = await surface.find(t);
         if (options?.secret || now.length !== 1 || [before, now[0]].some((x) => x.secret || x.value === undefined)) hide();
         focusSecret = secretTargets.has(JSON.stringify(t));
+        if (focusSecret) { [before, ...now].forEach(hideOld); if (now.length !== 1) unreadable = true; }
         hooks.onOperation(mask(told(focusSecret ? `${describeTarget(t)}に入力する（値は伏せています）` : `${describeTarget(t)}に「${text}」と入力する`)), true);
         await surface.clearFocused(now[0], text);
         for (const ch of text) { await surface.type(ch); await gate.sleep(KEY_MS); }
@@ -323,5 +330,5 @@ export function createContext(o: ContextOptions): RunningContext {
       return once(`app ${name}`, () => appContext(x.surface, { url: x.url, start: x.start, label: name }));
     },
   });
-  return { t, guard, secretTexts, active: () => active, end: () => { ended = true; abort.abort(); return withTimeout(Promise.allSettled([...inflight]).then(() => true), 3000, '').catch(() => false); } };
+  return { t, guard, secretTexts, unreadable: () => unreadable, active: () => active, end: () => { ended = true; abort.abort(); return withTimeout(Promise.allSettled([...inflight]).then(() => true), 3000, '').catch(() => false); } };
 }

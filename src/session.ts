@@ -96,7 +96,7 @@ export class Session {
   /** 残った処理が終わるのを待っている、ロックの解除 */
   private releasing?: Promise<void>;
   /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
-  private secrets?: ReadonlySet<string>; private everSecret: ReadonlySet<string>[] = [];
+  private secrets?: ReadonlySet<string>; private unreadable?: () => boolean; private everSecret: ReadonlySet<string>[] = [];
   private stopping = false;
   /** 一時停止・再開・1ステップ送りを受け付けた回数。始める命令より後に押されたものを、始めるときに取り消さないため */
   private pressed = 0;
@@ -265,7 +265,7 @@ export class Session {
     });
     this.changed({ phase: 'running', preparing: '' });
     const instances = Object.fromEntries([...env.others].map(([n, r]) => [n, { surface: r.surface, url: r.ctx.url, start: it.instances![n].start }]));
-    const { t, guard, secretTexts, active, end } = createContext({
+    const { t, guard, secretTexts, unreadable, active, end } = createContext({
       surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
       env: { target: this.to.name, view: this.to.view, app: this.to.server, services: this.state.options.services, url: env.ctx.url }, start: it.start,
       instances, dir: this.project.dir, attended: !this.how.headless,
@@ -275,7 +275,7 @@ export class Session {
         frame: (r) => this.ui.frame(r),
       },
     });
-    this.secrets = secretTexts; this.everSecret.push(secretTexts); this.watched = active;
+    this.secrets = secretTexts; this.unreadable = unreadable; this.everSecret.push(secretTexts); this.watched = active;
     const all: Running[] = [env, ...env.others.values()];
     try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); for (const { surface } of all) await surface.settle(); }); } finally { if (!await end()) this.stale = true; }
     // 項目の間に、アプリが普段の保存先へ書いていないか。次のリセットを待たずに気づく
@@ -299,7 +299,7 @@ export class Session {
     const others = [...env.others].map(([name, r]) => ({ ...r, name }));
     this.watched = undefined;
     await resetAll([env, ...others], (work, what) => this.within(work, what));
-    this.secrets = undefined;
+    this.secrets = undefined; this.unreadable = undefined;
     const prepare: PrepareContext = {
       url: env.ctx.url, dir: env.ctx.dir || undefined, env: env.ctx.env, appDir: env.ctx.appDir,
       instances: Object.fromEntries(others.map(({ name, ctx }) => [name, { dir: ctx.dir || undefined, appDir: ctx.appDir }])),
@@ -457,7 +457,7 @@ export class Session {
   private async capture(surface: Surface): Promise<{ shot: Buffer | null; reason?: string }> {
     const secrets = [...this.secrets ?? []];
     try {
-      const visible = async () => secrets.length > 0 && await surface.shows(secrets);
+      const visible = async () => !!this.unreadable?.() || secrets.length > 0 && await surface.shows(secrets);
       if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、見えていないことを確かめられないため（キーボードやダイアログが開いているときなど）' };
       const shot = await surface.screenshot();
       if (await visible()) return { shot: null, reason: '伏せる値が画面に見えているか、見えていないことを確かめられないため（キーボードやダイアログが開いているときなど）' };

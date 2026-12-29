@@ -61,7 +61,9 @@ test('いまの位置に伏せて打った後は、欄が形を変えて見せ�
   await assert.rejects(two.step(() => two.t.app('相手').seeValue('欄', 'x')), (e) => /伏せています/.test(e.message) && !/12-34/.test(e.message));
 });
 test('失敗の理由に出す URL から、トークンなどが入る部分を除く', () => {
-  assert.equal(plainUrls('だめ（https://u:p@a.test:8/b/c?token=x#y）: fetch "http://a.test/d?k=1" と app://z/q?k=2'), 'だめ（https://a.test:8/b/c）: fetch "http://a.test/d" と app://z/q');
+  assert.equal(plainUrls('https://u:p@a.test:8/b/c?token=x#y fetch "http://a.test/d?k=1" と app://z/q?k=2'), 'https://a.test:8/b/c fetch "http://a.test/d" と app://z/q');
+  for (const q of ["a'b", 'a`b', 'a（b', 'a」b']) assert.equal(plainUrls(`http://a.test/d?k=${q} だめ`), 'http://a.test/d だめ');
+  assert.equal(plainUrls('Failed to parse URL from https://user:pa?ss@a.test/x'), 'Failed to parse URL from https://…');
 });
 test('全体が画面に入っているか、有効か無効かを確かめる', async () => {
   const s = new FakeSurface(); s.elements.端 = { inView: false }; s.elements.灰 = { disabled: true }; const { step, t } = drive(s);
