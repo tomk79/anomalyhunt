@@ -17,8 +17,12 @@ function windows(){return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCop
 
 export const listWindows = async (): Promise<MacWindow[]> => JSON.parse(await jxa(`${LIST}\nJSON.stringify(windows())`));
 
-/** つないでいる画面の範囲。ウィンドウと同じく、主画面の左上を原点にします */
-export const screenRects = async (): Promise<Rect[]> => JSON.parse(await jxa(`ObjC.import('AppKit');const s=$.NSScreen.screens,a=[];for(let i=0;i<s.count;i++){const f=s.objectAtIndex(i).frame;a.push([f.origin.x,f.origin.y,f.size.width,f.size.height])}JSON.stringify(a)`)).map(([x, y, width, height]: number[], _: number, all: number[][]) => ({ x, y: all[0][3] - y - height, width, height }));
+/** つないでいる画面の、メニューバーと Dock を除いた範囲。ウィンドウと同じく、主画面の左上を原点にします */
+export async function screenRects(): Promise<Rect[]> {
+  const { top, all } = JSON.parse(await jxa(`ObjC.import('AppKit');const s=$.NSScreen.screens,a=[];for(let i=0;i<s.count;i++){const f=s.objectAtIndex(i).visibleFrame;a.push([f.origin.x,f.origin.y,f.size.width,f.size.height])}JSON.stringify({top:s.objectAtIndex(0).frame.size.height,all:a})`)) as { top: number; all: number[][] };
+  // AppKit は主画面の左下が原点で、上向きに増える
+  return all.map(([x, y, width, height]) => ({ x, y: top - y - height, width, height }));
+}
 /** 「画面収録」の権限があるか。確認のダイアログは出しません。 */
 export const canCaptureScreen = async () => await jxa(`ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess()`) === 'true';
 
