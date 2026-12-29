@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { browserStorage, item } from '../../dist/index.js';
+import { AbortError, MissingDeviceError } from '../../dist/core/errors.js';
 import { lockProject } from '../../dist/core/storage.js';
 import { FakeSurface, fine, push, results, session, wait } from '../helper.mjs';
 
@@ -114,4 +115,55 @@ test('初回の確認が時間切れになったら、終わるまで、ほか�
   await start(a); await a.ui.until((x) => x.phase === 'aborted'); assert.match(a.ui.last.problem.message, /時間内に答えがありません/);
   await start(b); await b.ui.until((x) => x.phase === 'aborted'); assert.match(b.ui.last.problem.message, /すでに動いています/); assert.equal(looks, 1); assert.equal(b.surface.log.length, 0);
   release(); await wait(50); await start(b); await b.ui.until((x) => x.phase === 'finished'); await b.s.close(); await start(a); await a.ui.until((x) => x.phase === 'finished');
+});
+
+/** 専用の端末がない画面。作ると、次の確認から通る */
+function deviceless(o = {}) {
+  const made = { count: 0 }; const surface = new FakeSurface();
+  surface.preflight = async () => { if (!made.count || o.lost) throw new MissingDeviceError('専用のシミュレーター「X」がありません', ['次のコマンドで作れます: npx anomalyhunt simulator create'], '専用のシミュレーター「X」', 'npx anomalyhunt simulator create', { title: '専用のシミュレーター「X」を作りますか？', message: '説明', yes: '作って始める', no: '作らずに中止' }, async () => { if (o.fail) throw o.fail; if (o.slow) await wait(o.slow); made.count++; return '「X」を作りました。消すときは: x'; }); };
+  return { surface, made };
+}
+const answer = async (s, ui, yes) => { const { asking } = await ui.until((x) => x.asking); await s.handle({ type: 'answer', id: asking.id, yes }); };
+test('専用の端末がないときは、パネルで聞き、認められたら作って続ける', async (t) => {
+  const { surface, made } = deviceless(); const { s, ui } = await session(t, [fine], { surface, port: 4846 }); ui.ask = 'panel';
+  await s.handle({ type: 'start', selectors: ['all'] }); const q = await ui.until((x) => x.asking);
+  assert.equal(q.asking.title, '専用のシミュレーター「X」を作りますか？'); assert.equal(q.phase, 'preparing'); assert.equal(made.count, 0, '答える前には作らない');
+  await s.handle({ type: 'answer', id: q.asking.id + 1, yes: true }); await wait(100); assert.equal(made.count, 0, '別の質問への答えは使わない');
+  await answer(s, ui, true); await ui.until((x) => x.phase === 'finished');
+  assert.equal(made.count, 1); assert.match(ui.last.notice, /消すときは/, '作ったことと消し方を残す'); assert.ok(ui.states.some((x) => x.preparing === '専用のシミュレーター「X」を作っています')); assert.equal(ui.last.asking, undefined);
+});
+test('専用の端末を作ることを断られたら、作らずに、作り方を添えて中止する', async (t) => {
+  const { surface, made } = deviceless(); const { s, ui } = await session(t, [fine], { surface, port: 4845 }); ui.ask = 'panel';
+  await s.handle({ type: 'start', selectors: ['all'] }); await answer(s, ui, false); const a = await ui.until((x) => x.phase === 'aborted');
+  assert.equal(made.count, 0); assert.match(a.problem.message, /がありません/); assert.match(a.problem.hints.join(), /simulator create/); assert.equal(a.asking, undefined);
+});
+test('答える人がいないときは、聞かずに、作り方を添えて中止する', async (t) => {
+  const { surface, made } = deviceless(); const { s, ui } = await session(t, [fine], { surface, port: 4844 });
+  await s.handle({ type: 'start', selectors: ['all'] }); const a = await ui.until((x) => x.phase === 'aborted');
+  assert.equal(made.count, 0); assert.ok(!ui.states.some((x) => x.asking)); assert.match(a.problem.hints.join(), /simulator create/);
+});
+test('専用の端末を作れなかったら、理由と作り方を添えて中止する', async (t) => {
+  const fail = new AbortError('使える iOS のランタイムがありません', ['Xcode の設定で、ランタイムを追加してください']);
+  const { surface } = deviceless({ fail }); const { s, ui } = await session(t, [fine], { surface, port: 4843 }); ui.ask = async () => true;
+  await s.handle({ type: 'start', selectors: ['all'] }); const a = await ui.until((x) => x.phase === 'aborted');
+  assert.match(a.problem.message, /専用のシミュレーター「X」を作れませんでした: 使える iOS のランタイムがありません/);
+  assert.deepEqual(a.problem.hints, ['Xcode の設定で、ランタイムを追加してください', '原因を除いてから、もう一度始めてください。自分で作るときは: npx anomalyhunt simulator create']);
+});
+test('作ったのに見つからないときは、作ったことを添えて中止する', async (t) => {
+  const { surface } = deviceless({ lost: true }); const { s, ui } = await session(t, [fine], { surface, port: 4841 }); ui.ask = async () => true;
+  await s.handle({ type: 'start', selectors: ['all'] }); const a = await ui.until((x) => x.phase === 'aborted');
+  assert.equal(a.problem.message, '専用のシミュレーター「X」を作りましたが、見つかりません'); assert.match(a.problem.hints[0], /作りました/);
+});
+test('作っている間に終えたら、作り終えるのを待ち、作ったことを残して止まる', async (t) => {
+  const { surface, made } = deviceless({ slow: 300 }); const { s, ui } = await session(t, [fine], { surface, port: 4840 }); ui.ask = async () => true;
+  await s.handle({ type: 'start', selectors: ['all'] }); await ui.until((x) => x.preparing === '専用のシミュレーター「X」を作っています');
+  await s.handle({ type: 'stop' }); assert.equal(ui.last.phase, 'idle'); assert.equal(made.count, 1); assert.match(ui.last.notice, /作りました/);
+});
+test('端末で聞く手段なら、それで聞き、聞いている間に終えたら作らない', async (t) => {
+  const { surface, made } = deviceless(); const { s, ui } = await session(t, [fine], { surface, port: 4842 });
+  let asked; ui.ask = (q, signal) => { asked = q; return new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new Error('中断')))); };
+  await s.handle({ type: 'start', selectors: ['all'] }); while (!asked) await wait(20);
+  assert.equal(asked.yes, '作って始める'); await s.handle({ type: 'stop' });
+  assert.equal(ui.last.phase, 'idle'); assert.equal(made.count, 0);
+  ui.ask = async () => true; await s.handle({ type: 'start', selectors: ['all'] }); await ui.until((x) => x.phase === 'finished'); assert.equal(made.count, 1);
 });

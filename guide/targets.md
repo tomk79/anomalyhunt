@@ -82,8 +82,8 @@ export default defineConfig({
 
 ```sh
 npx anomalyhunt doctor            # 設定に書いた実行先だけを確かめ、足りないものを知らせる
-npx anomalyhunt simulator create  # iOS：専用のシミュレーター「Anomaly Hunt」を作る
-npx anomalyhunt emulator create   # Android：専用のエミュレーター「Anomaly_Hunt」を作る
+npx anomalyhunt simulator create  # iOS：専用のシミュレーター「Anomaly Hunt」を作る（省くと、始めるときに作るかを聞く）
+npx anomalyhunt emulator create   # Android：専用のエミュレーター「Anomaly_Hunt」を作る（同上）
 ```
 
 | 種類 | 要るもの | macOS の権限（使っているターミナルかエディタに付ける） |
@@ -94,6 +94,7 @@ npx anomalyhunt emulator create   # Android：専用のエミュレーター「A
 | `ios-app`・`safari-ios` | Xcode（27.3 で確認。ほかの版は未確認）と、iOS のシミュレーター | 画面収録とシステムオーディオ録音 |
 | `android-app` | Android SDK（Platform 33 以上・Build-Tools・Emulator・システムイメージ）と JDK 11 以上 | 画面収録とシステムオーディオ録音 |
 
+- 専用のシミュレーターやエミュレーターがないまま始めると、操作パネルで、作るかを聞きます（`--headless` を端末から動かしたときは、端末で聞きます）。答える人がいないとき（端末につながっておらず、`--headless`・`--exit`・`--keep-going` のどれかを付けた実行）は、聞かずに中止するので、先に `create` を実行してください。
 - `emulator create` の後ろには、使うシステムイメージを書けます。省くと、入っている中で最も新しい版の、Google Play のないものを優先して選びます。
 - 権限は、人がシステム設定で付けます。エージェントが代わりに変えないでください。
 - 初回は、操作役の小さなプログラムをこの Mac でビルドするので、数十秒ほど余分にかかります。できたものは `.anomalyhunt/tools/` に置かれます。

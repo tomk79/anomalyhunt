@@ -3,6 +3,13 @@ export class AbortError extends Error {
   override name = 'AbortError';
   constructor(message: string, /** 人が次にすること */ readonly hints: string[] = [], readonly kind: 'safety' | 'preflight' | 'setup' = 'setup') { super(message); }
 }
+/** 人に「はい・いいえ」で聞くこと */
+export interface Question { title: string; message: string; /** 「はい」のボタンの文言 */ yes: string; /** 「いいえ」のボタンの文言 */ no: string }
+/** 専用のシミュレーターやエミュレーターがないとき。人が認めれば、その場で作れます。認められなければ、ふつうの中止と同じに扱います */
+export class MissingDeviceError extends AbortError {
+  override name = 'MissingDeviceError';
+  constructor(message: string, hints: string[], /** 何を作るか。例: 専用のシミュレーター「Anomaly Hunt」 */ readonly what: string, /** 人が自分で作るときのコマンド */ readonly command: string, readonly question: Question, /** 作って、結果を一文で返します */ readonly create: () => Promise<string>) { super(message, hints, 'preflight'); }
+}
 /** アプリを起動する前なので、画面越しにはまだ確かめられないとき */
 export class NotStartedError extends Error { override name = 'NotStartedError'; }
 /** 自動判定の失敗 */

@@ -27,11 +27,13 @@ async function javaHome(): Promise<string> {
   for (const f of [async () => process.env.JAVA_HOME ?? '', async () => (await run('/usr/libexec/java_home', ['-v', '11+'])).stdout.trim(), async () => '/Applications/Android Studio.app/Contents/jbr/Contents/Home']) { const d = await f().catch(() => ''); if (d && await exists(path.join(d, 'bin', 'javac'))) return d; }
   throw new AbortError('Java の開発キット（JDK 11 以上）が見つかりません', ['Android Studio か、JDK を入れてください'], 'preflight');
 }
+/** 専用のエミュレーターを作ったり消したりする道具の場所 */
+export const avdmanager = async () => path.join(await sdk(), 'cmdline-tools', 'latest', 'bin', 'avdmanager');
 export const avds = async () => (await run(path.join(await sdk(), 'emulator', 'emulator'), ['-list-avds'])).stdout.split('\n').map((l) => l.trim());
 
-/** 専用のエミュレーターを作ります。人かエージェントが、コマンドで明示したときだけ呼ばれます。 */
+/** 専用のエミュレーターを作ります。コマンドで明示したときと、ないと分かって人が認めたときだけ呼ばれます。 */
 export async function createEmulator(wanted?: string): Promise<string> {
-  const root = await sdk(); const tool = path.join(root, 'cmdline-tools', 'latest', 'bin', 'avdmanager'), remove = `${tool} delete avd -n ${AVD}`;
+  const root = await sdk(); const tool = await avdmanager(), remove = `${tool} delete avd -n ${AVD}`;
   if ((await avds()).includes(AVD)) { if (wanted) throw new AbortError(`「${AVD}」はすでにあります`, [`別のシステムイメージで作り直すときは、先に消してください: ${remove}`], 'preflight'); return `「${AVD}」はすでにあります`; }
   const images: string[] = []; const base = path.join(root, 'system-images'); const cpu = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
   for (const api of await readdir(base).catch(() => [])) for (const kind of await readdir(path.join(base, api)).catch(() => [])) if (/^android-\d+(\.\d+)?$/.test(api) && !/tv|wear|auto|xr/.test(kind) && await exists(path.join(base, api, kind, cpu))) images.push(`system-images;${api};${kind};${cpu}`);

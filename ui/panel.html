@@ -13,6 +13,11 @@
   <p id="detail"></p>
 </section>
 <section id="problem" role="alert" hidden><h2></h2><p></p><ul></ul><div class="row" id="failButtons"><button data-cmd="retry">この項目をやり直す</button><button data-cmd="next">次の項目へ</button></div></section>
+<section id="asking" role="alertdialog" aria-labelledby="askingTitle" aria-describedby="askingText" hidden>
+  <h2 id="askingTitle"></h2>
+  <p id="askingText"></p>
+  <div class="row"><button id="answerNo"></button><button id="answerYes" class="primary"></button></div>
+</section>
 <p id="notice" role="status" hidden></p>
 <button id="anomaly" data-cmd="anomaly">異変！</button>
 <section id="controls">

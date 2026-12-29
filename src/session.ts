@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { AppMode, Item, LaunchOptions, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
 import { assertNoBuild, AppProcess, runBuild, startServices } from './core/app.js';
 import { createContext } from './core/context.js';
-import { AbortError, NotStartedError, StopError, maskError, maskWith, messageOf, withTimeout } from './core/errors.js';
+import { AbortError, MissingDeviceError, NotStartedError, StopError, maskError, maskWith, messageOf, withTimeout, type Question } from './core/errors.js';
 import { Gate, type GateMode } from './core/gate.js';
 import { selectItems, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, findRecord, listRecords, readRecord, recordId, removeRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft, type RecordSummary } from './core/records.js';
@@ -35,6 +35,8 @@ export interface PanelState {
   records?: RecordSummary[];
   /** 削除してよいかを、人に確かめている記録 */
   removing?: RecordSummary;
+  /** 人に答えを待っていること。答えは、同じ id を添えた answer の命令で届きます */
+  asking?: Question & { id: number };
   notice?: string;
 }
 export type Command =
@@ -45,6 +47,8 @@ export type Command =
   | { type: 'openRecord' | 'askRemove'; id: string }
   | { type: 'closeRecord'; memo: string }
   | { type: 'speed'; speed: number }
+  /** id は、答えた質問の番号。別の質問への答えが、後から聞いた質問に当たらないようにします */
+  | { type: 'answer'; id: number; yes: boolean }
   | { type: 'saveMemo'; memo: string }
   | { type: 'draft'; kind: Draft['kind']; memo: string }
   | { type: 'send'; title: string; body: string };
@@ -54,6 +58,9 @@ export interface UiPort {
   area(): Rect;
   state(s: PanelState): void;
   frame(rect: Rect | null): void;
+  /** 人に「はい・いいえ」で聞く手段。'panel' はパネルに出し、答えを answer の命令で受けます。関数なら、それで聞きます（端末など）。
+   *  持たないときは、答える人がいないとみなし、聞かずに「いいえ」とします */
+  ask?: 'panel' | ((q: Question, signal: AbortSignal) => Promise<boolean>);
 }
 export interface SessionDeps { createSurface?: (view: ViewKind, to: Destination, instance?: string) => Surface; gh?: string; copy?: (text: string) => Promise<void>; /** リセットと準備の制限時間（ミリ秒） */ prepareLimit?: number; /** 接続先の確認の制限時間（ミリ秒） */ verifyLimit?: number }
 export interface SessionMode {
@@ -79,6 +86,8 @@ export class Session {
   private environment?: Environment;
   private running?: Promise<void>;
   private decide?: (d: 'retry' | 'next' | 'stop') => void;
+  /** 人に聞いている間の、答えの受け口と、止めるときの合図 */
+  private answer?: { id: number; give: (yes: boolean) => void }; private asking?: AbortController; private asked = 0;
   private recent: string[] = [];
   /** いまの実行で終わった項目の結果 */
   readonly reports = new Map<string, ItemReport>();
@@ -166,6 +175,7 @@ export class Session {
       case 'resume': return this.gate.resume();
       case 'step': return this.gate.stepOnce();
       case 'speed': return this.gate.setSpeed(c.speed);
+      case 'answer': if (this.answer?.id === c.id) this.answer.give(c.yes); return;
       case 'stop': return this.stop();
       case 'retry': case 'next': await this.keepMemo(c.memo); return this.goOn(c.type, pressed);
       case 'anomaly': this.hold(); return this.anomaly();
@@ -210,7 +220,7 @@ export class Session {
   async done() { await this.running; }
   private async stop() {
     if (!this.running) return;
-    this.stopping = true; this.gate.stop(); this.decide?.('stop');
+    this.stopping = true; this.gate.stop(); this.decide?.('stop'); this.asking?.abort();
     try { await this.running; } finally { this.stopping = false; }
   }
 
@@ -336,7 +346,7 @@ export class Session {
       const now = env.others.get(name); if (now) { await now.surface.setArea?.(rest[i], shared); continue; }
       if (this.stopping) throw new StopError();
       this.changed({ phase: 'preparing', preparing: `一緒に動かすアプリ「${name}」を起動しています` });
-      const surface = this.deps.createSurface?.(to.view as ViewKind, to, name) ?? to.create(dir, name); await surface.preflight(headless);
+      const surface = this.deps.createSurface?.(to.view as ViewKind, to, name) ?? to.create(dir, name); await this.preflight(surface);
       // サーバーを共有していれば、保存先も1つ。アプリが直接ファイルに保存するときだけ、フォルダを分ける
       const own = this.storageOf(to).kind === 'file' && !to.server ? await this.storageOf(to).open(dir, name) : undefined;
       const storage: OpenedStorage = own ?? { ...env.storage, reset: async () => {}, seed: this.storageOf(to).kind === 'app' ? env.storage.seed : undefined };
@@ -345,6 +355,38 @@ export class Session {
       const r: Running = { surface, safety, ctx }; env.others.set(name, r); // 起動でつまずいても、片付けの対象にする
       await surface.launch({ url: ctx.url, area: rest[i], env: ctx.env, launch: it.instances![name].launch, headless, shared }); setUp();
     }
+  }
+  /** 必要な準備と権限を確かめます。専用のシミュレーターやエミュレーターがなければ、人に聞いてから作ります。
+   *  断られたときと、答える人がいないときは、作り方を添えて中止します */
+  private async preflight(surface: Surface) {
+    try { return await surface.preflight(this.how.headless); }
+    catch (e) {
+      if (!(e instanceof MissingDeviceError) || !await this.confirm(e.question)) throw e;
+      this.changed({ phase: 'preparing', preparing: `${e.what}を作っています` });
+      let made: string;
+      try { made = await e.create(); }
+      catch (x) { throw new AbortError(`${e.what}を作れませんでした: ${messageOf(x)}`, [...(x instanceof AbortError ? x.hints : []), `原因を除いてから、もう一度始めてください。自分で作るときは: ${e.command}`], 'preflight'); }
+      // 途中で止められても、作ったことと消し方は残す
+      this.changed({ preparing: made, notice: made });
+      if (this.stopping) throw new StopError();
+      try { await surface.preflight(this.how.headless); }
+      catch (x) { throw x instanceof MissingDeviceError ? new AbortError(`${e.what}を作りましたが、見つかりません`, [made, '一覧に出ているかを確かめ、もう一度始めてください'], 'preflight') : x; }
+    }
+  }
+  /** 人に「はい・いいえ」で聞きます。答える人がいないときは「いいえ」です */
+  private async confirm(q: Question): Promise<boolean> {
+    const { ask } = this.ui; if (!ask) return false;
+    const stop = this.asking = new AbortController();
+    try {
+      let yes: boolean;
+      if (ask === 'panel') {
+        const id = ++this.asked;
+        const answer = new Promise<boolean>((give) => { this.answer = { id, give }; stop.signal.addEventListener('abort', () => give(false)); });
+        this.changed({ asking: { ...q, id } }); yes = await answer;
+      } else yes = await ask(q, stop.signal).catch(() => false);
+      if (this.stopping) throw new StopError();
+      return yes;
+    } finally { this.answer = undefined; this.asking = undefined; if (this.state.asking) this.changed({ asking: undefined }); }
   }
   /** 画面と保存先を組にして、安全の確認をできるようにします。setUp は、起動した後に呼びます */
   private connect(surface: Surface, storage: OpenedStorage, o: { url: string; env: Record<string, string>; instance?: string }) {
@@ -387,7 +429,7 @@ export class Session {
     const { config, dir } = this.project;
     prep('必要な準備と権限を確かめています');
     const surface = this.deps.createSurface?.(to.view as ViewKind, to) ?? to.create(dir);
-    await surface.preflight(this.how.headless);
+    await this.preflight(surface);
     // 途中でつまずいても、始めたものだけを逆の順に片付ける
     const undo: (() => Promise<void>)[] = [];
     try {

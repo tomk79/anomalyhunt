@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { Rect } from '../types.js';
-import { AbortError, BusyError, CheckError, StopError, delay, isAlive, messageOf } from '../core/errors.js';
+import { AbortError, BusyError, CheckError, MissingDeviceError, StopError, delay, isAlive, messageOf } from '../core/errors.js';
 import { claim } from '../platform/claim.js';
 import { DeviceWindow } from '../platform/device-window.js';
 import { canCaptureScreen, run, userTemp, type MacWindow } from '../platform/mac.js';
@@ -30,7 +30,7 @@ export async function dedicatedDevice(): Promise<Device | undefined> {
   return Object.entries(devices).flatMap(([runtime, ds]) => ds.map((d) => ({ ...d, runtime }))).find((d) => d.name === DEVICE_NAME && d.isAvailable);
 }
 
-/** 専用デバイスを作ります。人かエージェントが、コマンドで明示したときだけ呼ばれます。 */
+/** 専用デバイスを作ります。コマンドで明示したときと、ないと分かって人が認めたときだけ呼ばれます。 */
 export async function createDedicatedDevice(): Promise<string> {
   if (await dedicatedDevice()) return `「${DEVICE_NAME}」はすでにあります`;
   const safari = parseFloat((await run('safaridriver', ['--version'])).stdout.match(/Safari (\d+\.\d+)/)?.[1] ?? '0');
@@ -66,9 +66,14 @@ async function stopLeftoverDriver() {
 /** 専用シミュレーターを使う準備と権限を確かめます */
 export async function simulatorPreflight(headless = false): Promise<Device> {
   try { await simctl('help'); } catch { throw new AbortError('iOS シミュレーターを使えません', ['Xcode をインストールし、一度起動してください', '設定場所: Xcode > Settings > Locations > Command Line Tools'], 'preflight'); }
-  const device = await dedicatedDevice();
-  if (!device) throw new AbortError(`専用のシミュレーター「${DEVICE_NAME}」がありません`, ['次のコマンドで作れます: npx anomalyhunt simulator create', '普段お使いのシミュレーターは使いません'], 'preflight');
+  // 作るかを聞くのは、ほかの条件がそろってから。作った直後に、別の理由で中止しないように
   if (!headless && !await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、シミュレーターに重ねる位置を求めるため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
+  const device = await dedicatedDevice();
+  if (!device) throw new MissingDeviceError(`専用のシミュレーター「${DEVICE_NAME}」がありません`, ['次のコマンドで作れます: npx anomalyhunt simulator create', '普段お使いのシミュレーターは使いません'], `専用のシミュレーター「${DEVICE_NAME}」`, 'npx anomalyhunt simulator create', {
+    title: `専用のシミュレーター「${DEVICE_NAME}」を作りますか？`,
+    message: `テストだけに使うシミュレーターがないため、まだ始めていません。作ると、デバイスの一覧に「${DEVICE_NAME}」が加わり、ディスクを使います。普段お使いのシミュレーターには触れません。\n消すときは: xcrun simctl delete "${DEVICE_NAME}"`,
+    yes: '作って始める', no: '作らずに中止',
+  }, createDedicatedDevice);
   return device;
 }
 export async function showSimulator(udid: string) {

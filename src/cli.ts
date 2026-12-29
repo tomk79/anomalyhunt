@@ -12,6 +12,7 @@ import { createDedicatedDevice } from './surfaces/ios-simulator.js';
 import { summarize } from './core/summary.js';
 import { Session } from './session.js';
 import { launchUi, noUi, panelElectron, type Ui } from './ui/launch.js';
+import { askInTerminal } from './ui/terminal.js';
 
 const HELP = `使い方: anomalyhunt [対象] [オプション]
 
@@ -84,9 +85,11 @@ async function main(): Promise<number> {
   let session: Session | undefined;
   const made = session = new Session(project, {
     area: () => ui!.area(), frame: (r) => ui?.frame(r),
+    // 人が見ていない実行（端末につながっておらず、画面を出さないか、終わったら閉じるか、止まらずに進む）は、答えを待たずに中止する
+    ask: process.stdin.isTTY && process.stdout.isTTY ? (headless ? askInTerminal : 'panel') : exit || keepGoing ? undefined : 'panel',
     state: (s) => {
       ui?.state(s);
-      const line = s.phase === 'running' && s.current?.operation ? `${s.current.id} [${s.current.stepIndex}] ${s.current.operation} → ${s.current.expect}` : s.problem ? `${s.current?.id ?? ''} ${s.problem.title}\n${s.current?.expect ? `期待する結果: ${s.current.expect}\n` : ''}${s.problem.message}${s.problem.hints.map((h) => `\n  - ${h}`).join('')}` : s.preparing;
+      const line = s.asking ? `${s.asking.title}（操作パネルで答えてください）` : s.phase === 'running' && s.current?.operation ? `${s.current.id} [${s.current.stepIndex}] ${s.current.operation} → ${s.current.expect}` : s.problem ? `${s.current?.id ?? ''} ${s.problem.title}\n${s.current?.expect ? `期待する結果: ${s.current.expect}\n` : ''}${s.problem.message}${s.problem.hints.map((h) => `\n  - ${h}`).join('')}` : s.preparing;
       if (line && line !== last) console.log(last = line);
       // 止まらずに進むときは、失敗の理由を、ここで伝えないと残らない
       const reports = [...session?.reports.values() ?? []]; if (reports.length < told) told = 0;

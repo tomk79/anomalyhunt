@@ -45,7 +45,7 @@
 ```sh
 npm install --save-dev @tomk79/anomalyhunt   # electron（28 以降）も一緒に入る。すでにあれば、それを使う
 npx anomalyhunt doctor            # 必要な準備と権限を確かめる（設定ファイルがなくても動く）
-npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だけ。専用のデバイスを1台作る
+npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だけ。専用のデバイスを1台作る（省くと、始めるときに作るかを聞く。答える人がいない実行では中止する）
 npx anomalyhunt emulator create   # Android エミュレーターを使う場合だけ。同上
 ```
 

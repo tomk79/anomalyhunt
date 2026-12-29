@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
 import path from 'node:path';
 import type { AndroidAppTarget, Rect } from '../types.js';
-import { AbortError, CheckError, delay } from '../core/errors.js';
-import { AVD, avds, buildRunner, buildTools, checkBuildTools, connectEmulator, freePort, RUNNER, type Adb } from '../platform/android.js';
+import { AbortError, CheckError, MissingDeviceError, delay } from '../core/errors.js';
+import { AVD, avdmanager, avds, buildRunner, buildTools, checkBuildTools, connectEmulator, createEmulator, freePort, RUNNER, type Adb } from '../platform/android.js';
 import { claim } from '../platform/claim.js';
 import { DeviceWindow } from '../platform/device-window.js';
 import { canCaptureScreen, run } from '../platform/mac.js';
@@ -39,9 +39,14 @@ export class AndroidAppSurface extends NativeSurface {
   constructor(private target: AndroidAppTarget, private dir: string) { super(); }
 
   async preflight(headless = false) {
-    if (!(await avds()).includes(AVD)) throw new AbortError(`専用のエミュレーター「${AVD}」がありません`, ['次のコマンドで作れます: npx anomalyhunt emulator create', '普段お使いのエミュレーターは使いません'], 'preflight');
+    // 作るかを聞くのは、ほかの条件がそろってから。作った直後に、別の理由で中止しないように
     await checkBuildTools();
     if (!headless && !await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、エミュレーターに重ねる位置を求めるため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
+    if (!(await avds()).includes(AVD)) throw new MissingDeviceError(`専用のエミュレーター「${AVD}」がありません`, ['次のコマンドで作れます: npx anomalyhunt emulator create', '普段お使いのエミュレーターは使いません'], `専用のエミュレーター「${AVD}」`, 'npx anomalyhunt emulator create', {
+      title: `専用のエミュレーター「${AVD}」を作りますか？`,
+      message: `テストだけに使うエミュレーターがないため、まだ始めていません。作ると、エミュレーターの一覧に「${AVD}」が加わり、ディスクを使います。普段お使いのエミュレーターには触れません。\n消すときは: ${await avdmanager()} delete avd -n ${AVD}`,
+      yes: '作って始める', no: '作らずに中止',
+    }, () => createEmulator());
   }
   async launch(options: AppStart) {
     this.options = options; const apk = this.apk = path.resolve(this.dir, this.target.path);

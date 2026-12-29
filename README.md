@@ -56,7 +56,7 @@ npx anomalyhunt
 ### iOS シミュレーターを使う
 
 ```sh
-npx anomalyhunt simulator create   # 専用のデバイス「Anomaly Hunt」を作る
+npx anomalyhunt simulator create   # 専用のデバイス「Anomaly Hunt」を作る（省くと、始めるときに作るかを聞く）
 npx anomalyhunt --view ios
 ```
 
@@ -70,7 +70,7 @@ npx anomalyhunt --view ios
 設定に `targets` を書くと、パネルの「実行先」で選べます。シナリオは、ウェブと同じ書き方です。
 
 ```sh
-npx anomalyhunt emulator create        # Android を使う場合。専用のエミュレーターを作る
+npx anomalyhunt emulator create        # Android を使う場合。専用のエミュレーターを作る（省くと、始めるときに作るかを聞く）
 npx anomalyhunt doctor                 # 設定に書いた実行先に、足りないものを知らせる
 npx anomalyhunt all --target android
 ```

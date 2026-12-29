@@ -4,7 +4,7 @@ const cmd = (type, more = {}) => api.send({ type, ...more });
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
 const RESULT = { passed: '○ 済み', failed: '× 失敗', skipped: '－ 対象外', stopped: '途中で終了' };
 const when = (at) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
-let state, builtOptions = '', recordDir, draftKey, recordsKey, removingId;
+let state, builtOptions = '', recordDir, draftKey, recordsKey, removingId, askingKey;
 
 /** 記録を閉じて進む命令に添える、書きかけのメモ */
 const unsaved = () => state.record ? { memo: $('memo').value } : {};
@@ -18,6 +18,7 @@ $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', memo:
 document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', { memo: $('memo').value }));
 $('removeRecord').addEventListener('click', () => cmd('askRemove', { id: state.record.dir.split('/').pop() }));
 $('remove').addEventListener('click', () => { $('remove').disabled = true; }); // 二度押しで、済んだ削除を失敗に見せない
+for (const [id, yes] of [['answerYes', true], ['answerNo', false]]) $(id).addEventListener('click', () => { $('answerYes').disabled = $('answerNo').disabled = true; cmd('answer', { id: state.asking.id, yes }); }); // 二度押しで、次の質問に答えない
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });
 
 function chosen() {
@@ -58,15 +59,19 @@ api.onState((s) => {
   document.body.dataset.phase = s.phase; document.body.dataset.mode = s.mode;
   $('itemId').textContent = c?.id ?? '－'; $('itemTitle').textContent = c?.title ?? s.project;
   $('progress').textContent = c ? `${s.progress.index} / ${s.progress.total} 項目` : '異変探しテスト';
-  $('phase').textContent = s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '下の一覧から選んで始めます' : s.mode === 'pause' ? '一時停止中' : c?.byHand ? 'あなたの操作を待っています' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
+  $('phase').textContent = s.asking ? 'あなたの答えを待っています' : s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '下の一覧から選んで始めます' : s.mode === 'pause' ? '一時停止中' : c?.byHand ? 'あなたの操作を待っています' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
   $('operation').textContent = c?.operation ?? ''; $('expect').textContent = c?.expect ?? ''; $('detail').textContent = c?.detail ?? '';
   $('step-info').hidden = !c?.operation; $('byHand').hidden = !(c?.byHand && active); $('opTitle').textContent = c?.byHand ? 'お願いする操作' : 'いまの操作';
   $('problem').hidden = !s.problem || !!s.draft;
   if (s.problem) { const [h, p, u] = $('problem').children; h.textContent = s.problem.title; p.textContent = s.problem.message; u.replaceChildren(...s.problem.hints.filter(Boolean).map((t) => el('li', { textContent: t }))); $('failButtons').hidden = s.phase !== 'failed'; }
+  $('asking').hidden = !s.asking;
+  const asked = s.asking ? JSON.stringify(s.asking) : undefined;
+  // 誤って Enter で認めないように、「いいえ」から始める
+  if (asked !== askingKey) { askingKey = asked; if (s.asking) { $('askingTitle').textContent = s.asking.title; $('askingText').textContent = s.asking.message; $('answerYes').textContent = s.asking.yes; $('answerNo').textContent = s.asking.no; $('answerYes').disabled = $('answerNo').disabled = false; $('answerNo').focus(); } }
   $('notice').hidden = !s.notice; $('notice').textContent = s.notice ?? '';
   $('pause').textContent = s.mode === 'pause' ? '再開' : '一時停止';
-  $('pause').disabled = $('step').disabled = !active; $('stop').disabled = !active && s.phase !== 'failed';
-  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted'; $('anomaly').hidden = !!s.record; $('openRecords').hidden = !!(s.record || s.records);
+  $('pause').disabled = $('step').disabled = !active || !!s.asking; // 答える前に止めると、作った後も止まったままになる $('stop').disabled = !active && s.phase !== 'failed';
+  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted' || !!s.asking; $('anomaly').hidden = !!s.record; $('openRecords').hidden = !!(s.record || s.records);
   document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === s.speed)));
 
   $('records').hidden = !s.records || !!(s.record || s.draft || s.removing);
