@@ -67,7 +67,7 @@ export class IosAppSurface extends NativeSurface {
     await this.startRunner(tool, udid);
     await this.calibrate();
     await simctl('install', udid, this.app);
-    await this.begin('/');
+    await this.begin('/', options.launch);
   }
   private async startRunner(tool: string, udid: string) {
     const products = path.join(tool, 'products'); const plan = (await readdir(products)).find((f) => f.endsWith('.xctestrun')); if (!plan) throw new AbortError('画面の操作役のビルドが壊れています', [`このフォルダを削除して、もう一度実行してください: ${tool}`], 'preflight');
@@ -141,8 +141,13 @@ export class IosAppSurface extends NativeSurface {
       const groups = await simctl('get_app_container', udid, 'com.apple.DocumentsApp', 'groups').catch(() => ''); const place = groups.match(/^group\.com\.apple\.FileProvider\.LocalStorage\s+(.+)$/m)?.[1]?.trim();
       if (!place) throw new CheckError('ファイルのアプリの保存場所が見つかりません。専用のシミュレーターで「ファイル」を一度開いてから、やり直してください');
       const to = path.join(place, 'File Provider Storage', path.basename(file)); await mkdir(path.dirname(to), { recursive: true });
-      const [now, own] = [await readFile(to).catch(() => null), await readFile(file)]; if (now && !now.equals(own)) throw new CheckError(`端末に、同じ名前の別のファイル「${path.basename(file)}」がすでにあります。ファイルの名前を変えてください`);
-      await cp(file, to); this.added.push(to);
+      if (!this.added.includes(to)) {
+        const now = await readFile(to).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+        if (now?.equals(await readFile(file))) return; // 元からあるものは、そのまま使い、消しもしない
+        if (now) throw new CheckError(`端末に、同じ名前の別のファイル「${path.basename(file)}」がすでにあります。ファイルの名前を変えてください`);
+        this.added.push(to);
+      }
+      await cp(file, to);
     },
     readFile: async (name, group) => {
       await this.verifyIsolation(); const root = (await simctl('get_app_container', this.device.udid, this.id, group ?? 'data').catch((e) => { throw new CheckError(`アプリの保存場所を読めません（${messageOf(e).split('\n')[0]}）`); })).trim();
@@ -201,7 +206,14 @@ export class IosAppSurface extends NativeSurface {
   protected override async pickWheel(text: string) { return this.ask<boolean>('wheel', { text }).catch(() => false); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }
   /** 画像には画面全体が写るので、シートや警告の後ろと、アプリに重なる OS の表示（通知など）も確かめる。確かめられなければ、見えているとみなす */
-  override async shows(texts: string[]) { try { const all = await this.ask<UiNode[] | null>('screen'), roots = await this.tree(); if (!all) return true; const seen = [...roots, ...all.map((r) => webRoles(r))]; return webDialog(seen) || showsInTree(seen, texts); } catch { return true; } }
+  override async shows(texts: string[]) { try { if (this.id === SPRINGBOARD && await this.covered()) return true; const all = await this.ask<UiNode[] | null>('screen'), roots = await this.tree(); if (!all) return true; const seen = [...roots, ...all.map((r) => webRoles(r))]; return webDialog(seen) || showsInTree(seen, texts); } catch { return true; } }
+  /** ホーム画面の上に、アプリが開いているか。アイコンやウィジェットを押すと、ホーム画面を相手にしたまま、アプリが手前に出る。
+   * ウィジェットを描く OS の係も手前にあると答えるが、その中身はホーム画面の部品として読めるので、除く */
+  private async covered() {
+    const list = await simctl('spawn', this.device.udid, 'launchctl', 'list');
+    for (const [, id] of list.matchAll(/UIKitApplication:([\w.-]+)/g)) if (!id.startsWith('com.apple.chrono.WidgetRenderer') && await this.rpc.call<boolean>('state', { app: id })) return true;
+    return false;
+  }
   async screenshot() {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
     try { const f = path.join(dir, 's.png'); await simctl('io', this.device.udid, 'screenshot', f); return await readFile(f); } finally { await rm(dir, { recursive: true, force: true }); }

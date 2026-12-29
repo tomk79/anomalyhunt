@@ -54,6 +54,11 @@ test('ページを開く前の処理・通信の差し替え・大きさ・時�
   await assert.rejects(s.arrange({ timezone: 'どこか' }), /使えません/); await s.arrange();
   const broken = await chrome(t0, { '/': show }, { arrange: { routes: [{ url: '**/a', answer: () => { throw new Error('だめ'); } }] } }); await new Promise((r) => setTimeout(r, 500)); await assert.rejects(broken.s.settle(), /通信の差し替えでつまずきました.*だめ/);
 });
+test('遅れてつまずいた応答に、その項目の終わりで気づき、次の項目には持ち越さない', async (t0) => {
+  const later = (ms) => () => new Promise((_r, ng) => setTimeout(() => ng(new Error('だめ https://a.test/x?key=1')), ms)); const go = (ms) => chrome(t0, { '/': `<script>fetch('/a?token=abc').catch(()=>{})</script>` }, { arrange: { routes: [{ url: '**/a?*', answer: later(ms) }] } }).then(async (x) => { while (!x.s.answering.size) await new Promise((r) => setTimeout(r, 20)); return x; });
+  const near = await go(700); await assert.rejects(near.s.settle(), (e) => /つまずきました（http:\/\/127\.0\.0\.1:\d+\/a）.*だめ https:\/\/a\.test\/x$/.test(e.message));
+  const far = await go(2500); await far.s.settle(); await far.s.clearOwnData(); await far.s.arrange(); await far.s.open(far.url); await new Promise((r) => setTimeout(r, 2500)); await far.s.settle(); assert.equal((await far.s.find({ any: 'x' })).length, 0);
+});
 test('ファイルを選ぶ・落とす・貼り付ける', async (t0) => {
   const dir = await tempDir(t0); await writeFile(path.join(dir, 'a.txt'), 'なかみ'); await writeFile(path.join(dir, 'b.png'), 'png');
   const { step, t } = await chrome(t0, { '/': `<input type=file aria-label="写真"><button onclick="m.click()">まとめて</button><input id=m type=file multiple hidden><div id=d style="padding:30px;border:1px solid">ここへ</div><label>本文<textarea id=x></textarea></label><output id=o></output>

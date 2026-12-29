@@ -11,7 +11,7 @@ import { canCaptureScreen, run, userTemp, type MacWindow } from '../platform/mac
 import { sourceOf } from './chromium.js';
 import { lifted, offsetIn, pick, split } from './frames.js';
 import { inPage } from './in-page.js';
-import type { AppStart, Found, Point } from './surface.js';
+import type { AppStart, Found, Point, SurfaceTarget } from './surface.js';
 import { WebSurface } from './web-surface.js';
 
 /** この名前のデバイスだけを使います。ほかのデバイスには触れません。 */
@@ -227,7 +227,21 @@ export class IosSimulatorSurface extends WebSurface {
 
   /** iframe に入っている間に、ほかの読み取り（伏せる値の確認など）が割り込まないようにする */
   private turn: Promise<unknown> = Promise.resolve();
-  protected runInPage(args: Parameters<typeof inPage>): Promise<any> { const p = this.turn.then(() => this.runNow(args)); this.turn = p.catch(() => {}); return p; }
+  private alone<T>(work: () => Promise<T>): Promise<T> { const p = this.turn.then(work); this.turn = p.catch(() => {}); return p; }
+  protected runInPage(args: Parameters<typeof inPage>): Promise<any> { return this.alone(() => this.runNow(args)); }
+  private async enter(e: Element) { await this.s('POST', '/frame', { id: e }).catch((x) => { throw /no such|stale/.test(messageOf(x)) ? new BusyError() : x; }); }
+  private async look(name: string) { return pick((await this.js(framesNamed, name) as [Element, boolean][]).map(([element, same]) => ({ element, same })), name)?.element; }
+  /** 対象のある iframe に入り、その中での位置を渡して動かします。iframe の中でなければ、位置はそのまま */
+  private inFrame<T>(p: Point, target: SurfaceTarget | undefined, work: (p: Point) => Promise<T>): Promise<T> {
+    const { names, rest } = split(target); if (!names) return this.alone(() => work(p));
+    return this.alone(async () => {
+      try {
+        for (const name of names) { const e = await this.look(name); if (!e) throw new BusyError(); await this.enter(e); }
+        const [f, more]: Found[] = await this.js(inPage, 'find', rest); if (!f || more) throw new BusyError();
+        return await work({ x: f.rect.x + f.rect.width / 2, y: f.rect.y + f.rect.height / 2 });
+      } finally { await this.s('POST', '/frame', { id: null }).catch(() => {}); }
+    });
+  }
   private async runNow([op, target, arg]: Parameters<typeof inPage>) {
     if (op === 'find' || op === 'shows') await this.checkTabs();
     if (op === 'tapAt') return this.once('POST', '/execute/sync', { script: `return (${inPage}).apply(null, arguments)`, args: [op, target, arg] }).catch(async (e) => { if (!(e instanceof OpenDialog)) throw e; await this.pollDialog(); return true; }); // 押したことで開いた。もう一度は押さない
@@ -235,9 +249,9 @@ export class IosSimulatorSurface extends WebSurface {
     if (!names && !cursor) return this.js(inPage, op, target, arg);
     const at: Element[] = [];
     try {
-      const enter = async (e: Element) => { at.push(e); await this.s('POST', '/frame', { id: e }).catch((x) => { throw /no such|stale/.test(messageOf(x)) ? new BusyError() : x; }); };
+      const enter = async (e: Element) => { at.push(e); await this.enter(e); };
       if (cursor) for (let e; (e = await this.js(() => { let a: any = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a?.tagName === 'IFRAME' ? a : null; }) as Element | null);) await enter(e);
-      const look = async (name: string) => pick((await this.js(framesNamed, name) as [Element, boolean][]).map(([element, same]) => ({ element, same })), name)?.element;
+      const look = (name: string) => this.look(name);
       for (const name of names ?? []) { const e = await look(name); if (!e) return op === 'find' ? [] : op === 'select' ? 'not-select' : false; await enter(e); }
       let out = await this.js(inPage, op, rest, arg);
       if (op === 'find') for (let i = names!.length - 1; i >= 0; i--) {
@@ -288,7 +302,8 @@ export class IosSimulatorSurface extends WebSurface {
     const ok = await this.s('POST', '/execute/async', { script: `(${fingerInPage}).apply(null, arguments)`, args: [[a, ...path], fake ? 12 : 20, hold] }); if (!ok) throw new CheckError('指を置く位置に、動かせるものがありませんでした（別のサイトの iframe の中は、なぞれません）');
   }
   /** 選択の画面を開かずに、欄へ直接渡す。開くと、OS の画面が残る */
-  async attach(p: Point, files: string[]) {
+  async attach(at: Point, files: string[], target?: SurfaceTarget) { await this.inFrame(at, target, (p) => this.give(p, files)); }
+  private async give(p: Point, files: string[]) {
     const field: Element | null = await this.js((x: number, y: number) => {
       const e: any = document.elementFromPoint(x, y), c = e?.closest('label')?.control, is = (n: any) => n?.tagName === 'INPUT' && n.type === 'file'; const all = [...document.querySelectorAll('input[type=file]')]; return is(e) ? e : is(c) ? c : all.length === 1 ? all[0] : null;
     }, p.x, p.y);
@@ -296,13 +311,13 @@ export class IosSimulatorSurface extends WebSurface {
     if (files.length > 1 && !await this.js((e: any) => e.multiple, field)) throw new CheckError('この欄で選べるファイルは、1つだけです');
     await this.s('POST', `/element/${Object.values(field)[0]}/value`, { text: files.join('\n') });
   }
-  async dropFiles(p: Point, files: string[]) {
+  async dropFiles(at: Point, files: string[], target?: SurfaceTarget) {
     const list = await Promise.all(files.map(async (f) => ({ name: path.basename(f), data: (await readFile(f)).toString('base64') })));
-    const ok = await this.js((x: number, y: number, list: { name: string; data: string }[]) => {
+    const ok = await this.inFrame(at, target, (p) => this.js((x: number, y: number, list: { name: string; data: string }[]) => {
       let e: any = document.elementFromPoint(x, y); while (e?.shadowRoot) { const i = e.shadowRoot.elementFromPoint(x, y); if (!i || i === e) break; e = i; } if (!e || e.tagName === 'IFRAME') return false;
       const d = new DataTransfer(); for (const f of list) d.items.add(new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name));
       for (const k of ['dragenter', 'dragover', 'drop']) e.dispatchEvent(new DragEvent(k, { dataTransfer: d, bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y })); return true;
-    }, p.x, p.y, list); if (!ok) throw new CheckError('ファイルを落とす位置に、何もありませんでした');
+    }, p.x, p.y, list)); if (!ok) throw new CheckError('ファイルを落とす位置に、何もありませんでした');
   }
   /** safaridriver のキー入力は、シミュレーターでは何も入らない。入力イベントを伴う編集命令で代える */
   async type(text: string) {

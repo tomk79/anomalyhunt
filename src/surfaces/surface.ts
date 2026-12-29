@@ -15,7 +15,7 @@ export interface Found {
   secret?: boolean;
 }
 /** アプリそのものを動かす実行先へ渡すもの。url は、開発サーバーを使う場合だけ入ります */
-export interface AppStart { url: string; area: Rect; env: Record<string, string>; /** 画面を出さずに動かすか */ headless?: boolean; /** ほかのアプリと並べるか。area からはみ出すウィンドウは縮めます */ shared?: boolean }
+export interface AppStart { url: string; area: Rect; env: Record<string, string>; /** 最初の起動から使う、項目の条件 */ launch?: LaunchOptions; /** 画面を出さずに動かすか */ headless?: boolean; /** ほかのアプリと並べるか。area からはみ出すウィンドウは縮めます */ shared?: boolean }
 /** 何度も画面を動かす操作で、動かすたびに呼びます。停止されていれば例外になり、一時停止中は再開まで待ちます。
  * 待ったら true を返します。その間に画面が変わりうるので、読んであった位置は使わずに、読み直してください */
 export type Step = () => Promise<boolean>;
@@ -59,8 +59,9 @@ export interface Surface {
   doubleTap?(point: Point, found?: Found): Promise<void>;
   /** 押したまま、点を順に通ります。fast は、払う動き */
   trace?(points: Point[], fast?: boolean): Promise<void>;
-  attach?(point: Point, files: string[]): Promise<void>;
-  dropFiles?(point: Point, files: string[]): Promise<void>;
+  /** target は、位置だけでは iframe の中まで届かない実行先のために渡します */
+  attach?(point: Point, files: string[], target?: SurfaceTarget): Promise<void>;
+  dropFiles?(point: Point, files: string[], target?: SurfaceTarget): Promise<void>;
   paste?(content: Pasted): Promise<void>;
   /** いまカーソルのある入力欄。なければ null。分からない実行先では持ちません */
   focused?(): Promise<{ secret: boolean } | null>;

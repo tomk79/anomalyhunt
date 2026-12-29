@@ -46,7 +46,7 @@ export class ElectronSurface extends PlaywrightSurface {
     this.folder = await testFolder(this.dir, `${this.home ? 'home' : 'app'}-${this.name}`);
     if (this.home) { this.usual = new UsualData(await this.names()); await this.furnish(); }
     this.helper = await MacHelper.open(this.dir);
-    await this.begin('/');
+    await this.begin('/', options.launch);
   }
   protected contextOf() { return this.app!.context(); }
   private routes: [Route['url'], Route['answer']][] = [];

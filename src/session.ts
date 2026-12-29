@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import type { AppMode, Item, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
+import type { AppMode, Item, LaunchOptions, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
 import { assertNoBuild, AppProcess, runBuild, startServices } from './core/app.js';
 import { createContext } from './core/context.js';
 import { AbortError, NotStartedError, StopError, maskError, maskWith, messageOf, withTimeout } from './core/errors.js';
@@ -288,7 +288,7 @@ export class Session {
 
   /** 接続先の確認・リセット・事前準備をして、最初のページを開きます */
   private async prepareItem(it: Item): Promise<Environment> {
-    const env = await this.ensureEnvironment();
+    const env = await this.ensureEnvironment(it.launch);
     try { await this.ensureInstances(it, env); } catch (e) { this.stale = true; throw e; }
     this.ready = true;
     // アプリを閉じてから消すので、途中でつまずいた画面は使い回せない
@@ -343,7 +343,7 @@ export class Session {
       const { ctx, safety, setUp } = this.connect(surface, storage, { url: env.ctx.url, env: { ...env.ctx.env, ...storage.env }, instance: name });
       await safety.verify(surface, !surface.begin);
       const r: Running = { surface, safety, ctx }; env.others.set(name, r); // 起動でつまずいても、片付けの対象にする
-      await surface.launch({ url: ctx.url, area: rest[i], env: ctx.env, headless, shared }); setUp();
+      await surface.launch({ url: ctx.url, area: rest[i], env: ctx.env, launch: it.instances![name].launch, headless, shared }); setUp();
     }
   }
   /** 画面と保存先を組にして、安全の確認をできるようにします。setUp は、起動した後に呼びます */
@@ -373,7 +373,8 @@ export class Session {
     this.releasing = Promise.allSettled([...this.pending].map((p) => p.work)).then(unlock).catch(() => {});
   }
 
-  private async ensureEnvironment(): Promise<Environment> {
+  /** launch は、新しく起動するときの、項目の条件 */
+  private async ensureEnvironment(launchOptions?: LaunchOptions): Promise<Environment> {
     const [left] = this.pending;
     if (left) throw new AbortError(`前の${left.what}がまだ終わっていないため、始めずに中止しました（後から書き込まれて、結果が変わるのを防ぐため）`, ['少し待ってから、もう一度始めてください', '終わらないときは、このコマンドを終了し、保存先の状態を確かめてから起動し直してください'], 'safety');
     await this.releasing;
@@ -411,7 +412,7 @@ export class Session {
       await safety.verify(surface, !surface.begin);
       prep(/^ios/.test(to.view) ? 'シミュレーターを起動しています（1〜2分かかることがあります）' : to.view === 'android-app' ? 'エミュレーターを起動しています（初めては、数分かかることがあります）' : surface.begin ? 'アプリを起動しています' : 'ブラウザを起動しています');
       undo.push(() => this.closeSurface(surface));
-      await surface.launch({ url: ctx.url, area: this.ui.area(), env, headless: this.how.headless }); setUp();
+      await surface.launch({ url: ctx.url, area: this.ui.area(), env, launch: launchOptions, headless: this.how.headless }); setUp();
       return this.environment = { key, app, surface, safety, stopServices: svc.stop, unlock, storage, ctx, others: new Map() };
     } catch (e) { for (const f of undo.reverse()) await f().catch(() => {}); throw e; }
   }

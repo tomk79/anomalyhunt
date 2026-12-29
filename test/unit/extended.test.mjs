@@ -9,6 +9,7 @@ import { assertRunnable, browserFor, checkTargets, destination } from '../../dis
 import { UsualData } from '../../dist/platform/snapshot.js';
 import { sourceOf } from '../../dist/surfaces/chromium.js';
 import { MacAppSurface } from '../../dist/surfaces/mac-app.js';
+import { plainUrls } from '../../dist/surfaces/playwright-surface.js';
 import { drive, FakeSurface, fakeUi, makeSession, results, tempDir } from '../helper.mjs';
 
 const none = async () => {};
@@ -45,6 +46,22 @@ test('いまの位置への入力は、普通の欄だと確かめられたと�
   now = null; await step(() => t.type('hunter2')); assert.match(ops.at(-1), /伏せて/); now = { secret: true }; await step(() => t.paste === undefined || t.type('hunter3')); assert.deepEqual([...secretTexts], ['abc', 'hunter2', 'hunter3']);
   now = { secret: false }; await step(async () => { await t.fill('欄', 'hunter4', { secret: true }); await t.type('hunter5'); }); assert.ok(secretTexts.has('hunter5'), '伏せると決めた欄に続けて打った分も伏せる');
   const got = []; const android = drive(new FakeSurface({ insert: async (c) => { got.push(c); }, insertEnd: async () => { got.push('終わり'); } })); await android.step(() => android.t.type('いう')); assert.deepEqual(got, ['い', 'う', '終わり']);
+});
+test('途中で止めても、替えたキーボードを戻し終えるまで待つ', async () => {
+  const log = []; let c; const s = new FakeSurface({ insert: async () => { log.push('入れる'); setTimeout(() => { log.push(c.end().then((ok) => log.push(`終わり ${ok}`)) && '止める'); }, 10); await new Promise((r) => setTimeout(r, 60)); }, insertEnd: async () => { await new Promise((r) => setTimeout(r, 60)); log.push('戻す'); } });
+  c = drive(s); await assert.rejects(c.step(() => c.t.type('いう')), { name: 'StopError' }); await new Promise((r) => setTimeout(r, 20)); assert.deepEqual(log, ['入れる', '止める', '戻す', '終わり true']);
+});
+test('いまの位置に伏せて打った後は、欄が形を変えて見せる値も、失敗の理由に出さない', async () => {
+  const s = new FakeSurface({ focused: async () => ({ secret: false }) }); const { step, t } = drive(s); await step(async () => { await t.tap('欄'); await t.type('ab'); });
+  await assert.rejects(step(() => t.seeValue('欄', 'x')), /「ab」です/); await step(() => t.type('1234', { secret: true })); s.elements.欄.value = '12-34'; await assert.rejects(step(() => t.seeValue('欄', 'x')), (e) => /伏せています/.test(e.message) && !/12-34/.test(e.message));
+  // 空にしようとして、前の値が残ったとき
+  const kept = new FakeSurface({ clearFocused: async () => {} }); kept.elements.欄.value = 'hunter2'; const one = drive(kept); await one.step(() => one.t.fill('欄', '', { secret: true })); await assert.rejects(one.step(() => one.t.seeValue('欄', '')), (e) => /伏せています/.test(e.message) && !/hunter2/.test(e.message));
+  // 一緒に動かすアプリに出たときも、パスワード欄に打ったときも同じ
+  const other = new FakeSurface(); other.elements.欄.value = '12-34'; const two = drive(new FakeSurface({ focused: async () => ({ secret: true }) }), { instances: { 相手: { surface: other, url: '' } } }); await two.step(() => two.t.type('1234'));
+  await assert.rejects(two.step(() => two.t.app('相手').seeValue('欄', 'x')), (e) => /伏せています/.test(e.message) && !/12-34/.test(e.message));
+});
+test('失敗の理由に出す URL から、トークンなどが入る部分を除く', () => {
+  assert.equal(plainUrls('だめ（https://u:p@a.test:8/b/c?token=x#y）: fetch "http://a.test/d?k=1" と app://z/q?k=2'), 'だめ（https://a.test:8/b/c）: fetch "http://a.test/d" と app://z/q');
 });
 test('全体が画面に入っているか、有効か無効かを確かめる', async () => {
   const s = new FakeSurface(); s.elements.端 = { inView: false }; s.elements.灰 = { disabled: true }; const { step, t } = drive(s);
@@ -95,13 +112,13 @@ test('失敗しても最後まで進み、結果の数・カテゴリごとの�
 });
 test('項目の起動の条件を渡し、一緒に動かすアプリは保存先も画面の場所も分け、確かめ終えるまで何も消さない', async (t) => {
   let s; t.after(() => s?.close()); const dir = await tempDir(t); const ui = fakeUi({ x: 0, y: 0, width: 1000, height: 500 }); const log = [], areas = {}, seen = {}; let bad = false; const folder = (n) => path.join(dir, '.anomalyhunt', 'storage', n);
-  const make = (n) => native({ appDir: `/${n}`, launch: async (o) => { areas[n] = o.area; seen[n] = o.env.DIR; log.push(`${n} launch`); }, setArea: async (a) => { areas[n] = a; }, begin: async (start, launch) => { log.push(`${n} begin ${start} ${launch?.args ?? ''}`); }, halt: async () => { log.push(`${n} halt`); }, verifyIsolation: async () => { if (bad && n === '相手') throw Object.assign(new Error('だめ'), { name: 'x' }); }, clearOwnData: async () => { log.push(`${n} clear`); }, close: async () => { log.push(`${n} close`); }, tap: async () => { log.push(`${n} tap`); } });
+  const make = (n) => native({ appDir: `/${n}`, launch: async (o) => { areas[n] = o.area; seen[n] = o.env.DIR; log.push(`${n} launch ${o.launch?.args ?? ''}`); }, setArea: async (a) => { areas[n] = a; }, begin: async (start, launch) => { log.push(`${n} begin ${start} ${launch?.args ?? ''}`); }, halt: async () => { log.push(`${n} halt`); }, verifyIsolation: async () => { if (bad && n === '相手') throw Object.assign(new Error('だめ'), { name: 'x' }); }, clearOwnData: async () => { log.push(`${n} clear`); }, close: async () => { log.push(`${n} close`); }, tap: async () => { log.push(`${n} tap`); } });
   let prepared; const one = item('1-1', 'x', { launch: { args: ['自'] }, instances: { 相手: { start: 'b://', launch: { args: ['他'] } } }, prepare: async (c) => { prepared = c; await writeFile(path.join(c.instances.相手.dir, 'p'), '1'); } }, async (c) => { await c.step('a', 'b', async () => { await c.tap('押す'); await c.app('相手').tap('押す'); await c.app('相手').see('押す'); }); });
   const two = item('1-2', 'x', async (c) => { await c.step('a', 'b', () => c.see('押す')); });
   const storage = fileStorage({ env: 'DIR', seenByApp: (c) => c.dir, seed: async (c) => { log.push(`seed ${c.instance ?? '自分'}`); await writeFile(path.join(c.dir, 'seed'), c.appDir); } });
   s = makeSession({ dir, categories: [category('1', 'c', [one, two])], config: { name: 'x', targets: { desk: { kind: 'electron' } }, storage, timeout: 300 } }, ui, {}, { createSurface: (_v, _t, name) => make(name ?? '自分') });
   await s.handle({ type: 'start', selectors: ['1-1'] }); await s.done(); assert.equal(s.state.phase, 'finished', s.state.problem?.message);
-  assert.deepEqual(log, ['自分 launch', '相手 launch', '自分 halt', '相手 halt', '自分 clear', '相手 clear', 'seed 自分', 'seed 相手', '相手 begin b:// 他', '自分 begin / 自', '自分 tap', '相手 tap']);
+  assert.deepEqual(log, ['自分 launch 自', '相手 launch 他', '自分 halt', '相手 halt', '自分 clear', '相手 clear', 'seed 自分', 'seed 相手', '相手 begin b:// 他', '自分 begin / 自', '自分 tap', '相手 tap']);
   assert.deepEqual([areas.自分, areas.相手], [{ x: 0, y: 0, width: 500, height: 500 }, { x: 500, y: 0, width: 500, height: 500 }]); assert.equal(seen.自分, folder('default')); assert.equal(seen.相手, folder('default--相手')); assert.equal(prepared.appDir, '/自分');
   assert.equal(await readFile(path.join(folder('default--相手'), 'seed'), 'utf8'), '/相手'); await access(path.join(folder('default--相手'), 'p')); assert.ok(s.state.current.detail.startsWith('［相手］'));
   log.length = 0; await s.handle({ type: 'start', selectors: ['1-2'] }); await s.done(); assert.equal(log[0], '相手 close', '使わない項目では閉じる'); assert.equal(areas.自分.width, 1000);

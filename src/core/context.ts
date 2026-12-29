@@ -66,6 +66,8 @@ export function createContext(o: ContextOptions): RunningContext {
   // 伏せると決めた値と、その入力先。以後の表示・失敗の理由・記録のどこにも出さない
   const secretTexts = new Set<string>();
   const mask = maskWith(secretTexts);
+  /** 伏せる入力があったか。空にするだけのときは、伏せる値が分からないまま、前の値が残ることもある */
+  let hiding = false;
 
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
   async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>, { timeout = patience ?? o.timeout, noAnswer = '画面の状態を確かめられません' }: SeeOptions & { noAnswer?: string } = {}): Promise<T> {
@@ -150,7 +152,7 @@ export function createContext(o: ContextOptions): RunningContext {
     tap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を押す`, async () => { await press(t); }); },
     async fill(target, text, options) {
       const t = normalize(target);
-      const hide = () => { secretTargets.add(JSON.stringify(t)); if (text) secretTexts.add(text); };
+      const hide = () => { hiding = true; secretTargets.add(JSON.stringify(t)); if (text) secretTexts.add(text); };
       if (options?.secret) hide();
       return op(`${describeTarget(t)}に入力する`, async () => {
         const before = await press(t);
@@ -192,12 +194,13 @@ export function createContext(o: ContextOptions): RunningContext {
     hover: (target) => { const t = normalize(target); return op(`${describeTarget(t)}に、マウスを重ねる`, async () => { const go = able('hover', 'マウスを重ねる操作'); const f = await point(t); await go(center(f), f); }); },
     rightClick: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を右クリックする`, async () => { const go = able('rightClick', '右クリック'); const f = await point(t); await go(center(f), f); }); },
     type(text, options) {
-      if (options?.secret && text) secretTexts.add(text);
-      return op('いまの位置に入力する', async () => {
+      if (options?.secret) { hiding = true; if (text) secretTexts.add(text); }
+      // 途中で止められても、キーボードを戻し終えるまでを、この項目の操作として待つ
+      return track(op('いまの位置に入力する', async () => {
         const hidden = await hideTyped(text, options?.secret); hooks.onOperation(mask(told(hidden ? 'いまの位置に入力する（値は伏せています）' : `いまの位置に「${text}」と入力する`)), true);
         try { for (const ch of text) { await (surface.insert ? surface.insert(ch) : surface.type(ch)); await gate.sleep(KEY_MS); } }
-        finally { await surface.insertEnd?.(); }
-      });
+        finally { await raw.insertEnd?.(); }
+      })) as Promise<void>;
     },
     paste: (content) => op(typeof content === 'string' ? '文字を貼り付ける' : `${nameFiles(content.files)}を貼り付ける`, async () => {
       const go = able('paste', '貼り付け'); const data: Pasted = { files: [] };
@@ -216,8 +219,8 @@ export function createContext(o: ContextOptions): RunningContext {
       // 対象の中から始め、動きの真ん中が、なるべく対象の真ん中に来るようにする
       const back = Math.min(long / 2, size * 0.4); await go([{ x: c.x - dx * back, y: c.y - dy * back }, { x: c.x + dx * (long - back), y: c.y + dy * (long - back) }], true); await gate.sleep(400);
     }); },
-    attach: (target, list) => { const t = normalize(target); return op(`${describeTarget(t)}で、${nameFiles(list)}を選ぶ`, async () => { const go = able('attach', 'ファイルの選択'); const given = await files(list); await go(center(await point(t)), given); }); },
-    dropFiles: (target, list) => { const t = normalize(target); return op(`${describeTarget(t)}に、${nameFiles(list)}を落とす`, async () => { const go = able('dropFiles', 'ファイルを落とす操作'); const given = await files(list); await go(center(await point(t)), given); }); },
+    attach: (target, list) => { const t = normalize(target); return op(`${describeTarget(t)}で、${nameFiles(list)}を選ぶ`, async () => { const go = able('attach', 'ファイルの選択'); const given = await files(list); await go(center(await point(t)), given, t); }); },
+    dropFiles: (target, list) => { const t = normalize(target); return op(`${describeTarget(t)}に、${nameFiles(list)}を落とす`, async () => { const go = able('dropFiles', 'ファイルを落とす操作'); const given = await files(list); await go(center(await point(t)), given, t); }); },
 
     window: (which, name) => op(which ? `${name ? `「${name}」` : describeWindow(which)}のウィンドウに切り替える` : '手前のウィンドウに切り替える', async () => {
       const go = able('useWindow', 'ウィンドウの切り替え'); named = undefined; if (!which) { await go(); return; }
@@ -246,11 +249,12 @@ export function createContext(o: ContextOptions): RunningContext {
     seeEnabled: (target, options) => judgeOne('t.seeEnabled', target, (f, d) => f.disabled ? `${d}が無効になっています` : undefined, options),
     seeDisabled: (target, options) => judgeOne('t.seeDisabled', target, (f, d) => f.disabled ? undefined : `${d}が無効になっていません`, options),
     seeCount: (target, count, options) => { const t = normalize(target); return judge('t.seeCount', async () => { const n = (await surface.find(t)).length; return n === count ? undefined : `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です`; }, options); },
-    seeValue: (target, value, options) => judgeOne('t.seeValue', target, (f, d) => f.value === value ? undefined : f.secret || secretTargets.has(JSON.stringify(normalize(target))) ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f.value ?? ''}」です`, options),
+    // 伏せた値は、別の欄や、一緒に動かすアプリに、形を変えて出ることもある（1234 → 12-34）。そのままの形しか伏せ字にできないので、一度でも伏せたら、実際の値は出さない
+    seeValue: (target, value, options) => judgeOne('t.seeValue', target, (f, d) => f.value === value ? undefined : f.secret || hiding ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f.value ?? ''}」です`, options),
     };
     /** いまカーソルのある欄が、普通の入力欄だと確かめられなければ、値を伏せる */
     async function hideTyped(text: string, secret = false): Promise<boolean> {
-      const now = surface.focused && await surface.focused(); const hidden = secret || focusSecret || !now || now.secret; if (hidden && text) secretTexts.add(text); return hidden;
+      const now = surface.focused && await surface.focused(); const hidden = secret || focusSecret || !now || now.secret; if (hidden) { hiding = true; if (text) secretTexts.add(text); } return hidden;
     }
     return sealed(t);
   }

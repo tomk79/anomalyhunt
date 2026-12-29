@@ -36,7 +36,7 @@ export class MacAppSurface extends NativeSurface {
     if (/com\.apple\.security\.app-sandbox<\/key>\s*<true/.test(stdout)) throw new AbortError('App Sandbox が有効なアプリは、普段のデータと保存先を分けられないため、中止しました', ['App Sandbox を外した、テスト用のビルドを指定してください'], 'safety');
     this.folder = await testFolder(this.dir, `app-${this.name}`);
     this.helper = await MacHelper.open(this.dir);
-    await this.begin('/');
+    await this.begin('/', options.launch);
   }
   private refuse(why: string) { return new AbortError(`アプリが、テスト専用の場所だけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を自分で決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください', 'テスト用に、別の識別子（CFBundleIdentifier）でビルドする方法もあります'], 'safety'); }
   /** 最初の起動の前から、普段のデータが変わっていないか */

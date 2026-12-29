@@ -8,6 +8,10 @@ import { WebSurface } from './web-surface.js';
 
 /** 決めておいた答えで閉じる前に、人がダイアログを見られるようにする間 */
 const DIALOG_MS = 800;
+/** 項目の終わりに、差し替えた通信の応答を待つ時間 */
+const ANSWER_MS = 1000;
+/** 文の中の URL から、? や # より後ろと、認証の情報を除く。トークンなどが入ることがある */
+export const plainUrls = (text: string) => text.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>「」（）]+/gi, (x) => { try { const u = new URL(x); return `${u.protocol}//${u.host}${u.pathname}`; } catch { return x.replace(/[?#].*/, ''); } });
 /** ページの切り替え中で、答えられなかったことを示すエラー */
 const moving = (e: unknown) => /context was destroyed|Cannot find context|has been closed|Frame was detached/.test(messageOf(e));
 
@@ -37,8 +41,11 @@ export abstract class PlaywrightSurface extends WebSurface {
   }
   protected async closeDialog(d: Dialog, answer: boolean | string) { if (answer === false) await d.dismiss(); else await d.accept(typeof answer === 'string' ? answer : undefined); }
   answerDialog(answer: boolean | string) { this.answers.push(answer); }
-  protected forgetDialogs() { this.unsupported = undefined; this.answers = []; this.dialogTexts = []; }
+  /** 前の項目から残ったものを忘れます。遅れて終わる応答の処理が、次の項目を失敗させないように、回も改めます */
+  protected forgetDialogs() { this.round = {}; this.unsupported = undefined; this.answers = []; this.dialogTexts = []; }
   async settle() {
+    // 応答を作っている途中なら、つまずきに気づけるように少し待つ。読み込み中の表示を確かめるために、わざと返さないものもあるので、残っていても失敗にはしない
+    if (this.answering.size) await Promise.race([Promise.allSettled([...this.answering]), delay(ANSWER_MS)]);
     const left = this.answers.length; this.answers = []; this.dialogTexts = []; this.guard();
     if (left) throw new CheckError(`t.answerDialog で答えを決めたダイアログが、${left} 個開きませんでした`);
   }
@@ -87,8 +94,11 @@ export abstract class PlaywrightSurface extends WebSurface {
   }
   async front() { await (await this.page()).bringToFront(); }
   protected abstract contextOf(): BrowserContext;
+  /** いまの項目の印と、まだ終わっていない応答の処理 */
+  private round = {}; private answering = new Set<Promise<void>>();
   async route(url: Route['url'], answer: Route['answer']) {
-    await this.contextOf().route(url, async (r: Request) => {
+    const { round } = this;
+    const reply = async (r: Request) => {
       const q = r.request();
       try {
         const a = typeof answer === 'function' ? await answer({ url: q.url(), method: q.method(), headers: q.headers(), body: q.postData() }) : answer;
@@ -96,9 +106,10 @@ export abstract class PlaywrightSurface extends WebSurface {
         await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
       } catch (e) {
         if (/already handled|has been closed/.test(messageOf(e))) return;
-        this.unsupported = `通信の差し替えでつまずきました（${q.url()}）: ${messageOf(e).split('\n')[0]}`; await r.abort().catch(() => {});
+        if (round === this.round) this.unsupported = plainUrls(`通信の差し替えでつまずきました（${q.url()}）: ${messageOf(e).split('\n')[0]}`); await r.abort().catch(() => {});
       }
-    });
+    };
+    await this.contextOf().route(url, (r) => { const work = reply(r); this.answering.add(work); return work.finally(() => { this.answering.delete(work); }); });
   }
   async evaluate(fn: Function, arg: unknown) { this.guard(); return (await this.page()).evaluate(fn as (a: unknown) => unknown, arg); }
 
