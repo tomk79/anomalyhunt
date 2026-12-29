@@ -62,9 +62,17 @@ export class MacAppSurface extends NativeSurface {
   }
   /** 並べるときは縮める。アプリが中央に置いたり、前の位置に戻したりした結果を残し、操作パネルの下や画面の外にはみ出すときだけ寄せる。大きさは、並べるとき以外は変えない。製品の見た目が変わるため */
   private async settleWindow() {
-    const { area, shared } = this.options; let b = await this.bounds();
-    if (shared && (b.width > area.width || b.height > area.height)) { await this.setBounds({ width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) }); b = await this.bounds(); }
-    const to = fitInto(b, area); if (to) await this.setBounds(to);
+    const { area, shared } = this.options;
+    for (let i = 0; ; i++) {
+      const b = await this.bounds(), size = shared ? { width: Math.min(b.width, area.width), height: Math.min(b.height, area.height) } : b;
+      const to = fitInto({ ...b, ...size }, area) ?? b; if (size.width === b.width && size.height === b.height && to.x === b.x && to.y === b.y) return;
+      // 起動の画面からいつもの画面に替わるなど、調べた後に手前のウィンドウが入れ替わったら、調べ直す。別のウィンドウを動かさないため
+      try { await this.ask('bounds', { set: { x: to.x, y: to.y, ...size }, expect: [b.x, b.y, b.width, b.height] }); await delay(200); return; }
+      catch (e) {
+        if (messageOf(e) !== 'SWITCHED') throw e;
+        if (i >= 4) throw new AbortError('アプリの手前のウィンドウが入れ替わり続け、置き場所を決められませんでした', ['実行先に keepWindowPosition: true を書くと、動かさずに進みます']);
+      }
+    }
   }
   /** 一度、置き場所を決めたか。項目の始めに決め直す */
   private placed = false;

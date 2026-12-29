@@ -146,9 +146,10 @@ func perform(_ r: [String: Any]) throws -> Any? {
     restoring { var from = points[0]; mouse(.leftMouseDown, from); if !fast { usleep(100_000) }
       for to in points.dropFirst() { for i in 1...12 { let k = CGFloat(i) / 12; mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k)); usleep(fast ? 8_000 : 14_000) }; from = to }
       mouse(.leftMouseUp, from) }; return nil
-  case "bounds": // 手前のウィンドウの位置と大きさ。set があれば、変えてから答える
+  case "bounds": // 手前のウィンドウの位置と大きさ。set があれば、変えてから答える。expect があれば、手前のウィンドウがその位置と大きさのときだけ変える
     let front = get(app, "AXFocusedWindow") ?? get(app, "AXMainWindow") ?? (get(app, "AXWindows") as? [AXUIElement])?.first
     guard let front else { throw Failure("アプリのウィンドウがありません") }; let w = front as! AXUIElement
+    if let e = r["expect"] as? [Double] { let f = frame(w); guard zip([f.minX, f.minY, f.width, f.height], e).allSatisfy({ abs($0 - $1) < 2 }) else { throw Failure("SWITCHED") } }
     if let s = r["set"] as? [String: Double] {
       var p = CGPoint(x: s["x"] ?? 0, y: s["y"] ?? 0), size = CGSize(width: s["width"] ?? 0, height: s["height"] ?? 0)
       // 画面の端では、大きさを変える間に押し戻されることがあるので、位置を後からもう一度決める
