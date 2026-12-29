@@ -53,7 +53,7 @@ export class DeviceWindow {
   async keepIn(area?: Rect) {
     const t = this.tracker; if (!t || !this.ready) return;
     // 追っている位置は、少し前のもの。始める直前に動かされたかもしれないので、読み直す
-    const b = (await listWindows()).find((x) => x.id === t.window.id)?.bounds; if (!b) return; t.bounds = b;
+    const b = (await listWindows()).find((x) => x.id === t.window.id)?.bounds ?? null; t.bounds = b; if (!b) return; // 見えなくなっていれば ready でなくなり、呼んだ側が calibrate し直す
     if (this.ready) t.bounds = await this.bringInto(t.window, b, area);
   }
   /**
