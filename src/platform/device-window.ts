@@ -60,7 +60,7 @@ export class DeviceWindow {
    * 作業領域からはみ出していれば、大きさを変えずに、いちばん近い収まる位置へ動かします。動かせなければ、理由と直し方を伝えて中止します。
    * 操作パネルのない画面（副画面）に全部見えているときは、動かしません。作業領域より大きいときは、動かしても見えないので、小さくするように伝えて中止します。
    */
-  private async bringInto(w: Pick<MacWindow, 'id' | 'pid' | 'title'>, now: Rect, area?: Rect): Promise<Rect> {
+  private async bringInto(w: Pick<MacWindow, 'id'>, now: Rect, area?: Rect): Promise<Rect> {
     if (!area || within(now, area)) return now;
     const screens = await screenRects().catch(() => []), mid = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
     const others = screens.filter((s) => !within({ ...mid, width: 0, height: 0 }, s));
@@ -71,13 +71,13 @@ export class DeviceWindow {
     if (!fitsIn(now)) throw tooBig(now);
     const stuck = (hints: string[]) => new AbortError(`${this.name}のウィンドウが、画面の見える範囲（操作パネルの左側）からはみ出しています`, ['ウィンドウを手で、操作パネルの左側に収まる位置へ動かしてから、もう一度始めてください', ...hints, ...this.hints], 'preflight');
     const helper = await MacHelper.open(this.dir, `${this.name}のウィンドウを、見える位置へ動かすため`).catch((e) => { throw stuck(e instanceof AbortError ? [e.message, ...e.hints] : [messageOf(e)]); });
-    const read = async () => (await listWindows()).find((x) => x.id === w.id)?.bounds;
+    const find = async () => (await listWindows()).find((x) => x.id === w.id), read = async () => (await find())?.bounds;
     try {
-      // 操作役を初めてビルドする間に、ウィンドウが動いたかもしれない。いまの位置で探す
-      const from = await read(); if (!from) throw new Error('ウィンドウが見えなくなりました');
+      // 操作役を初めてビルドする間に、ウィンドウが動いたり、題名が変わったりしたかもしれない。いまの位置と題名で探す
+      const cur = await find(); if (!cur) throw new Error('ウィンドウが見えなくなりました'); const from = cur.bounds;
       if (seen(from)) return from; if (!fitsIn(from)) throw tooBig(from);
       const to = fitInto(from, area)!;
-      await helper.call('move', { pid: w.pid, title: w.title, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
+      await helper.call('move', { pid: cur.pid, title: cur.title, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
     } catch (e) { throw e instanceof AbortError ? e : stuck([`自動では動かせませんでした（${messageOf(e)}）`]); }
     finally { helper.close(); }
     // 一覧に新しい位置が出るまで、少しかかることがある。画面の端などで、OS が押し戻すこともある
