@@ -42,11 +42,10 @@ function buildOptions(s) {
  * カテゴリの行では、そのカテゴリの最初から続けます。続ける項目がなければ、カテゴリを渡して理由を出させます。
  */
 function fromHere(catalog, id) {
-  const items = catalog.flatMap((c) => c.items.map((i) => ({ ...i, category: c.id })));
-  const head = catalog.find((c) => c.id === id);
-  const at = head ? items.findIndex((i) => i.category === id) : items.findIndex((i) => i.id === id);
-  if (at < 0) return [id];
-  const ids = items.slice(at).filter((i, n) => !i.manual || (n === 0 && !head)).map((i) => i.id);
+  // 空のカテゴリから始めても、後ろのカテゴリへ続ける
+  const head = catalog.findIndex((c) => c.id === id), all = catalog.flatMap((c) => c.items);
+  const items = head >= 0 ? catalog.slice(head).flatMap((c) => c.items) : all.slice(Math.max(0, all.findIndex((i) => i.id === id)));
+  const ids = items.filter((i, n) => !i.manual || (head < 0 && n === 0 && i.id === id)).map((i) => i.id);
   return ids.length ? ids : [id];
 }
 function buildCatalog(s) {
