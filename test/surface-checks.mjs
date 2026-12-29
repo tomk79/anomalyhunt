@@ -15,7 +15,7 @@ const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="wi
 /** 枠の位置を、ウィンドウを実際に撮影した画像の中の目印と比べます。画面がロック中でも確かめられます。 */
 export async function checkFrame(surface, owner, titlePart) {
   // 権限がないと、ほかのアプリのウィンドウの題名が空になり、撮影もできないので、目印が見つからない理由が分からなくなる
-  assert.ok(await canCaptureScreen(), '「画面収録」の権限がありません。システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音 で、テストを実行しているターミナル（またはエディタ）を許可し、開き直してください');
+  assert.ok(await canCaptureScreen(), '「画面収録」の権限がありません。システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音 で、テストを実行しているターミナル（またはエディタ）を許可し、そのアプリごと終了して開き直してください');
   const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(PAGE); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`;
   try {

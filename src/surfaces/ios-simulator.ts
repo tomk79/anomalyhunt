@@ -7,7 +7,7 @@ import type { Rect } from '../types.js';
 import { AbortError, BusyError, CheckError, MissingDeviceError, StopError, delay, isAlive, messageOf } from '../core/errors.js';
 import { claim } from '../platform/claim.js';
 import { DeviceWindow } from '../platform/device-window.js';
-import { canCaptureScreen, run, userTemp, type MacWindow } from '../platform/mac.js';
+import { canCaptureScreen, permissionHints, run, userTemp, type MacWindow } from '../platform/mac.js';
 import { sourceOf } from './chromium.js';
 import { lifted, offsetIn, pick, split } from './frames.js';
 import { inPage } from './in-page.js';
@@ -67,7 +67,7 @@ async function stopLeftoverDriver() {
 export async function simulatorPreflight(headless = false): Promise<Device> {
   try { await simctl('help'); } catch { throw new AbortError('iOS シミュレーターを使えません', ['Xcode をインストールし、一度起動してください', '設定場所: Xcode > Settings > Locations > Command Line Tools'], 'preflight'); }
   // 作るかを聞くのは、ほかの条件がそろってから。作った直後に、別の理由で中止しないように
-  if (!headless && !await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、シミュレーターに重ねる位置を求めるため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
+  if (!headless && !await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、シミュレーターに重ねる位置を求めるため）', permissionHints('screen'), 'preflight');
   const device = await dedicatedDevice();
   if (!device) throw new MissingDeviceError(`専用のシミュレーター「${DEVICE_NAME}」がありません`, ['次のコマンドで作れます: npx anomalyhunt simulator create', '普段お使いのシミュレーターは使いません'], `専用のシミュレーター「${DEVICE_NAME}」`, 'npx anomalyhunt simulator create', {
     title: `専用のシミュレーター「${DEVICE_NAME}」を作りますか？`,

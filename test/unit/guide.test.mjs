@@ -55,6 +55,18 @@ test('doctor は、設定がなければ全部の表示方法を、あれば使�
   await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), CONFIG);
   const ok = await run(['ios']); assert.deepEqual(ok.seen, ['pc', 'mobile']); assert.equal(ok.code, 0); assert.doesNotMatch(ok.out, /次にすること/); assert.equal((await run(['mobile'])).code, 1);
 });
+test('doctor は、アクセシビリティの権限がないとき、シミュレーターを使う実行先にだけ注意を出し、失敗にはしない', async (t) => {
+  let dir = await tempDir(t); await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), CONFIG);
+  const run = async (trusted, failing = []) => { const out = []; let asked = 0; const code = await runDoctor(undefined, { cwd: dir, preflight: async ({ name }) => { if (failing.includes(name)) throw new Error('だめ'); }, log: (l) => out.push(l), problem: () => {}, canControl: async () => { asked++; return trusted; } }); return { code, out: out.join('\n'), asked }; };
+  const no = await run(false); assert.equal(no.code, 0); assert.doesNotMatch(no.out, /アクセシビリティ/, 'pc と mobile には要らない');
+  // 読み込んだ設定は覚えられているので、別のフォルダに置く
+  dir = await tempDir(t); await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), "export default { name: 'x', storage: { open() {} }, app: { dev: { command: 'x', url: 'http://127.0.0.1:1/' } }, targets: { a: { kind: 'safari-ios', app: 'dev' }, b: { kind: 'chrome', app: 'dev' }, c: { kind: 'android-app', path: 'x.apk' } } };");
+  const warned = await run(false); assert.equal(warned.code, 0); assert.equal(warned.asked, 1, '一度だけ確かめる');
+  assert.equal(warned.out.match(/! 「アクセシビリティ」の権限がありません/g).length, 2); assert.match(warned.out, /Privacy_Accessibility/); assert.match(warned.out, /アプリごと終了/);
+  assert.doesNotMatch((await run(true)).out, /アクセシビリティ/);
+  // 準備ができていない実行先には、先に直すことがあるので出さない
+  assert.equal((await run(false, ['a', 'c'])).out.match(/! 「アクセシビリティ」/g), null);
+});
 test('実行のオプションの誤りは、画面を開く前に知らせる', async () => {
   const bad = async (re, ...args) => { const r = await cli(ROOT, ...args, '--config', 'sample/anomalyhunt.config.mjs'); assert.equal(r.code, 1); assert.match(r.stderr, re); };
   await Promise.all([bad(/--headless には、実行する対象/, '--headless'), bad(/--speed の「3」は使えません[^]*0\.5・1・2・4・max/, 'all', '--speed', '3'), bad(/99/, '99', '--headless')]);

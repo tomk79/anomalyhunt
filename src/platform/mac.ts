@@ -23,6 +23,15 @@ export async function screenRects(): Promise<Rect[]> {
   // AppKit は主画面の左下が原点で、上向きに増える
   return all.map(([x, y, width, height]) => ({ x, y: top - y - height, width, height }));
 }
+/** 「アクセシビリティ」の権限があるか。確認のダイアログは出しません。許可は、ターミナル（またはエディタ）を開き直すまで効きません */
+export const canControlUi = async () => await jxa(`ObjC.import('ApplicationServices'); ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.AXIsProcessTrusted()`) === 'true';
+const SETTINGS = { accessibility: ['アクセシビリティ', 'Privacy_Accessibility'], screen: ['画面収録とシステムオーディオ録音', 'Privacy_ScreenCapture'] } as const;
+/** 権限がないときの直し方。許可しても、開き直すまで効かないことを必ず伝える */
+export const permissionHints = (kind: keyof typeof SETTINGS) => [
+  `設定場所: システム設定 > プライバシーとセキュリティ > ${SETTINGS[kind][0]}（端末で開くとき: open "x-apple.systempreferences:com.apple.preference.security?${SETTINGS[kind][1]}"）`,
+  'このコマンドを実行しているターミナル（またはエディタ）を許可してください。一覧になければ「+」で足します',
+  '許可は、そのアプリを終了して開き直すまで効きません。VS Code などのエディタは、中の端末を開き直すだけでは足りないので、アプリごと終了してください',
+];
 /** 「画面収録」の権限があるか。確認のダイアログは出しません。 */
 export const canCaptureScreen = async () => await jxa(`ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess()`) === 'true';
 

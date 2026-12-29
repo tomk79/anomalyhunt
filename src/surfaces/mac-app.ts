@@ -6,7 +6,7 @@ import type { MacAppTarget, Rect, WindowBounds } from '../types.js';
 import { fitInto } from '../core/area.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
-import { canCaptureScreen, captureWindowPng, run } from '../platform/mac.js';
+import { canCaptureScreen, captureWindowPng, permissionHints, run } from '../platform/mac.js';
 import { UsualData } from '../platform/snapshot.js';
 import { MacHelper } from '../platform/mac-helper.js';
 import { NativeSurface } from './native-surface.js';
@@ -26,7 +26,7 @@ export class MacAppSurface extends NativeSurface {
 
   async preflight() {
     (await MacHelper.open(this.dir)).close();
-    if (!await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（「異変！」を押したときに、アプリの画面を残すため）', ['設定場所: システム設定 > プライバシーとセキュリティ > 画面収録とシステムオーディオ録音', 'このコマンドを実行しているターミナル（またはエディタ）を許可し、開き直してください'], 'preflight');
+    if (!await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（「異変！」を押したときに、アプリの画面を残すため）', permissionHints('screen'), 'preflight');
   }
   async launch(options: AppStart) {
     this.options = options;
