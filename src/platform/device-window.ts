@@ -51,14 +51,16 @@ export class DeviceWindow {
   }
   /** 位置合わせの済んだウィンドウが、項目の間に動かされて、作業領域からはみ出していないかを確かめます。はみ出していれば、calibrate と同じく動かします。動かす間に大きさが変わると ready でなくなるので、呼んだ側で calibrate し直します */
   async keepIn(area?: Rect) {
-    const t = this.tracker, b = t?.bounds; if (!t || !b || !this.ready) return;
-    t.bounds = await this.bringInto(t.window, b, area);
+    const t = this.tracker; if (!t || !this.ready) return;
+    // 追っている位置は、少し前のもの。始める直前に動かされたかもしれないので、読み直す
+    const b = (await listWindows()).find((x) => x.id === t.window.id)?.bounds; if (!b) return; t.bounds = b;
+    if (this.ready) t.bounds = await this.bringInto(t.window, b, area);
   }
   /**
    * 作業領域からはみ出していれば、大きさを変えずに、いちばん近い収まる位置へ動かします。動かせなければ、理由と直し方を伝えて中止します。
    * 操作パネルのない画面（副画面）に全部見えているときは、動かしません。作業領域より大きいときは、動かしても見えないので、小さくするように伝えて中止します。
    */
-  private async bringInto(w: Pick<MacWindow, 'id' | 'pid'>, now: Rect, area?: Rect): Promise<Rect> {
+  private async bringInto(w: Pick<MacWindow, 'id' | 'pid' | 'title'>, now: Rect, area?: Rect): Promise<Rect> {
     if (!area || within(now, area)) return now;
     const screens = await screenRects().catch(() => []), mid = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
     const others = screens.filter((s) => !within({ ...mid, width: 0, height: 0 }, s));
@@ -75,7 +77,7 @@ export class DeviceWindow {
       const from = await read(); if (!from) throw new Error('ウィンドウが見えなくなりました');
       if (seen(from)) return from; if (!fitsIn(from)) throw tooBig(from);
       const to = fitInto(from, area)!;
-      await helper.call('move', { pid: w.pid, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
+      await helper.call('move', { pid: w.pid, title: w.title, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
     } catch (e) { throw e instanceof AbortError ? e : stuck([`自動では動かせませんでした（${messageOf(e)}）`]); }
     finally { helper.close(); }
     // 一覧に新しい位置が出るまで、少しかかることがある。画面の端などで、OS が押し戻すこともある
