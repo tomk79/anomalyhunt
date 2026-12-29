@@ -232,7 +232,7 @@ export class IosSimulatorSurface extends WebSurface {
     // 開いた直後はツールバーを含む高さになるので、撮るたびに実際の大きさを読み直す
     await this.window.calibrate(async () => { const [width, height] = await this.s('POST', '/execute/sync', { script: 'const r = document.querySelector("div").getBoundingClientRect(); return [r.width, r.height]', args: [] }); return { x: MARKER_INSET, y: MARKER_INSET, width, height }; }, this.area);
   }
-  override async recalibrate() { if (!this.headless && !this.window.ready) await this.calibrate(); }
+  override async recalibrate() { if (this.headless) return; if (!this.window.ready) await this.calibrate(); else await this.window.keepIn(this.area); }
   async toScreen(r: Rect) { return this.window.toScreen(r); }
 
   /** iframe に入っている間に、ほかの読み取り（伏せる値の確認など）が割り込まないようにする */

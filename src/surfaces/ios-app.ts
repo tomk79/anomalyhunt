@@ -88,7 +88,7 @@ export class IosAppSurface extends NativeSurface {
     }
   }
   private async calibrate() { if (!this.options.headless) await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); return { x, y, width, height, screen: [sw, sh] }; }, this.options.area); }
-  override async recalibrate() { if (!this.options.headless && !this.window.ready) await this.calibrate(); }
+  override async recalibrate() { if (this.options.headless) return; if (!this.window.ready) await this.calibrate(); else await this.window.keepIn(this.options.area); }
   private ask<T = any>(op: string, args: object = {}) { return this.rpc.call<T>(op, { app: this.id, ...args }); }
 
   protected async startApp(start: string) {

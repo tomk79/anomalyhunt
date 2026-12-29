@@ -82,7 +82,7 @@ export class AndroidAppSurface extends NativeSurface {
     if (this.options.headless) { this.screen = (await this.rpc.call<number[]>('marker')).slice(4); return; } // 枠を出さないので、ウィンドウの位置は要らない
     await this.window.calibrate(async () => { const [x, y, width, height, sw, sh] = await this.rpc.call<number[]>('marker'); this.screen = [sw, sh]; return { x, y, width, height, screen: [sw, sh] }; }, this.options.area);
   }
-  override async recalibrate() { if (!this.options.headless && !this.window.ready) await this.calibrate(); }
+  override async recalibrate() { if (this.options.headless) return; if (!this.window.ready) await this.calibrate(); else await this.window.keepIn(this.options.area); }
 
   private extras() { return Object.entries(this.envFor(this.target.env)).flatMap(([k, v]) => ['--es', k, v]); }
   protected async startApp(start: string) {

@@ -38,6 +38,8 @@ export class DeviceWindow {
         if (mark.screen && !fits(map, mark.screen)) break;
         // 位置と縮尺は、ウィンドウの左上が基準なので、動かしても変わらない
         const moved = await this.bringInto(w, later, area);
+        // 動かす準備の間に、大きさが変わった。求めた縮尺は使えないので、撮り直す
+        if (moved.width !== map.width || moved.height !== map.height) break;
         this.map = map;
         if (this.tracker?.window.id !== w.id) { this.tracker?.stop(); this.tracker = new WindowTracker(w); }
         this.tracker.bounds = moved;
@@ -47,26 +49,35 @@ export class DeviceWindow {
     if (await screenLocked()) throw lockedError(this.hints);
     throw new AbortError(`${this.name}のウィンドウの位置を求められませんでした`, ['ウィンドウが、最小化されずに画面に出ているかを確かめてください', ...this.hints], 'preflight');
   }
+  /** 位置合わせの済んだウィンドウが、項目の間に動かされて、作業領域からはみ出していないかを確かめます。はみ出していれば、calibrate と同じく動かします */
+  async keepIn(area?: Rect) {
+    const t = this.tracker, b = t?.bounds; if (!t || !b || !this.ready) return;
+    t.bounds = await this.bringInto(t.window, b, area);
+  }
   /**
    * 作業領域からはみ出していれば、大きさを変えずに、いちばん近い収まる位置へ動かします。動かせなければ、理由と直し方を伝えて中止します。
-   * 操作パネルのない画面（副画面）に全部見えているときは、動かしません。
+   * 操作パネルのない画面（副画面）に全部見えているときは、動かしません。作業領域より大きいときは、動かしても見えないので、小さくするように伝えて中止します。
    */
-  private async bringInto(w: MacWindow, now: Rect, area?: Rect): Promise<Rect> {
-    if (!area || !fitInto(now, area)) return now;
+  private async bringInto(w: Pick<MacWindow, 'id' | 'pid'>, now: Rect, area?: Rect): Promise<Rect> {
+    if (!area || within(now, area)) return now;
     const screens = await screenRects().catch(() => []), mid = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
     if (screens.some((s) => !within({ ...mid, width: 0, height: 0 }, s) && within(now, s))) return now;
+    const fitsIn = (b: Rect) => b.width <= area.width + 1 && b.height <= area.height + 1;
+    const tooBig = (b: Rect) => new AbortError(`${this.name}のウィンドウが大きく、画面の見える範囲（操作パネルの左側）に収まりません`, [`ウィンドウを小さくしてから（全画面表示なら戻してから）、もう一度始めてください。いまは ${Math.round(b.width)}×${Math.round(b.height)}、収まるのは ${Math.floor(area.width)}×${Math.floor(area.height)} までです`, ...this.hints], 'preflight');
+    if (!fitsIn(now)) throw tooBig(now);
     const stuck = (hints: string[]) => new AbortError(`${this.name}のウィンドウが、画面の見える範囲（操作パネルの左側）からはみ出しています`, ['ウィンドウを手で、操作パネルの左側に収まる位置へ動かしてから、もう一度始めてください', ...hints, ...this.hints], 'preflight');
     const helper = await MacHelper.open(this.dir, `${this.name}のウィンドウを、見える位置へ動かすため`).catch((e) => { throw stuck(e instanceof AbortError ? [e.message, ...e.hints] : [messageOf(e)]); });
     const read = async () => (await listWindows()).find((x) => x.id === w.id)?.bounds;
     try {
       // 操作役を初めてビルドする間に、ウィンドウが動いたかもしれない。いまの位置で探す
       const from = await read(); if (!from) throw new Error('ウィンドウが見えなくなりました');
-      const to = fitInto(from, area); if (!to) return from;
+      if (!fitsIn(from)) throw tooBig(from); if (within(from, area)) return from;
+      const to = fitInto(from, area)!;
       await helper.call('move', { pid: w.pid, from: [from.x, from.y, from.width, from.height], x: to.x, y: to.y });
-    } catch (e) { throw stuck([`自動では動かせませんでした（${messageOf(e)}）`]); }
+    } catch (e) { throw e instanceof AbortError ? e : stuck([`自動では動かせませんでした（${messageOf(e)}）`]); }
     finally { helper.close(); }
     // 一覧に新しい位置が出るまで、少しかかることがある。画面の端などで、OS が押し戻すこともある
-    for (let i = 0; i < 10; i++) { const after = await read(); if (after && !fitInto(after, area)) return after; await delay(100); }
+    for (let i = 0; i < 10; i++) { const after = await read(); if (after && within(after, area)) return after; await delay(100); }
     throw stuck(['自動で動かしましたが、収まる位置に置けませんでした']);
   }
   toScreen(r: Rect): Rect | null {
