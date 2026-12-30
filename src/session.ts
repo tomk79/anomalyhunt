@@ -110,7 +110,7 @@ export class Session {
   /** いま画面に出ているかもしれない、伏せると決めた値。前の画面が消えるまで持ち続ける */
   private secrets?: ReadonlySet<string>; private unreadable?: () => boolean; private everSecret: ReadonlySet<string>[] = [];
   private stopping = false;
-  /** 一時停止・再開・1ステップ送りを受け付けた回数。始める命令より後に押されたものを、始めるときに取り消さないため */
+  /** 一時停止・再開・コマ送りを受け付けた回数。始める命令より後に押されたものを、始めるときに取り消さないため */
   private pressed = 0;
   private queue: Promise<void> = Promise.resolve();
   private closing?: Promise<void>;

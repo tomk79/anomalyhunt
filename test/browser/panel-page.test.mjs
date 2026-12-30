@@ -26,3 +26,53 @@ test('一覧の行から続けて動かす。すべて manual のカテゴリは
   const { p, show } = await open(t); await show({}); const press = async (id) => { await p.click(`[data-pick="${id}"]`); return p.evaluate(() => window.sent.at(-1).selectors); };
   assert.deepEqual(await press('1'), ['1-1', '3-1']); assert.deepEqual(await press('2'), ['2-1', '2-2', '3-1']); assert.deepEqual(await press('1-2'), ['1-2', '3-1']); assert.deepEqual(await press('2-2'), ['2-2', '3-1']);
 });
+const PARTS = ['#status', '#play', '#step', '[data-speed="1"]', '#openSettings', '#catalog', '#anomaly', '#openRecords'];
+const long = '長い文が続きます。'.repeat(60);
+const crowded = { ...base, catalog: [{ id: '1', title: 'いち', items: Array.from({ length: 60 }, (_, i) => ({ id: `1-${i + 1}`, title: `${i + 1}つ目 ${'長い題名'.repeat(6)}` })) }], choices: { ...base.choices, services: Array.from({ length: 8 }, (_, i) => ({ name: `s${i}`, modes: [{ value: 'a', label: `代替${long}` }] })) }, options: { target: 'x', services: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`s${i}`, 'a'])) } };
+test('中身の量や状態が変わっても、ボタンと区画の位置が動かず、それぞれの中でスクロールする', async (t) => {
+  const { p, show } = await open(t); const rects = () => p.evaluate((list) => list.map((q) => { const { x, y, width, height } = document.querySelector(q).getBoundingClientRect(); return [q, x, y, width, height].join(' '); }), PARTS);
+  const states = [
+    [{}, 'fixed-idle'], [{ phase: 'running', current }, 'fixed-running'], [{ phase: 'running', mode: 'pause', current: { ...current, title: long, operation: long, expect: long, detail: long, byHand: true } }, 'fixed-long'],
+    [{ ...crowded, phase: 'failed', current: { ...current, id: '1-40' }, notice: long, problem: { title: '期待した結果になりませんでした', message: long, hints: [long] } }, 'fixed-failed'],
+    [{ ...crowded, phase: 'finished', current, outcome: { text: '成功 1', none: false, notes: Array.from({ length: 30 }, (_, i) => ({ id: `1-${i}`, result: 'failed', message: long })) } }, 'fixed-finished'],
+  ];
+  for (const [width, height] of [[380, 900], [320, 600]]) {
+    await p.setViewportSize({ width, height }); await show({}); const first = await rects();
+    for (const [s, name] of states) {
+      await show(s, height === 900 ? name : `${name}-small`); assert.deepEqual(await rects(), first, `${name} ${width}x${height}`);
+      assert.deepEqual(await p.evaluate(() => [document.documentElement.scrollWidth <= innerWidth, document.documentElement.scrollHeight <= innerHeight]), [true, true], 'パネル全体は、はみ出さない');
+    }
+  }
+  const tops = await p.evaluate(() => ['status', 'controls', 'conditions', 'catalog', 'recording'].map((id) => document.getElementById(id).getBoundingClientRect().top)); assert.deepEqual(tops, tops.toSorted((a, b) => a - b), '決めた順に並ぶ');
+  await show(states[3][0]); assert.deepEqual(await p.evaluate(() => ['now', 'catalog'].map((id) => { const e = document.getElementById(id); return e.scrollHeight > e.clientHeight; })), [true, true]);
+  assert.ok(await p.isVisible('#failButtons')); await p.click('[data-cmd="retry"]'); assert.equal(await p.evaluate(() => window.sent.at(-1).type), 'retry');
+  const [a, b, play] = await Promise.all(['#anomaly', '#openRecords', '#play'].map((q) => p.locator(q).boundingBox())); assert.deepEqual([a.width, a.height, a.y], [b.width, b.height, b.y], '「異変！」は「記録の一覧」と同じ大きさ'); assert.ok(play.height > a.height);
+  assert.equal(await p.getAttribute('#step', 'aria-label'), 'コマ送り');
+});
+test('動いている行を見える位置に出す。一覧にポインターがある間は動かさない', async (t) => {
+  const { p, show } = await open(t); const at = (id) => ({ ...crowded, phase: 'running', current: { ...current, id } }); const top = () => p.evaluate(() => document.getElementById('catalog').scrollTop);
+  await show(at('1-1')); assert.equal(await top(), 0); await show(at('1-40')); const moved = await top(); assert.ok(moved > 0);
+  await p.hover('#catalog'); await show(at('1-60')); assert.equal(await top(), moved);
+});
+test('条件は値だけを出し、モーダルで変える。やめれば変わらず、実行中に変えたら、次からだと示す', async (t) => {
+  const { p, show } = await open(t); const s = { choices: { ...base.choices, target: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }], services: [{ name: 'pay', modes: [{ value: 'a', label: '代替' }, { value: 'b', label: '本物に近い' }] }] }, options: { target: 'x', services: { pay: 'a' } } };
+  const list = () => p.locator('#conditionList li').allTextContents(); await show(s); assert.deepEqual(await list(), ['実行先: X', '外部サービス: pay: 代替']); assert.equal(await p.locator('select').count(), 0);
+  for (const leave of [() => p.click('#cancelSettings'), () => p.keyboard.press('Escape')]) { await p.click('#openSettings'); await p.selectOption('#opt-target', 'y'); await leave(); assert.ok(await p.isHidden('#settings')); assert.deepEqual(await list(), ['実行先: X', '外部サービス: pay: 代替']); }
+  await show({ ...s, phase: 'running', current }); assert.ok(await p.isHidden('#later')); await p.click('#openSettings'); await p.selectOption('#opt-target', 'y'); await p.selectOption('#opt-service-pay', 'b'); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'settings.png') }); await p.click('#applySettings');
+  assert.deepEqual(await list(), ['実行先: Y', '外部サービス: pay: 本物に近い']); assert.ok(await p.isVisible('#later'));
+  await show({ ...s, phase: 'running', current }); assert.deepEqual(await list(), ['実行先: Y', '外部サービス: pay: 本物に近い'], '状態が届いても、選んだ条件を戻さない');
+  await p.click('[data-pick="3-1"]'); const { options } = await p.evaluate(() => window.sent.at(-1)); assert.deepEqual(options, { services: { pay: 'b' }, target: 'y' }); await show({ ...s, options, phase: 'running', current }); assert.ok(await p.isHidden('#later'));
+});
+test('記録・下書き・質問はモーダルで開き、知らせもその中に出す。Esc は閉じるボタンと同じ。下書きと質問は Esc で閉じない', async (t) => {
+  const { p, show } = await open(t); const last = () => p.evaluate(() => window.sent.at(-1)); const count = () => p.evaluate(() => window.sent.length);
+  const record = { id: 'r', dir: '.anomalyhunt/records/r', at: '2026-12-30T00:00:00.000Z', itemId: '1-2', stepIndex: 1, operation: '画面を触る', memo: '', screenshotUrl: null, noScreenshot: '伏せる値が見えていたため', saved: false };
+  const paused = { phase: 'running', mode: 'pause', current }; const records = Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, at: record.at, itemId: '1-2', title: '長い題名'.repeat(8) }));
+  await show(paused); assert.ok(await p.isHidden('#sheet')); await show({ ...paused, records, notice: '記録を削除しました' }, 'records'); assert.ok(await p.isVisible('#sheetNotice')); assert.ok(await p.isVisible('[data-cmd="closeRecords"]'));
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await p.keyboard.press('Escape'); assert.deepEqual(await last(), { type: 'closeRecords' }); assert.ok(await p.isVisible('#sheet'), '閉じるかは状態で決まる');
+  await show({ ...paused, record }, 'record'); assert.equal(await p.evaluate(() => document.activeElement.id), 'memo'); await p.fill('#memo', '書きかけ'); await p.keyboard.press('Escape'); assert.deepEqual(await last(), { type: 'closeRecord', memo: '書きかけ' });
+  await show({ ...paused, record, removing: records[0] }, 'removing'); assert.equal(await p.evaluate(() => document.activeElement.id), 'cancelRemove'); await p.keyboard.press('Escape'); assert.deepEqual(await last(), { type: 'cancelRemove' });
+  const n = await count(); await show({ ...paused, record, draft: { kind: 'issue', title: '件名', body: '本文', destination: 'o/r', notes: [], canSend: true } }, 'draft'); await p.keyboard.press('Escape'); await p.keyboard.press('Escape'); assert.equal(await count(), n); assert.ok(await p.isVisible('#draft'));
+  await show({ phase: 'preparing', current }); assert.ok(await p.isHidden('#sheet')); await show({ phase: 'preparing', current, asking: { id: 7, title: '作りますか？', message: long, yes: 'はい', no: 'いいえ' } }, 'asking');
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'answerNo'); await p.keyboard.press('Escape'); await p.keyboard.press('Escape'); assert.equal(await count(), n); await p.click('#answerNo'); assert.deepEqual(await last(), { type: 'answer', id: 7, yes: false });
+  await show({ phase: 'preparing', current }); assert.ok(await p.isHidden('#asking'));
+});

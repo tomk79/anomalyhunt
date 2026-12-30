@@ -4,7 +4,7 @@ const cmd = (type, more = {}) => api.send({ type, ...more });
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
 const RESULT = { passed: '○ 済み', failed: '× 失敗', skipped: '－ 対象外', stopped: '途中で終了' };
 const when = (at) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
-let state, builtOptions = '', recordDir, draftKey, recordsKey, removingId, askingKey;
+let state, picked, shownStatus, followed, recordDir, draftKey, recordsKey, removingId, askingKey;
 
 /** 記録を閉じて進む命令に添える、書きかけのメモ */
 const unsaved = () => state.record ? { memo: $('memo').value } : {};
@@ -22,21 +22,36 @@ $('remove').addEventListener('click', () => { $('remove').disabled = true; }); /
 for (const [id, yes] of [['answerYes', true], ['answerNo', false]]) $(id).addEventListener('click', () => { $('answerYes').disabled = $('answerNo').disabled = true; cmd('answer', { id: state.asking.id, yes }); }); // 二度押しで、次の質問に答えない
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });
 
-function chosen() {
+const start = (selectors) => cmd('start', { selectors, options: picked, ...unsaved() });
+
+/** 条件の欄。値は o から取ります */
+const fields = ({ choices }, o) => [
+  ...(choices.target.length ? [{ id: 'opt-target', label: '実行先', list: choices.target, value: o.target }] : [{ id: 'opt-view', label: '表示', list: choices.view, value: o.view }, { id: 'opt-app', label: 'アプリ', list: choices.app, value: o.app }]),
+  ...choices.services.map((x) => ({ id: `opt-service-${x.name}`, label: `外部サービス: ${x.name}`, list: x.modes, value: o.services[x.name] })),
+];
+/** パネルには、次に始めるときに使う条件だけを出す。いまの実行と違うときは、そう添える */
+function showConditions(s) {
+  const now = fields(s, picked);
+  $('conditionList').replaceChildren(...now.map((f) => el('li', {}, `${f.label}: `, el('b', { textContent: f.list.find((x) => x.value === f.value)?.label ?? '－' }))));
+  $('later').hidden = !(playing(s) || s.phase === 'failed') || fields(s, s.options).every((f, i) => f.value === now[i].value);
+}
+$('openSettings').addEventListener('click', () => {
+  $('options').replaceChildren(...fields(state, picked).map((f) => el('label', {}, f.label, Object.assign(el('select', { id: f.id }, ...f.list.map((o) => el('option', { value: o.value, textContent: o.label }))), { value: f.value }))));
+  $('settings').showModal();
+});
+$('cancelSettings').addEventListener('click', () => $('settings').close());
+$('applySettings').addEventListener('click', () => {
   const o = { services: {} };
   if (state.choices.target.length) o.target = $('opt-target').value; else { o.app = $('opt-app').value; o.view = $('opt-view').value; }
   for (const s of state.choices.services) o.services[s.name] = $(`opt-service-${s.name}`).value;
-  return o;
-}
-const start = (selectors) => cmd('start', { selectors, options: chosen(), ...unsaved() });
-
-function buildOptions(s) {
-  const key = JSON.stringify([s.choices, s.options]); if (key === builtOptions) return; builtOptions = key;
-  const pick = (id, label, list, value) => el('label', {}, label, Object.assign(el('select', { id }, ...list.map((o) => el('option', { value: o.value, textContent: o.label }))), { value }));
-  $('options').replaceChildren(
-    ...(s.choices.target.length ? [pick('opt-target', '実行先', s.choices.target, s.options.target)] : [pick('opt-view', '表示', s.choices.view, s.options.view), pick('opt-app', 'アプリ', s.choices.app, s.options.app)]),
-    ...s.choices.services.map((x) => pick(`opt-service-${x.name}`, `外部サービス: ${x.name}`, x.modes, s.options.services[x.name])));
-}
+  picked = o; $('settings').close(); showConditions(state);
+});
+/** 開くか閉じるかは状態で決まるので、ブラウザに勝手に閉じさせず、閉じるボタンを押したことにする。閉じるボタンに印のない画面（下書きと質問）は、誤って失わないように閉じない */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.isComposing) return; // 変換の取り消しでは閉じない
+  e.preventDefault(); if (!$('asking').open) [...document.querySelectorAll('dialog[open] [data-esc]')].find((b) => b.checkVisibility())?.click();
+});
+const toggle = (dialog, open) => { if (dialog.open !== open) if (open) dialog.showModal(); else dialog.close(); };
 /**
  * プレイリストのように、押した行から最後まで動かします。押した項目は manual でも動かし、後に続く manual は飛ばします。
  * カテゴリの行では、そのカテゴリの最初から続けます。項目がすべて manual のカテゴリは、名指ししたとみて動かします。続ける項目がなければ、カテゴリを渡して理由を出させます。
@@ -68,9 +83,9 @@ function buildRecords(list) {
 }
 let lastCatalog = '';
 api.onState((s) => {
-  state = s; const c = s.current; const active = playing(s);
+  state = s; picked ??= s.options; const c = s.current; const active = playing(s);
   document.body.dataset.phase = s.phase; document.body.dataset.mode = s.mode;
-  $('itemId').textContent = c?.id ?? '－'; $('itemTitle').textContent = c?.title ?? s.project;
+  $('itemId').textContent = c?.id ?? '－'; $('itemTitle').textContent = $('itemTitle').title = c?.title ?? s.project;
   $('progress').textContent = c ? `${s.progress.index} / ${s.progress.total} 項目` : '異変探しテスト';
   $('phase').textContent = s.asking ? 'あなたの答えを待っています' : s.phase === 'preparing' ? s.preparing : s.phase === 'failed' ? 'この画面で止めています' : s.phase === 'finished' ? '最後まで終わりました' : s.phase === 'aborted' ? '' : !active ? '「再生」で全件を始めます。下の一覧で選んだ行から始めることもできます' : s.mode === 'pause' ? '一時停止中。「再生」で続きから進みます' : c?.byHand ? 'あなたの操作を待っています' : s.mode === 'step' ? 'このステップの終わりで止まります' : '画面を眺めて、異変を探してください';
   $('operation').textContent = c?.operation ?? ''; $('expect').textContent = c?.expect ?? ''; $('detail').textContent = c?.detail ?? '';
@@ -82,19 +97,22 @@ api.onState((s) => {
     notes.replaceChildren(...done.notes.map((n) => el('li', { textContent: `${n.id}（${n.result === 'failed' ? '失敗' : '対象外'}）: ${n.message}` }))); notes.hidden = !done.notes.length;
   }
   $('step-info').hidden = !c?.operation; $('byHand').hidden = !(c?.byHand && active); $('opTitle').textContent = s.phase === 'finished' ? '最後の操作' : c?.byHand ? 'お願いする操作' : 'いまの操作';
-  $('problem').hidden = !s.problem || !!s.draft;
-  if (s.problem) { const [h, p, u] = $('problem').children; h.textContent = s.problem.title; p.textContent = s.problem.message; u.replaceChildren(...s.problem.hints.filter(Boolean).map((t) => el('li', { textContent: t }))); $('failButtons').hidden = s.phase !== 'failed'; }
-  $('asking').hidden = !s.asking;
+  $('problem').hidden = !s.problem; $('failButtons').hidden = !s.problem || s.phase !== 'failed';
+  if (s.problem) { const [h, p, u] = $('problem').children; h.textContent = s.problem.title; p.textContent = s.problem.message; u.replaceChildren(...s.problem.hints.filter(Boolean).map((t) => el('li', { textContent: t }))); }
+  toggle($('sheet'), !!(s.records || s.record || s.removing || s.draft)); toggle($('asking'), !!s.asking);
   const asked = s.asking ? JSON.stringify(s.asking) : undefined;
   // 誤って Enter で認めないように、「いいえ」から始める
   if (asked !== askingKey) { askingKey = asked; if (s.asking) { $('askingTitle').textContent = s.asking.title; $('askingText').textContent = s.asking.message; $('answerYes').textContent = s.asking.yes; $('answerNo').textContent = s.asking.no; $('answerYes').disabled = $('answerNo').disabled = false; $('answerNo').focus(); } }
-  $('notice').hidden = !s.notice; $('notice').textContent = s.notice ?? '';
-  const pausable = active && s.mode !== 'pause'; // 1ステップ送りの間も、押せば止まる
-  $('play').dataset.action = pausable ? 'pause' : 'play'; $('play').querySelector('.icon').textContent = pausable ? '❚❚' : '▶\uFE0E'; $('playLabel').textContent = pausable ? '一時停止' : '再生';
+  // モーダルを開いている間は、後ろの知らせが見えない
+  for (const id of ['notice', 'sheetNotice']) { $(id).hidden = !s.notice; $(id).textContent = s.notice ?? ''; }
+  // 前のステップで下まで読んでいても、変わった内容は始めから見せる
+  const status = JSON.stringify([c?.id, c?.stepIndex, c?.operation, s.phase, s.problem, s.notice]); if (status !== shownStatus) { shownStatus = status; $('now').scrollTop = 0; }
+  const pausable = active && s.mode !== 'pause'; // コマ送りの間も、押せば止まる
+  $('play').dataset.action = pausable ? 'pause' : 'play'; $('playLabel').textContent = pausable ? '一時停止' : '再生';
   $('play').title = pausable ? 'いまの操作の後で止める' : active ? '止めたところから続ける' : '全件を始める';
-  // 答える前に止めると、作った後も止まったままになる。失敗で止まっている間は、下の「やり直す」「次へ」で進める
+  // 答える前に止めると、作った後も止まったままになる。失敗で止まっている間は、「やり直す」「次へ」で進める
   $('play').disabled = !!s.asking || s.phase === 'failed'; $('step').disabled = !active || !!s.asking;
-  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted' || !!s.asking; $('anomaly').hidden = !!s.record; $('openRecords').hidden = !!(s.record || s.records);
+  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted' || !!s.asking;
   document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === s.speed)));
 
   $('records').hidden = !s.records || !!(s.record || s.draft || s.removing);
@@ -119,7 +137,8 @@ api.onState((s) => {
       $('send').disabled = !s.draft.canSend;
     }
   } else draftKey = undefined;
-  for (const id of ['now', 'controls', 'choose', 'anomaly']) if (s.draft) $(id).hidden = true; else if (id !== 'anomaly') $(id).hidden = false;
-  buildOptions(s);
+  showConditions(s);
   const key = JSON.stringify([s.catalog, c?.id]); if (key !== lastCatalog) { lastCatalog = key; buildCatalog(s); }
+  // 動いている行を見える位置に出す。行を選ぼうとしている間は、押し間違えないように動かさない
+  if (followed !== c?.id) { followed = c?.id; if (!$('catalog').matches(':hover')) document.querySelector('#catalog [aria-current]')?.scrollIntoView({ block: 'nearest' }); }
 });

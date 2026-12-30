@@ -5,7 +5,7 @@ export const SPEEDS = [0.5, 1, 2, 4] as const;
 export const MAX_SPEED = 100;
 export type GateMode = 'run' | 'pause' | 'step';
 
-/** 一時停止・1ステップ送り・速度を受け持ちます。人のための待ち時間は、すべてここを通します。 */
+/** 一時停止・コマ送り・速度を受け持ちます。人のための待ち時間は、すべてここを通します。 */
 export class Gate {
   mode: GateMode = 'run';
   speed = 1;

@@ -5,61 +5,83 @@
 <title>anomalyhunt</title>
 <link rel="stylesheet" href="panel.css">
 <body>
-<section id="now" aria-live="polite">
-  <div class="sign"><b id="itemId">－</b><span><small id="progress"></small><strong id="itemTitle"></strong></span></div>
-  <p id="phase"></p>
-  <div id="outcome" role="status" hidden><strong></strong><p></p><ul></ul></div>
-  <p id="byHand" role="status" hidden>ここは、あなたが操作してください。できたら、自動で先へ進みます。</p>
-  <dl id="step-info"><dt id="opTitle">いまの操作</dt><dd id="operation"></dd><dt>期待する結果</dt><dd id="expect"></dd></dl>
-  <p id="detail"></p>
+<!-- 並びと高さは、中身の量で変えない。ボタンの位置が動くと、必要なときに押せないため。あふれた分は、それぞれの中でスクロールする -->
+<section id="status" aria-label="状態">
+  <div class="sign" aria-live="polite"><b id="itemId">－</b><span><small id="progress"></small><strong id="itemTitle"></strong></span></div>
+  <div id="now" class="scroll">
+    <p id="phase" aria-live="polite"></p>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="problem" role="alert" hidden><h2></h2><p></p><ul></ul></section>
+    <div id="outcome" role="status" hidden><strong></strong><p></p><ul></ul></div>
+    <p id="byHand" role="status" hidden>ここは、あなたが操作してください。できたら、自動で先へ進みます。</p>
+    <dl id="step-info" aria-live="polite"><dt id="opTitle">いまの操作</dt><dd id="operation"></dd><dt>期待する結果</dt><dd id="expect"></dd></dl>
+    <p id="detail"></p>
+  </div>
+  <div class="row" id="failButtons" hidden><button data-cmd="retry">この項目をやり直す</button><button data-cmd="next">次の項目へ</button></div>
 </section>
-<section id="problem" role="alert" hidden><h2></h2><p></p><ul></ul><div class="row" id="failButtons"><button data-cmd="retry">この項目をやり直す</button><button data-cmd="next">次の項目へ</button></div></section>
-<section id="asking" role="alertdialog" aria-labelledby="askingTitle" aria-describedby="askingText" hidden>
-  <h2 id="askingTitle"></h2>
-  <p id="askingText"></p>
-  <div class="row"><button id="answerNo"></button><button id="answerYes" class="primary"></button></div>
-</section>
-<p id="notice" role="status" hidden></p>
-<button id="anomaly" data-cmd="anomaly">異変！</button>
-<section id="controls">
-  <div class="row"><button id="play" class="primary"><span class="icon" aria-hidden="true"></span><span id="playLabel"></span></button><button id="step" data-cmd="step">1ステップ送り</button></div>
+<section id="controls" aria-label="再生">
+  <div class="player">
+    <button id="play" class="primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path class="when-play" d="M6 3v18l15-9z"/><path class="when-pause" d="M5 3h5v18H5zM14 3h5v18h-5z"/></svg><span id="playLabel"></span></button>
+    <button id="step" data-cmd="step" aria-label="コマ送り" title="コマ送り（1ステップだけ進めて止める）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h4v18H3zM10 3v18l12-9z"/></svg></button>
+  </div>
   <div class="row speeds" role="group" aria-label="速度"><button data-speed="0.5">ゆっくり</button><button data-speed="1">ふつう</button><button data-speed="2">2倍</button><button data-speed="4">4倍</button></div>
-  <button id="openRecords" data-cmd="openRecords">記録の一覧</button>
 </section>
-<section id="records" aria-labelledby="recordsTitle" hidden>
-  <h2 id="recordsTitle">記録の一覧</h2>
-  <p id="noRecords">まだ記録はありません。</p>
-  <div id="recordList"></div>
-  <div class="row"><button data-cmd="closeRecords">一覧を閉じる</button></div>
+<section id="conditions" aria-labelledby="conditionsTitle">
+  <div class="scroll"><h2 id="conditionsTitle">条件<small id="later" hidden>（次に始めるときから）</small></h2><ul id="conditionList"></ul></div>
+  <button id="openSettings">変更…</button>
 </section>
-<section id="removing" role="alertdialog" aria-labelledby="removingTitle" aria-describedby="removingText removingOthers" hidden>
-  <h2 id="removingTitle">この記録を削除しますか？</h2>
-  <p id="removingName"></p>
-  <p id="removingText">画面の画像、メモ、report.md など、記録のフォルダの中身がすべて消えます。元には戻せません。</p>
-  <p id="removingOthers"></p>
-  <div class="row"><button id="cancelRemove" data-cmd="cancelRemove">やめる</button><button id="remove" class="danger" data-cmd="remove">削除する</button></div>
-</section>
-<section id="record" hidden>
-  <h2>異変の記録</h2>
-  <img id="shot" alt="押した瞬間の画面"><p id="recordInfo"></p>
-  <label>気づいたこと<textarea id="memo" rows="4" placeholder="例：一覧が一瞬消えて、また出た"></textarea></label>
-  <p id="saved"></p>
-  <div class="row"><button id="save">メモを保存</button><button data-close>閉じる</button><button id="removeRecord">削除…</button></div>
-  <div class="row"><button id="toIssue">Issue の下書きを作る</button><button id="toAgent">修正の依頼文を作る</button></div>
-</section>
-<section id="draft" hidden>
-  <h2>送る前の確認</h2>
-  <p>まだ何も送っていません。内容を読み、必要なら直してください。</p>
-  <p>送り先: <b id="destination"></b></p>
-  <ul id="draftNotes"></ul>
-  <label id="titleLabel">件名<input id="draftTitle"></label>
-  <label>本文<textarea id="draftBody" rows="22"></textarea></label>
-  <div class="row"><button data-cmd="cancelDraft">やめる</button><button id="send" class="primary"></button></div>
-</section>
-<section id="choose">
-  <div id="options"></div>
-  <div id="catalog"></div>
-</section>
+<section id="catalog" class="scroll" aria-label="プレイリスト"></section>
+<div class="row" id="recording"><button id="anomaly" data-cmd="anomaly">異変！</button><button id="openRecords" data-cmd="openRecords">記録の一覧</button></div>
+
+<dialog id="settings" aria-labelledby="settingsTitle">
+  <h2 id="settingsTitle">条件の変更</h2>
+  <p>変えた条件は、次に始めるときから使います。</p>
+  <div id="options" class="scroll"></div>
+  <div class="row"><button id="cancelSettings" data-esc>やめる</button><button id="applySettings" class="primary">決定</button></div>
+</dialog>
+<dialog id="sheet" aria-label="記録">
+  <p id="sheetNotice" class="notice" role="status" hidden></p>
+  <section id="records" aria-labelledby="recordsTitle" hidden>
+    <h2 id="recordsTitle">記録の一覧</h2>
+    <div class="scroll"><p id="noRecords">まだ記録はありません。</p><div id="recordList"></div></div>
+    <div class="row"><button data-cmd="closeRecords" data-esc>一覧を閉じる</button></div>
+  </section>
+  <section id="removing" role="alertdialog" aria-labelledby="removingTitle" aria-describedby="removingText removingOthers" hidden>
+    <h2 id="removingTitle">この記録を削除しますか？</h2>
+    <div class="scroll">
+      <p id="removingName"></p>
+      <p id="removingText">画面の画像、メモ、report.md など、記録のフォルダの中身がすべて消えます。元には戻せません。</p>
+      <p id="removingOthers"></p>
+    </div>
+    <div class="row"><button id="cancelRemove" data-cmd="cancelRemove" data-esc>やめる</button><button id="remove" class="danger" data-cmd="remove">削除する</button></div>
+  </section>
+  <section id="record" aria-labelledby="recordTitle" hidden>
+    <h2 id="recordTitle">異変の記録</h2>
+    <div class="scroll">
+      <img id="shot" alt="押した瞬間の画面"><p id="recordInfo"></p>
+      <label>気づいたこと<textarea id="memo" rows="4" placeholder="例：一覧が一瞬消えて、また出た"></textarea></label>
+      <p id="saved"></p>
+    </div>
+    <div class="row"><button id="save">メモを保存</button><button data-close data-esc>閉じる</button><button id="removeRecord">削除…</button></div>
+    <div class="row"><button id="toIssue">Issue の下書きを作る</button><button id="toAgent">修正の依頼文を作る</button></div>
+  </section>
+  <section id="draft" aria-labelledby="draftHeading" hidden>
+    <h2 id="draftHeading">送る前の確認</h2>
+    <div class="scroll">
+      <p>まだ何も送っていません。内容を読み、必要なら直してください。</p>
+      <p>送り先: <b id="destination"></b></p>
+      <ul id="draftNotes"></ul>
+      <label id="titleLabel">件名<input id="draftTitle"></label>
+      <label>本文<textarea id="draftBody" rows="22"></textarea></label>
+    </div>
+    <div class="row"><button data-cmd="cancelDraft">やめる</button><button id="send" class="primary"></button></div>
+  </section>
+</dialog>
+<dialog id="asking" role="alertdialog" aria-labelledby="askingTitle" aria-describedby="askingText">
+  <h2 id="askingTitle"></h2>
+  <div class="scroll"><p id="askingText"></p></div>
+  <div class="row"><button id="answerNo"></button><button id="answerYes" class="primary"></button></div>
+</dialog>
 <script src="panel.js"></script>
 </body>
 </html>

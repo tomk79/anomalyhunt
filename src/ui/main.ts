@@ -18,7 +18,7 @@ async function start() {
   const web = { preload: asset('preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false };
 
   // type: 'panel' は、押しても製品のアプリを背面に回さない
-  const panel = new BrowserWindow({ ...home, type: 'panel', title: 'anomalyhunt', minWidth: 320, minHeight: 480, fullscreenable: false, minimizable: false, acceptFirstMouse: true, backgroundColor: '#f7f7f4', show: false, webPreferences: web });
+  const panel = new BrowserWindow({ ...home, type: 'panel', title: 'anomalyhunt', minWidth: 320, minHeight: 600, fullscreenable: false, minimizable: false, acceptFirstMouse: true, backgroundColor: '#f7f7f4', show: false, webPreferences: web });
   const frame = new BrowserWindow({ x: 0, y: 0, width: 10, height: 10, type: 'panel', transparent: true, frame: false, hasShadow: false, resizable: false, focusable: false, roundedCorners: false, enableLargerThanScreen: true, show: false, webPreferences: { ...web, preload: undefined } });
   for (const w of [panel, frame]) {
     w.setAlwaysOnTop(true, 'screen-saver', w === panel ? 1 : 0);

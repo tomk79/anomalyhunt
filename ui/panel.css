@@ -1,30 +1,41 @@
 :root{--ink:#161616;--sub:#5b5b57;--line:#d9d8d2;--bg:#f7f7f4;--yellow:#ffd400;--red:#b3261e;color:var(--ink);background:var(--bg);font:14px/1.6 -apple-system,"Hiragino Sans",sans-serif}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;padding:12px;display:flex;flex-direction:column;gap:12px}
+/* 各区画の高さは、ウィンドウの大きさだけで決まる。中身の量では変えない */
+body{margin:0;padding:12px;height:100vh;overflow:hidden;display:grid;gap:10px;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,5fr) auto 92px minmax(0,4fr) 40px}
 p,h2,dl,dd,ul{margin:0}h2{font-size:15px}ul{padding-left:1.2em}
-.sign{display:flex;gap:12px;align-items:center;background:var(--yellow);border-radius:6px;padding:10px 14px}
+/* macOS の既定では、動かすまでスクロールバーが見えない。続きがあると分かるように、いつも出す */
+.scroll{min-height:0;overflow-y:auto;scrollbar-gutter:stable;overflow-wrap:anywhere}
+.scroll::-webkit-scrollbar{width:10px}.scroll::-webkit-scrollbar-thumb{background:#a3a29b;border:2px solid transparent;border-radius:5px;background-clip:padding-box}.scroll::-webkit-scrollbar-thumb:hover{background-color:#6f6e68}
+#status{display:flex;flex-direction:column;gap:8px;min-height:0}#now{flex:1;display:flex;flex-direction:column;gap:8px}#now>*{flex:none}
+.sign{flex:none;display:flex;gap:12px;align-items:center;height:72px;background:var(--yellow);border-radius:6px;padding:0 14px}
 .sign b{font-size:38px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
-.sign span{display:flex;flex-direction:column;min-width:0}.sign small{font-size:12px}
-#phase{margin-top:8px;font-weight:600;min-height:1.6em}
-#byHand{margin-top:8px;border:3px solid #1a5fd0;border-radius:6px;background:#eaf1fd;padding:10px;font-size:16px;font-weight:700}
-#outcome{margin-top:8px;border:3px solid #1f7a3d;border-radius:6px;background:#eaf6ee;padding:10px;display:grid;gap:4px;overflow-wrap:anywhere}#outcome strong{font-size:18px;line-height:1.5}#outcome li{white-space:pre-line}#outcome[data-result=bad]{border-color:var(--red);background:#fdf0ef}
-dl{display:grid;gap:2px;margin-top:4px}dt{font-size:12px;color:var(--sub)}dd{font-size:18px;line-height:1.5;font-weight:600;min-height:3em;margin-bottom:6px;overflow-wrap:anywhere}
+.sign span{display:flex;flex-direction:column;min-width:0}.sign small{font-size:12px;line-height:1.4}.sign strong{line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+#phase{font-weight:600;min-height:1.6em}
+#byHand{border:3px solid #1a5fd0;border-radius:6px;background:#eaf1fd;padding:10px;font-size:16px;font-weight:700}
+#outcome{border:3px solid #1f7a3d;border-radius:6px;background:#eaf6ee;padding:10px;display:grid;gap:4px;overflow-wrap:anywhere}#outcome strong{font-size:18px;line-height:1.5}#outcome li{white-space:pre-line}#outcome[data-result=bad]{border-color:var(--red);background:#fdf0ef}
+dl{display:grid;gap:2px}dt{font-size:12px;color:var(--sub)}dd{font-size:18px;line-height:1.5;font-weight:600;min-height:3em;margin-bottom:6px;overflow-wrap:anywhere}
 #detail,#recordInfo,#saved{font-size:12px;color:var(--sub);min-height:1.6em;overflow-wrap:anywhere}
 button,select,input,textarea{font:inherit;color:inherit;border:1px solid #8d8c86;border-radius:6px;background:#fff;padding:7px 10px}
 button{white-space:nowrap;cursor:pointer;font-weight:600;min-height:36px}button:hover:not(:disabled){background:#efeee8}button:disabled{opacity:.4;cursor:default}
 button.primary,button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}button.primary:hover:not(:disabled){background:#3a3a38}
-:focus-visible{outline:3px solid #1a5fd0;outline-offset:2px}
-.row{display:flex;gap:8px}.row>*{flex:1 1 auto}.speeds>*,.row>.primary{flex-basis:0}#controls{display:grid;gap:8px}.speeds button{padding:4px}
-#anomaly{font-size:24px;min-height:64px;background:var(--red);border-color:var(--red);color:#fff}#anomaly:hover:not(:disabled){background:#8f1d17}
-#problem{border:2px solid var(--red);border-radius:6px;padding:12px;display:grid;gap:8px;background:#fff;white-space:pre-line;overflow-wrap:anywhere}#problem h2{color:var(--red)}
-#notice{border:1px solid var(--line);background:#fff;border-radius:6px;padding:10px;white-space:pre-line;overflow-wrap:anywhere;user-select:text}
-#record,#draft,#records,#removing,#asking{border:2px solid var(--ink);border-radius:6px;padding:12px;background:#fff;display:grid;gap:10px}
-#shot{max-width:100%;max-height:220px;border:1px solid var(--line);justify-self:center}
-#records p,#removing p,#asking p{overflow-wrap:anywhere}#asking p{white-space:pre-line;user-select:text}#removing{border-color:var(--red)}#removingName{font-weight:600}button.danger{background:var(--red);border-color:var(--red);color:#fff}button.danger:hover:not(:disabled){background:#8f1d17}
-#recordList{display:grid;gap:6px;max-height:50vh;overflow-y:auto}#recordList .entry{display:flex;gap:6px;align-items:stretch}#recordList .open{flex:1;min-width:0;white-space:normal;text-align:left;font-weight:400;display:grid;overflow-wrap:anywhere}#recordList small{color:var(--sub);font-size:12px}
+:focus-visible{outline:3px solid #1a5fd0;outline-offset:2px}.scroll :focus-visible,.scroll:focus-visible{outline-offset:-3px}
+.row{display:flex;gap:8px;flex:none}.row>*{flex:1 1 auto}.speeds>*,.row>.primary,#recording>*{flex-basis:0}.speeds button{padding:4px}
+/* 幅は文字の長さで変えない。「再生」と「一時停止」が入れ替わっても、コマ送りの位置を動かさないため */
+#controls{display:grid;gap:8px}.player{display:grid;gap:8px;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.player button{height:68px;display:flex;align-items:center;justify-content:center;gap:10px;font-size:20px}
+.icon{width:26px;height:26px;fill:currentColor;flex:none}#play[data-action=play] .when-pause,#play[data-action=pause] .when-play{display:none}
+#conditions{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:6px;background:#fff;padding:4px 8px 4px 10px;min-height:0}#conditions .scroll{flex:1;align-self:stretch}#conditions h2,#conditions ul{font-size:13px;line-height:20px}#conditions small{font-weight:400;color:var(--sub)}#conditions ul{list-style:none;padding:0}#conditions b{font-weight:600}
+#catalog{border:1px solid var(--line);border-radius:6px;padding:8px 2px 0 8px}
+#anomaly{background:var(--red);border-color:var(--red);color:#fff}#anomaly:hover:not(:disabled){background:#8f1d17}
+#problem{border:2px solid var(--red);border-radius:6px;padding:12px;display:grid;gap:8px;background:#fff;white-space:pre-line;overflow-wrap:anywhere}#problem h2{color:var(--red)}#problem ul:empty{display:none}
+.notice{border:1px solid var(--line);background:#fff;border-radius:6px;padding:10px;white-space:pre-line;overflow-wrap:anywhere;user-select:text}#sheetNotice{flex:none;max-height:30%;overflow-y:auto;background:var(--bg)}
+dialog{color:inherit;border:2px solid var(--ink);border-radius:8px;padding:12px;background:#fff;width:calc(100% - 24px);max-width:none;max-height:calc(100% - 24px)}dialog[open]{display:flex;flex-direction:column;gap:10px}dialog:focus-visible{outline:none}dialog::backdrop{background:#0008}
+/* 記録のモーダルは、いつも同じ大きさにして、下のボタンの位置を動かさない */
+#sheet{height:calc(100% - 24px)}#sheet>section{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}#sheet section>.scroll{flex:1;display:flex;flex-direction:column;gap:10px}#sheet section>.scroll>*{flex:none}
+#shot{max-width:100%;max-height:220px;border:1px solid var(--line);align-self:center}
+#asking p{white-space:pre-line;user-select:text}#removingName{font-weight:600}button.danger{background:var(--red);border-color:var(--red);color:#fff}button.danger:hover:not(:disabled){background:#8f1d17}
+#recordList{display:grid;gap:6px}#recordList .entry{display:flex;gap:6px;align-items:stretch}#recordList .open{flex:1;min-width:0;white-space:normal;text-align:left;font-weight:400;display:grid;overflow-wrap:anywhere}#recordList small{color:var(--sub);font-size:12px}
 label{display:grid;gap:4px;font-size:12px;color:var(--sub)}label>*{color:var(--ink);font-size:14px;width:100%}textarea{resize:vertical;line-height:1.5}
-#choose{display:grid;gap:10px;border-top:1px solid var(--line);padding-top:12px}#options{display:grid;gap:8px}
+#options{display:grid;gap:10px}
 .cat{display:grid;gap:2px;margin-bottom:10px}.pick{white-space:normal;display:flex;gap:8px;width:100%;text-align:left;border-color:transparent;background:none;font-weight:400;min-height:32px;padding:4px 8px}
 .pick.head{font-weight:700;border-color:var(--line);background:#fff}.pick i{font-style:normal;margin-left:auto;white-space:nowrap;font-size:12px}.pick span:first-child{min-width:2.4em;font-variant-numeric:tabular-nums}
 .pick[aria-current=true]{background:var(--yellow)}.failed i{color:var(--red);font-weight:700}
-#play{display:flex;align-items:center;justify-content:center;gap:6px;flex-grow:2}#play .icon{display:inline-block;width:1.2em;text-align:center;font-size:12px;letter-spacing:-1px}
