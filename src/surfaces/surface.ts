@@ -102,7 +102,7 @@ export interface Surface {
   clearFocused(found?: Found, next?: string): Promise<void>;
   type(text: string): Promise<void>;
   /** picker の欄に、押さずに、値をまとめて入れます（押すと、つまみが動いたり、選ぶ画面が開いたりする）。'ok' のほかは、元のまま */
-  setPicker?(target: SurfaceTarget, text: string): Promise<'ok' | 'missing' | 'readonly' | 'invalid'>;
+  setPicker?(target: SurfaceTarget, text: string): Promise<'ok' | 'missing' | 'disabled' | 'readonly' | 'invalid'>;
   setColorScheme?(scheme: 'light' | 'dark'): Promise<void>;
   select(target: SurfaceTarget, optionLabel: string, step?: Step): Promise<void>;
   /** 伏せる値のどれかが、画面に見えているか */

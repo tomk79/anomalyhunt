@@ -46,7 +46,7 @@ export function assertRunnable(items: Item[], to: Destination, headless = false)
   const kind = to.target?.kind ?? (to.view === 'ios' ? 'safari-ios' : 'chrome'); const skip = `実行先「${to.name}」で動かさないなら、項目の skipOn に '${to.name}' を書いてください`;
   if (headless && kind === 'mac-app') throw new AbortError(`画面を出さない実行（--headless）は、mac-app では使えません。本物のマウスで、画面に出ているウィンドウを押すためです（選んだ実行先: ${to.title}）`);
   for (const it of items) {
-    if (it.skipOn.includes(to.name) || it.skipOn.includes(to.view)) continue;
+    if (it.skipOn.includes(to.name) || it.skipOn.includes(to.view) || (it.attended && headless)) continue;
     const no = (why: string) => new AbortError(`項目 ${it.id} ${why}`, [skip]); const all = [it, ...Object.values(it.instances ?? {})];
     if (it.instances && !['chrome', 'electron', 'mac-app'].includes(kind)) throw no('の instances は、chrome・electron・mac-app だけで使えます');
     if (all.some((x) => x.browser) && kind !== 'chrome') throw no('の browser は、Chrome だけで使えます');

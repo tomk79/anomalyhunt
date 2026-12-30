@@ -186,7 +186,7 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     return true;
   }
   if (op === 'setPicker') {
-    const a: any = found[0] && fieldOf(found[0]); if (!a || a.tagName !== 'INPUT' || !PICKERS.includes(a.type)) return 'missing'; if (a.readOnly) return 'readonly';
+    const a: any = found[0] && fieldOf(found[0]); if (!a || a.tagName !== 'INPUT' || !PICKERS.includes(a.type)) return 'missing'; if (a.matches(':disabled') || a.getAttribute('aria-disabled') === 'true') return 'disabled'; if (a.readOnly) return 'readonly';
     const was = a.value, set = (v: string) => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(a), 'value')?.set?.call(a, v); set(arg);
     // 受け付けない書き方は、空や既定の値に直される。製品に知らせる前に、元へ戻す
     if (!(a.type === 'range' ? arg !== '' && Number(a.value) === Number(arg) : a.type === 'color' ? a.value === arg.toLowerCase() : arg === '' || a.value !== '')) { set(was); return 'invalid'; }

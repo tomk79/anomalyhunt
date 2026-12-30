@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { watchMenu } from '../../dist/surfaces/electron.js';
+import { ElectronSurface, loaded, watchMenu } from '../../dist/surfaces/electron.js';
 import { drive, FakeSurface } from '../helper.mjs';
 
 /** 押したあとに、欄を見失う画面 */
@@ -18,9 +18,34 @@ test('伏せる値でないと書いても、パスワード欄では伏せる',
 });
 test('メニューで選んだことが、アプリに届いたかを見分ける', async () => {
   const clicked = []; const make = () => { const items = [{ label: 'x' }, { label: '編集', submenu: { items: [{ label: '&数える…', click: (...a) => { clicked.push(a); } }, { label: '拡大', role: 'zoomin', click() {} }] } }]; return { items }; };
-  let menu = make(); const Menu = { getApplicationMenu: () => menu }; const count = () => menu.items[1].submenu.items[0]; const state = () => globalThis.anomalyhuntMenu;
-  const was = count().click; assert.equal(watchMenu({ Menu }, ['編集', '数える']), true); count().click('a', 'b'); assert.equal(await state().heard, true); assert.deepEqual(clicked, [['a', 'b']]); assert.equal(count().click, was, '元に戻す'); assert.equal(state().off(), false);
-  watchMenu({ Menu }, ['編集', '数える']); assert.equal(state().off(), true, '選ばれていない'); assert.equal(await state().heard, false); assert.equal(count().click, was);
-  watchMenu({ Menu }, ['編集', '数える']); menu = make(); assert.equal(state().off(), false, 'メニューを作り直したら、届かなかったとは言えない');
+  let menu = make(); const put = (m) => { menu = m; }, Menu = { getApplicationMenu: () => menu, setApplicationMenu: put }; const count = () => menu.items[1].submenu.items[0]; const state = () => globalThis.anomalyhuntMenu;
+  const was = count().click; assert.equal(watchMenu({ Menu }, ['編集', '数える']), true); count().click('a', 'b'); assert.equal(await state().heard, true); assert.deepEqual(clicked, [['a', 'b']]); assert.equal(count().click, was, '元に戻す'); assert.equal(Menu.setApplicationMenu, put); assert.equal(state().off(), true, '届いた');
+  watchMenu({ Menu }, ['編集', '数える']); assert.equal(state().off(), false, '選ばれていない'); assert.equal(await state().heard, false); assert.equal(count().click, was); assert.equal(Menu.setApplicationMenu, put);
+  for (const which of ['前', '後']) {
+    clicked.length = 0; watchMenu({ Menu }, ['編集', '数える']); const old = count(), next = make(); Menu.setApplicationMenu(next); assert.equal(menu, next); (which === '前' ? old : count()).click(which);
+    assert.equal(await state().heard, true, `作り直したときに、${which}の項目が選ばれても分かる`); assert.deepEqual(clicked, [[which]]); assert.equal(Menu.setApplicationMenu, put); assert.equal(old.click.name, 'click'); assert.equal(count().click.name, 'click');
+  }
+  watchMenu({ Menu }, ['編集', '数える']); Menu.setApplicationMenu(make()); assert.equal(state().off(), false, '作り直した後も、選ばれなければ、届いていない');
   assert.equal(watchMenu({ Menu }, ['編集', '拡大']), false, 'OS が処理するものは見張れない'); assert.equal(watchMenu({ Menu }, ['編集', 'ない']), false); menu = null; assert.equal(watchMenu({ Menu }, ['編集', '数える']), false); delete globalThis.anomalyhuntMenu;
+});
+test('メニューで選んだことが届かないときも、届いたかを確かめられないときも、理由を示して失敗にする', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  /** answer は、見張りをやめるときの、アプリの答え。何も書かなければ、答えない */
+  const menu = async (answer, click) => {
+    const never = new Promise(() => {}), items = [{ label: '編集', submenu: { items: [{ label: '数える', click() {} }] } }], Menu = { getApplicationMenu: () => ({ items }), setApplicationMenu() {} };
+    const app = { evaluate: async (f, arg) => { if (f === watchMenu) return f({ Menu }, arg); return /off/.test(String(f)) ? answer ?? never : f(); } };
+    const s = Object.assign(new ElectronSurface({}, 'x', '.'), { app, proc: { exitCode: null, signalCode: null }, options: {}, helper: { menu: async () => { if (click) items[0].submenu.items[0].click(); } }, dialogs: async () => [] });
+    let over = false; const r = s.menu(['編集', '数える']).then(() => '届いた', (e) => e.message).finally(() => { over = true; });
+    for (let i = 0; i < 1000 && !over; i++) { t.mock.timers.tick(50); await new Promise((x) => setImmediate(x)); } return r;
+  };
+  assert.equal(await menu(undefined, true), '届いた'); assert.match(await menu(false), /届きませんでした/); assert.equal(await menu(true), '届いた', '重い処理の後に答えた'); assert.match(await menu(), /確かめられません（アプリが答えません）/); delete globalThis.anomalyhuntMenu;
+});
+test('別のアプリの t.check の間は、記録に残す画面も、そのアプリにする', async () => {
+  const other = new FakeSurface(), d = drive(new FakeSurface(), { instances: { 相手: { surface: other, url: '' } } });
+  await d.step(async () => { await d.t.tap('押す'); await d.t.app('相手').check('よい', () => d.active() === other); assert.equal(d.active(), other); await d.t.check('よい', () => true); assert.equal(d.active(), other, 't.check では変えない'); });
+});
+test('読み終わった知らせが来なくても、ページに尋ねて先へ進む。読み終わらなければ、待ち続ける', async () => {
+  const page = (o) => ({ waitForLoadState: () => new Promise(() => {}), evaluate: async () => true, isClosed: () => false, ...o }), late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('時間切れ')), ms));
+  await loaded(page()); await loaded(page({ waitForLoadState: async () => {}, evaluate: () => assert.fail('尋ねない') }));
+  await assert.rejects(loaded(page({ evaluate: async () => false, waitForLoadState: () => late(1800) })), /時間切れ/); await loaded(page({ isClosed: () => true, waitForLoadState: () => late(10) }));
 });

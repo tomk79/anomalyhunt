@@ -170,7 +170,8 @@ export function createContext(o: ContextOptions): RunningContext {
         const found = await point(t, (x) => { if (x.secret || secretTargets.has(JSON.stringify(t))) hideOld(x); });
         if (found.picker && surface.setPicker) {
           const d = describeTarget(t), hidden = secretTargets.has(JSON.stringify(t)); hooks.onOperation(mask(told(hidden ? `${d}に入力する（値は伏せています）` : `${d}に「${text}」と入力する`)), true);
-          const r = await surface.setPicker(t, text); if (r !== 'ok') throw new CheckError(r === 'invalid' ? `${d}に、その値は入れられません（書き方: ${PICKERS[found.picker] ?? found.picker}）` : r === 'readonly' ? `${d}は、書き換えられない欄です` : `${d}が見つかりません`);
+          // ラベルを指していると、欄が無効なことは、ここで初めて分かる
+          const r = await until(async () => { const value = await surface.setPicker!(t, text); return value === 'disabled' ? { ok: false, why: `${d}が無効になっています` } : { ok: true, value }; }); if (r !== 'ok') throw new CheckError(r === 'invalid' ? `${d}に、その値は入れられません（書き方: ${PICKERS[found.picker] ?? found.picker}）` : r === 'readonly' ? `${d}は、書き換えられない欄です` : `${d}が見つかりません`);
           focusSecret = hidden; onSecret = false; await gate.sleep(KEY_MS); return;
         }
         const before = await tapOn(t, found);
@@ -274,7 +275,7 @@ export function createContext(o: ContextOptions): RunningContext {
     seeDisabled: (target, options) => judgeOne('t.seeDisabled', target, (f, d) => f.disabled ? undefined : `${d}が無効になっていません`, options),
     seeCount: (target, count, options) => { const t = normalize(target); return judge('t.seeCount', async () => { const n = (await surface.find(t)).length; return n === count ? undefined : `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です`; }, options); },
     async check(description, test, options) {
-      needStep('t.check');
+      needStep('t.check'); if (raw !== o.surface) active = raw; // t.check は、ほかのアプリの確認にも使うので、手前の画面を変えない
       const probe = async () => { checking++; try { return await test(); } finally { checking--; } }, what = told(`「${description}」`);
       await until(async () => { try { return await probe() === true ? { ok: true, value: undefined } : { ok: false, why: `${what}を満たしません` }; } catch (e) { if (e instanceof StopError || e instanceof SkipError) throw e; return { ok: false, why: `${what}を満たしません（${messageOf(e)}）` }; } }, { ...options, noAnswer: `${what}の判定から、答えが返ってきません` });
     },

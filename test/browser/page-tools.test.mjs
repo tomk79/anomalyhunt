@@ -7,7 +7,7 @@ import { browserStorage, category, item } from '../../dist/index.js';
 import { fakeUi, freePort, makeSession, tempDir } from '../helper.mjs';
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>道具</title>
-<label>日付<input type="date" id="d"></label><label>日時<input type="datetime-local" id="dt"></label><label>時刻<input type="time" id="tm"></label><label>色<input type="color" id="c"></label><label>大きさ<input type="range" min="0" max="10" id="r"></label><label>名前<input id="n"></label><label>音量<input type="range" id="v"><input type="number" id="vn" aria-label="音量の数"></label><label>固定<input type="date" id="ro" readonly value="2026-01-01"></label><label>合言葉<input type="password" id="p"></label>
+<label>日付<input type="date" id="d"></label><label>日時<input type="datetime-local" id="dt"></label><label>時刻<input type="time" id="tm"></label><label>色<input type="color" id="c"></label><label>大きさ<input type="range" min="0" max="10" id="r"></label><label>名前<input id="n"></label><label>音量<input type="range" id="v"><input type="number" id="vn" aria-label="音量の数"></label><label>固定<input type="date" id="ro" readonly value="2026-01-01"></label><label>使えない日<input type="date" id="no" disabled value="2026-01-01"></label><fieldset disabled><label>使えない色<input type="color" id="nc" value="#112233"></label></fieldset><label>合言葉<input type="password" id="p"></label>
 <header>全体の見出し</header><main><article><header>記事の中の見出し</header>牛乳を買う</article><section aria-label="今日">パン</section></main><aside>補足です</aside>
 <p id="log"></p><p id="scheme"></p><p id="given"></p><x-box></x-box>
 <button onclick="fetch('/ask').then(r=>r.arrayBuffer()).then(b=>{log.textContent='届いた '+[...new Uint8Array(b)].join()})">尋ねる</button>
@@ -28,6 +28,7 @@ test('日付や色の欄には、値をまとめて入れる。書き方が違�
   await hunt(t, {}, async (c) => {
     for (const [label, id, value, got = value] of [['日付', 'd', '2026-12-28'], ['日時', 'dt', '2026-12-28T09:30'], ['時刻', 'tm', '09:30'], ['色', 'c', '#FF8800', '#ff8800'], ['大きさ', 'r', '7']]) { await c.fill({ label }, value); await c.seeValue({ label }, got); await c.see(`${id}=${got}`); }
     await c.evaluate('記録を空にする', () => { window.heard = []; }); await assert.rejects(c.fill({ label: '日付' }, '12月28日'), /書き方: 2026-12-28/); await assert.rejects(c.fill({ label: '色' }, '赤'), /書き方: #ff8800/); await assert.rejects(c.fill({ label: '大きさ' }, '99'), /選べる範囲/); await assert.rejects(c.fill({ label: '固定' }, '2026-12-28'), /書き換えられない/);
+    await assert.rejects(c.fill('使えない日', '2026-12-28'), /「使えない日」が無効になっています/); await assert.rejects(c.fill('使えない色', '#445566'), /「使えない色」が無効になっています/); await c.seeValue({ label: '使えない日' }, '2026-01-01'); await c.seeValue({ label: '使えない色' }, '#112233');
     await c.seeValue({ label: '日付' }, '2026-12-28'); await c.seeValue({ label: '色' }, '#ff8800'); await c.seeValue({ label: '大きさ' }, '7'); await c.seeValue({ label: '固定' }, '2026-01-01'); assert.deepEqual(await c.evaluate('記録を読む', () => window.heard), []); await c.fill({ label: '日付' }, ''); await c.seeValue({ label: '日付' }, ''); await c.fill({ label: '音量の数' }, '30'); await c.seeValue({ label: '音量の数' }, '30');
   });
 });

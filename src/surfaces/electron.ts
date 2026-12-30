@@ -34,6 +34,8 @@ export async function electronBinary(dir: string, given?: string): Promise<strin
 const WINDOW_MS = 1000;
 /** 選んだことがアプリに届くのを待つ時間。ふつうは 0.4 秒ほどで届く */
 const MENU_MS = 3000;
+/** 選んだことで重い処理が始まると、アプリはしばらく答えない。それを待つ時間 */
+const MENU_BUSY_MS = 10_000;
 /** 届いたかを確かめられない項目を選んだ後に、アプリに尋ねるのを控える時間 */
 const MENU_GAP_MS = 600;
 /**
@@ -45,17 +47,30 @@ export function watchMenu({ Menu }: Pick<typeof Electron.CrossProcessExports, 'M
   // ソースから起動すると、アプリ名のメニューは「Electron」と出て、アプリの中での名前と違う
   const find = () => { let list = Menu.getApplicationMenu()?.items, hit: any; for (const [depth, name] of names.entries()) { hit = list?.find((i) => i.visible !== false && plain(i.label) === plain(name)) ?? (!depth && plain(name) === 'Electron' ? list?.[0] : undefined); list = hit?.submenu?.items; } return hit; };
   // role の付いた項目は、OS が直接処理するものがあり、アプリには届かない
-  const item = find(); if (!item || item.role || item.submenu || typeof item.click !== 'function') return false;
-  const was = item.click; let tell!: (heard: boolean) => void; const heard = new Promise<boolean>((r) => { tell = r; });
-  const mine = (...a: unknown[]) => { item.click = was; tell(true); return was.apply(item, a); }; item.click = mine;
-  // やめたとき、まだ選ばれておらず、アプリがメニューを作り直してもいなければ true
-  (globalThis as any).anomalyhuntMenu = { heard, off: () => { const waiting = item.click === mine; if (waiting) item.click = was; tell(false); return waiting && find() === item; } };
+  let tell!: (heard: boolean) => void, reached = false; const heard = new Promise<boolean>((r) => { tell = r; }), undo: (() => void)[] = [];
+  const stop = () => { for (const f of undo.splice(0)) f(); tell(reached); };
+  const watch = () => {
+    const item = find(); if (!item || item.role || item.submenu || typeof item.click !== 'function') return false;
+    const was = item.click, mine = (...a: unknown[]) => { reached = true; stop(); return was.apply(item, a); };
+    item.click = mine; undo.push(() => { if (item.click === mine) item.click = was; }); return true;
+  };
+  if (!watch()) return false;
+  // 手前に出たときなどに、メニューを作り直すアプリがある。前の項目が選ばれることもあるので、どちらも見張る
+  const put = Menu.setApplicationMenu, renew: typeof put = (menu) => { put.call(Menu, menu); if (!reached) watch(); };
+  Menu.setApplicationMenu = renew; undo.push(() => { if (Menu.setApplicationMenu === renew) Menu.setApplicationMenu = put; });
+  // やめたときまでに、届いていれば true
+  (globalThis as any).anomalyhuntMenu = { heard, off: () => { stop(); return reached; } };
   return true;
 }
 /** OS が描いた部品か */
 const isNative = (found?: Found) => !!(found as TreeFound | undefined)?.node;
 /** 読み込みを待つ。起動の画面は、読み終わる前に閉じることがある */
-const loaded = (p: Page) => p.waitForLoadState('load').catch((e) => { if (!p.isClosed()) throw e; });
+export async function loaded(p: Pick<Page, 'waitForLoadState' | 'evaluate' | 'isClosed'>) {
+  // 起動の 100 回に 1 回ほど、読み終わっているのに、Playwright が知らせを受け損ねて待ち続ける。ページにも尋ねる
+  let over = false; const told = p.waitForLoadState('load'), ask = () => p.evaluate(() => document.readyState === 'complete' && location.href !== 'about:blank').catch(() => false);
+  const asked = (async () => { for (await delay(1000); !over && !p.isClosed(); await delay(500)) if (await ask()) return; return told; })();
+  try { await Promise.race([told, asked]); } catch (e) { if (!p.isClosed()) throw e; } finally { over = true; }
+}
 /** Electron のアプリ。画面の中はウェブと同じように、OS のダイアログとメニューは macOS の操作役で扱います。 */
 export class ElectronSurface extends PlaywrightSurface {
   readonly view = 'electron';
@@ -285,14 +300,14 @@ export class ElectronSurface extends PlaywrightSurface {
     const opened = async () => (await this.dialogs().catch(() => [])).filter((d) => d.role === 'dialog').length;
     try {
       await soon(bar(true)); const before = await opened(), watched = await soon(app.evaluate(watchMenu, names)); const heard = watched && app.evaluate(() => (globalThis as any).anomalyhuntMenu.heard as Promise<boolean>).catch(() => true); // 選んだことで、アプリが終わることもある
-      const off = () => withTimeout(app.evaluate(() => (globalThis as any).anomalyhuntMenu.off() as boolean), 1000, '').catch(() => false);
+      const off = () => withTimeout(app.evaluate(() => (globalThis as any).anomalyhuntMenu.off() as boolean), MENU_BUSY_MS, '').catch(() => undefined);
       try { await this.helper!.menu(this.pid, names); } catch (e) { if (watched) await off(); throw e; }
       if (!heard) { await delay(MENU_GAP_MS); return; }
       let done = false; void heard.then(() => { done = true; });
       for (const from = Date.now(); !done && this.running; await delay(50)) {
         // 閉じるまで答えないダイアログを開くと、知らせは後になる。開いたのだから、届いている
         if (Date.now() - from > 600 && await opened() > before) return;
-        if (Date.now() - from > MENU_MS) { if (await off()) throw new CheckError(`メニュー「${names.join(' > ')}」を選びましたが、アプリに届きませんでした`); return; }
+        if (Date.now() - from > MENU_MS) { const reached = await off(); if (reached || !this.running) return; throw new CheckError(`メニュー「${names.join(' > ')}」を選びましたが、アプリに${reached === false ? '届きませんでした' : '届いたかを確かめられません（アプリが答えません）'}`); }
       }
     } finally { /* 閉じるまで止まるダイアログが開いていると、すぐには答えない */ void bar(false)?.catch(() => {}); }
   }

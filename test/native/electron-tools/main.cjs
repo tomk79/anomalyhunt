@@ -17,6 +17,6 @@ app.whenReady().then(async () => {
   ipcMain.handle('more', () => new BrowserWindow({ width: 300, height: 240, x: w.getBounds().x, y: w.getBounds().y, webPreferences: web }).loadFile('sub.html', { query: { n: String(++n) } }));
   ipcMain.handle('menu', (e) => new Promise((r) => Menu.buildFromTemplate([{ label: '複製', click: () => r('複製した') }, { label: 'その他', submenu: [{ label: '消す', click: () => r('消した') }] }]).popup({ window: BrowserWindow.fromWebContents(e.sender) })));
   let count = 0; const tell = (x) => w.webContents.executeJavaScript(`say(${JSON.stringify(x)})`);
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { label: '道具箱', submenu: [{ label: '数える…', click: () => tell(`${++count} 回`) }, { label: '尋ねる', click: () => { dialog.showMessageBoxSync(w, { message: '続けますか', buttons: ['はい'] }); tell('答えた'); } }, { label: '棚', submenu: [{ label: '終わる', click: () => app.quit() }] }] }]));
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { label: '道具箱', submenu: [{ label: '数える…', click: () => tell(`${++count} 回`) }, { label: '尋ねる', click: () => { dialog.showMessageBoxSync(w, { message: '続けますか', buttons: ['はい'] }); tell('答えた'); } }, { label: '重い仕事', click: () => { tell('始めた'); for (const end = Date.now() + 4500; Date.now() < end;); tell('終えた'); } }, { label: '棚', submenu: [{ label: '終わる', click: () => app.quit() }] }] }]));
   w.loadFile('index.html');
 });

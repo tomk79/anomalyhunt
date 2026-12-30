@@ -101,6 +101,7 @@ test('実行先の条件に、項目の条件を重ね、動かせない項目�
   const no = (o, ...names) => { for (const n of names) assert.throws(() => assertRunnable([item('1-1', 'x', o, none)], to(n)), (e) => e.name === 'AbortError' && e.hints[0].includes('skipOn'), n); }, ok = (o, ...names) => { for (const n of names) assertRunnable([item('1-1', 'x', o, none)], to(n)); };
   no({ launch: { env: {} } }, 'web', 'safari'); ok({ launch: { env: {} } }, 'desk', 'droid'); no({ browser: {} }, 'safari', 'desk'); ok({ browser: {} }, 'web'); no({ launch: { electronArgs: [] } }, 'packed', 'droid'); no({ launch: { args: [] } }, 'droid');
   no({ instances: { b: {} } }, 'safari', 'droid'); no({ instances: { b: { browser: {} } } }, 'desk'); ok({ instances: { b: {} } }, 'web', 'desk'); ok({ browser: {}, skipOn: ['desk'] }, 'desk');
+  const late = [item('1-1', 'x', { browser: {}, attended: true }, none)]; assertRunnable(late, to('desk'), true); assert.throws(() => assertRunnable(late, to('desk')), /browser/);
   assert.throws(() => assertRunnable([], { ...to('desk'), target: { kind: 'mac-app', path: 'x' } }, true), /headless/); for (const n of ['web', 'droid', 'safari']) assertRunnable([], to(n), true); assert.throws(() => item('1-1', 'x', { instances: { '../x': {} } }, none), /名前/);
   assert.throws(() => checkTargets({ ...config, targets: { a: { kind: 'electron', path: 'x.app', electronArgs: ['-r', 'x'] } } }), /electronArgs/); assert.throws(() => checkTargets({ ...config, targets: { a: { kind: 'electron', isolation: 'x' } } }), /isolation/);
 });

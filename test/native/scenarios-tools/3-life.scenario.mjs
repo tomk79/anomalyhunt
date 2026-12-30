@@ -18,6 +18,7 @@ export default category('03', '始まりと終わり', [
   item('03-4', 'その次の項目でも動き、終わったまま片付けられる', async (t) => { await t.step('見てから、終わらせる', '終わる', async () => { await t.see('引数なし'); await quit(t, t); }); }),
   item('03-5', 'アプリのメニューから続けて選んでも、選んだ数だけ動く', async (t) => {
     await t.step('メニューから3回数える', '「3 回」と出る', async () => { for (const n of [1, 2, 3]) { await t.menu('道具箱', '数える'); await t.check('数えた', () => t.evaluate('すぐに読む', (x) => document.querySelector('#out').textContent === x, `${n} 回`)); } });
+    await t.step('アプリがしばらく答えなくなる仕事を、メニューから始める', '終わるのを待って、先へ進む', async () => { await t.menu('道具箱', '重い仕事'); await t.see('終えた'); });
     await t.step('閉じるまで止まるダイアログを、メニューから開く', '答えると、先へ進む', async () => { await t.menu('道具箱', '尋ねる'); await assert.rejects(t.menu('道具箱', '数える'), /アプリが答えない/); await t.tap({ role: 'button', name: 'はい' }); await t.see('答えた'); });
     await t.step('入れ子のメニューから終わらせる', 'アプリが終わる', async () => { await t.menu('道具箱', '棚', '終わる'); await gone(t, t); });
   }),
