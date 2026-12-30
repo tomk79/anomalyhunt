@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, Target, TestContext, TypeOptions, WindowBounds } from '../types.js';
 import { describeTarget, type Found, type Outside, type Pasted, type Point, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
 import { BusyError, CheckError, SkipError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
@@ -283,7 +284,12 @@ export function createContext(o: ContextOptions): RunningContext {
     seeValue: (target, value, options) => judgeOne('t.seeValue', target, (f, d) => f.value === value ? undefined : f.secret || hiding ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f.value ?? ''}」です`, options),
     };
     /** 1文字ごとの間。決められていれば、速度の設定に関わらず、そのとおりに空ける */
-    async function between(options?: TypeOptions) { if (options?.interval === undefined) return gate.sleep(KEY_MS); await delay(options.interval); await gate.pass(); }
+    async function between(options?: TypeOptions) { if (options?.interval === undefined) return gate.sleep(KEY_MS);
+      // 長い間隔でも、止められたらすぐに抜け、文字を入れる道具を元に戻せるようにする
+      const over = new AbortController();
+      try { await gate.orStop(wait(options.interval, undefined, { signal: AbortSignal.any([over.signal, abort.signal]) })); } catch { throw new StopError(); } finally { over.abort(); }
+      await gate.pass();
+    }
     function checkInterval({ interval }: TypeOptions = {}) { if (interval !== undefined && !(Number.isFinite(interval) && interval >= 0)) throw new Error('interval には、0 以上の数（ミリ秒）を書いてください'); }
     /** いまカーソルのある欄が、普通の入力欄だと確かめられなければ、値を伏せる */
     async function hideTyped(text: string, secret?: boolean): Promise<boolean> {

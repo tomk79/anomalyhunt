@@ -47,10 +47,11 @@ export function watchMenu({ Menu }: Pick<typeof Electron.CrossProcessExports, 'M
   // ソースから起動すると、アプリ名のメニューは「Electron」と出て、アプリの中での名前と違う
   const find = () => { let list = Menu.getApplicationMenu()?.items, hit: any; for (const [depth, name] of names.entries()) { hit = list?.find((i) => i.visible !== false && plain(i.label) === plain(name)) ?? (!depth && plain(name) === 'Electron' ? list?.[0] : undefined); list = hit?.submenu?.items; } return hit; };
   // role の付いた項目は、OS が直接処理するものがあり、アプリには届かない
-  let tell!: (heard: boolean) => void, reached = false; const heard = new Promise<boolean>((r) => { tell = r; }), undo: (() => void)[] = [];
+  let tell!: (heard: boolean) => void, reached = false; const heard = new Promise<boolean>((r) => { tell = r; }), undo: (() => void)[] = [], seen = new Set();
   const stop = () => { for (const f of undo.splice(0)) f(); tell(reached); };
   const watch = () => {
     const item = find(); if (!item || item.role || item.submenu || typeof item.click !== 'function') return false;
+    if (seen.has(item)) return true; seen.add(item); // 同じメニューを、もう一度設定するアプリがある
     const was = item.click, mine = (...a: unknown[]) => { reached = true; stop(); return was.apply(item, a); };
     item.click = mine; undo.push(() => { if (item.click === mine) item.click = was; }); return true;
   };

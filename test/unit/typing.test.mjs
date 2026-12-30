@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ElectronSurface, loaded, watchMenu } from '../../dist/surfaces/electron.js';
+import { Gate, MAX_SPEED } from '../../dist/core/gate.js';
 import { drive, FakeSurface } from '../helper.mjs';
 
 /** 押したあとに、欄を見失う画面 */
@@ -25,6 +26,10 @@ test('メニューで選んだことが、アプリに届いたかを見分け�
     clicked.length = 0; watchMenu({ Menu }, ['編集', '数える']); const old = count(), next = make(); Menu.setApplicationMenu(next); assert.equal(menu, next); (which === '前' ? old : count()).click(which);
     assert.equal(await state().heard, true, `作り直したときに、${which}の項目が選ばれても分かる`); assert.deepEqual(clicked, [[which]]); assert.equal(Menu.setApplicationMenu, put); assert.equal(old.click.name, 'click'); assert.equal(count().click.name, 'click');
   }
+  for (const click of [true, false]) {
+    clicked.length = 0; const plain = count().click; watchMenu({ Menu }, ['編集', '数える']); Menu.setApplicationMenu(menu); Menu.setApplicationMenu(menu); if (click) count().click('同じ');
+    assert.equal(state().off(), click); assert.equal(clicked.length, click ? 1 : 0); assert.equal(count().click, plain, '同じメニューを設定し直しても、元に戻す'); assert.equal(Menu.setApplicationMenu, put);
+  }
   watchMenu({ Menu }, ['編集', '数える']); Menu.setApplicationMenu(make()); assert.equal(state().off(), false, '作り直した後も、選ばれなければ、届いていない');
   assert.equal(watchMenu({ Menu }, ['編集', '拡大']), false, 'OS が処理するものは見張れない'); assert.equal(watchMenu({ Menu }, ['編集', 'ない']), false); menu = null; assert.equal(watchMenu({ Menu }, ['編集', '数える']), false); delete globalThis.anomalyhuntMenu;
 });
@@ -48,4 +53,11 @@ test('読み終わった知らせが来なくても、ページに尋ねて先�
   const page = (o) => ({ waitForLoadState: () => new Promise(() => {}), evaluate: async () => true, isClosed: () => false, ...o }), late = (ms) => new Promise((_, no) => setTimeout(() => no(new Error('時間切れ')), ms));
   await loaded(page()); await loaded(page({ waitForLoadState: async () => {}, evaluate: () => assert.fail('尋ねない') }));
   await assert.rejects(loaded(page({ evaluate: async () => false, waitForLoadState: () => late(1800) })), /時間切れ/); await loaded(page({ isClosed: () => true, waitForLoadState: () => late(10) }));
+});
+test('長い間隔で打つ間に止めても、間隔が過ぎるのを待たずに、文字を入れる道具を元に戻す', async () => {
+  for (const how of ['停止', '項目の終わり']) {
+    const log = [], gate = new Gate(); gate.setSpeed(MAX_SPEED); const d = drive(new FakeSurface({ insert: async (c) => { log.push(c); }, insertEnd: async () => { log.push('戻す'); } }), { gate }), from = Date.now();
+    const typing = d.step(() => d.t.type('あい', { interval: 60_000 })).catch((e) => e.name); await new Promise((r) => setTimeout(r, 100)); assert.deepEqual(log, ['あ']);
+    if (how === '停止') gate.stop(); else assert.equal(await d.end(), true); assert.equal(await typing, 'StopError', how); assert.deepEqual(log, ['あ', '戻す'], how); assert.ok(Date.now() - from < 2000);
+  }
 });
