@@ -18,7 +18,7 @@ dl{display:grid;gap:2px}dt{font-size:12px;color:var(--sub)}dd{font-size:18px;lin
 button,select,input,textarea{font:inherit;color:inherit;border:1px solid #8d8c86;border-radius:6px;background:#fff;padding:7px 10px}
 button{white-space:nowrap;cursor:pointer;font-weight:600;min-height:36px}button:hover:not(:disabled){background:#efeee8}button:disabled{opacity:.4;cursor:default}
 button.primary,button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}button.primary:hover:not(:disabled){background:#3a3a38}
-:focus-visible{outline:3px solid #1a5fd0;outline-offset:2px}.scroll :focus-visible,.scroll:focus-visible{outline-offset:-3px}
+:focus-visible{outline:3px solid #1a5fd0;outline-offset:2px}.scroll :focus-visible,.scroll:focus-visible,#sheetNotice:focus-visible{outline-offset:-3px}
 .row{display:flex;gap:8px;flex:none}.row>*{flex:1 1 auto}.speeds>*,.row>.primary,#recording>*{flex-basis:0}.speeds button{padding:4px}
 /* 幅は文字の長さで変えない。「再生」と「一時停止」が入れ替わっても、コマ送りの位置を動かさないため */
 #controls{display:grid;gap:8px}.player{display:grid;gap:8px;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.player button{height:68px;display:flex;align-items:center;justify-content:center;gap:10px;font-size:20px}

@@ -5,10 +5,11 @@
 <title>anomalyhunt</title>
 <link rel="stylesheet" href="panel.css">
 <body>
-<!-- 並びと高さは、中身の量で変えない。ボタンの位置が動くと、必要なときに押せないため。あふれた分は、それぞれの中でスクロールする -->
+<!-- 並びと高さは、中身の量で変えない。ボタンの位置が動くと、必要なときに押せないため。あふれた分は、それぞれの中でスクロールする。
+     押せるものの一覧ではない区画には tabindex を付ける。古い Electron では、付けないとキーボードで続きを読めないため -->
 <section id="status" aria-label="状態">
   <div class="sign" aria-live="polite"><b id="itemId">－</b><span><small id="progress"></small><strong id="itemTitle"></strong></span></div>
-  <div id="now" class="scroll">
+  <div id="now" class="scroll" tabindex="0" role="group" aria-label="いまの状況">
     <p id="phase" aria-live="polite"></p>
     <p id="notice" class="notice" role="status" hidden></p>
     <section id="problem" role="alert" hidden><h2></h2><p></p><ul></ul></section>
@@ -27,7 +28,7 @@
   <div class="row speeds" role="group" aria-label="速度"><button data-speed="0.5">ゆっくり</button><button data-speed="1">ふつう</button><button data-speed="2">2倍</button><button data-speed="4">4倍</button></div>
 </section>
 <section id="conditions" aria-labelledby="conditionsTitle">
-  <div class="scroll"><h2 id="conditionsTitle">条件<small id="later" hidden>（次に始めるときから）</small></h2><ul id="conditionList"></ul></div>
+  <div class="scroll" tabindex="0" role="group" aria-labelledby="conditionsTitle"><h2 id="conditionsTitle">条件<small id="later" hidden>（次に始めるときから）</small></h2><ul id="conditionList"></ul></div>
   <button id="openSettings">変更…</button>
 </section>
 <section id="catalog" class="scroll" aria-label="プレイリスト"></section>
@@ -40,15 +41,15 @@
   <div class="row"><button id="cancelSettings" data-esc>やめる</button><button id="applySettings" class="primary">決定</button></div>
 </dialog>
 <dialog id="sheet" aria-label="記録">
-  <p id="sheetNotice" class="notice" role="status" hidden></p>
+  <p id="sheetNotice" class="notice" role="status" tabindex="0" hidden></p>
   <section id="records" aria-labelledby="recordsTitle" hidden>
     <h2 id="recordsTitle">記録の一覧</h2>
-    <div class="scroll"><p id="noRecords">まだ記録はありません。</p><div id="recordList"></div></div>
+    <div id="recordRows" class="scroll"><p id="noRecords">まだ記録はありません。</p><div id="recordList"></div></div>
     <div class="row"><button data-cmd="closeRecords" data-esc>一覧を閉じる</button></div>
   </section>
   <section id="removing" role="alertdialog" aria-labelledby="removingTitle" aria-describedby="removingText removingOthers" hidden>
     <h2 id="removingTitle">この記録を削除しますか？</h2>
-    <div class="scroll">
+    <div class="scroll" tabindex="0" role="group" aria-label="削除する記録">
       <p id="removingName"></p>
       <p id="removingText">画面の画像、メモ、report.md など、記録のフォルダの中身がすべて消えます。元には戻せません。</p>
       <p id="removingOthers"></p>
@@ -57,7 +58,7 @@
   </section>
   <section id="record" aria-labelledby="recordTitle" hidden>
     <h2 id="recordTitle">異変の記録</h2>
-    <div class="scroll">
+    <div class="scroll" tabindex="0" role="group" aria-labelledby="recordTitle">
       <img id="shot" alt="押した瞬間の画面"><p id="recordInfo"></p>
       <label>気づいたこと<textarea id="memo" rows="4" placeholder="例：一覧が一瞬消えて、また出た"></textarea></label>
       <p id="saved"></p>
@@ -67,7 +68,7 @@
   </section>
   <section id="draft" aria-labelledby="draftHeading" hidden>
     <h2 id="draftHeading">送る前の確認</h2>
-    <div class="scroll">
+    <div class="scroll" tabindex="0" role="group" aria-labelledby="draftHeading">
       <p>まだ何も送っていません。内容を読み、必要なら直してください。</p>
       <p>送り先: <b id="destination"></b></p>
       <ul id="draftNotes"></ul>
@@ -79,7 +80,7 @@
 </dialog>
 <dialog id="asking" role="alertdialog" aria-labelledby="askingTitle" aria-describedby="askingText">
   <h2 id="askingTitle"></h2>
-  <div class="scroll"><p id="askingText"></p></div>
+  <div class="scroll" tabindex="0" role="group" aria-labelledby="askingTitle"><p id="askingText"></p></div>
   <div class="row"><button id="answerNo"></button><button id="answerYes" class="primary"></button></div>
 </dialog>
 <script src="panel.js"></script>

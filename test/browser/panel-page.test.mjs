@@ -30,21 +30,25 @@ const PARTS = ['#status', '#play', '#step', '[data-speed="1"]', '#openSettings',
 const long = '長い文が続きます。'.repeat(60);
 const crowded = { ...base, catalog: [{ id: '1', title: 'いち', items: Array.from({ length: 60 }, (_, i) => ({ id: `1-${i + 1}`, title: `${i + 1}つ目 ${'長い題名'.repeat(6)}` })) }], choices: { ...base.choices, services: Array.from({ length: 8 }, (_, i) => ({ name: `s${i}`, modes: [{ value: 'a', label: `代替${long}` }] })) }, options: { target: 'x', services: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`s${i}`, 'a'])) } };
 test('中身の量や状態が変わっても、ボタンと区画の位置が動かず、それぞれの中でスクロールする', async (t) => {
-  const { p, show } = await open(t); const rects = () => p.evaluate((list) => list.map((q) => { const { x, y, width, height } = document.querySelector(q).getBoundingClientRect(); return [q, x, y, width, height].join(' '); }), PARTS);
+  const rects = (p) => p.evaluate((list) => list.map((q) => { const { x, y, width, height } = document.querySelector(q).getBoundingClientRect(); return [q, x, y, width, height].join(' '); }), PARTS);
   const states = [
-    [{}, 'fixed-idle'], [{ phase: 'running', current }, 'fixed-running'], [{ phase: 'running', mode: 'pause', current: { ...current, title: long, operation: long, expect: long, detail: long, byHand: true } }, 'fixed-long'],
-    [{ ...crowded, phase: 'failed', current: { ...current, id: '1-40' }, notice: long, problem: { title: '期待した結果になりませんでした', message: long, hints: [long] } }, 'fixed-failed'],
-    [{ ...crowded, phase: 'finished', current, outcome: { text: '成功 1', none: false, notes: Array.from({ length: 30 }, (_, i) => ({ id: `1-${i}`, result: 'failed', message: long })) } }, 'fixed-finished'],
+    [{}, 'idle'], [{ phase: 'running', current }, 'running'], [{ phase: 'running', mode: 'pause', current: { ...current, title: long, operation: long, expect: long, detail: long, byHand: true } }, 'long'],
+    [{ phase: 'failed', current, notice: long, problem: { title: '期待した結果になりませんでした', message: long, hints: [long] } }, 'failed'],
+    [{ phase: 'finished', current, outcome: { text: '成功 1', none: false, notes: Array.from({ length: 30 }, (_, i) => ({ id: `1-${i}`, result: 'failed', message: long })) } }, 'finished'],
   ];
+  // 条件の値は、最初に届いた状態で決まる。だから、短い見本と長い見本は、別に開く
+  const few = await open(t), many = await open(t); const { p } = many;
   for (const [width, height] of [[380, 900], [320, 600]]) {
-    await p.setViewportSize({ width, height }); await show({}); const first = await rects();
-    for (const [s, name] of states) {
-      await show(s, height === 900 ? name : `${name}-small`); assert.deepEqual(await rects(), first, `${name} ${width}x${height}`);
-      assert.deepEqual(await p.evaluate(() => [document.documentElement.scrollWidth <= innerWidth, document.documentElement.scrollHeight <= innerHeight]), [true, true], 'パネル全体は、はみ出さない');
+    for (const x of [few, many]) await x.p.setViewportSize({ width, height });
+    await few.show({}); const first = await rects(few.p);
+    for (const [x, more] of [[few, {}], [many, crowded]]) for (const [s, name] of states) {
+      const label = `fixed-${name}-${x === few ? 'few' : 'many'}-${width}x${height}`; await x.show({ ...more, ...s }, label); assert.deepEqual(await rects(x.p), first, label);
+      assert.deepEqual(await x.p.evaluate(() => [document.documentElement.scrollWidth <= innerWidth, document.documentElement.scrollHeight <= innerHeight]), [true, true], 'パネル全体は、はみ出さない');
     }
   }
   const tops = await p.evaluate(() => ['status', 'controls', 'conditions', 'catalog', 'recording'].map((id) => document.getElementById(id).getBoundingClientRect().top)); assert.deepEqual(tops, tops.toSorted((a, b) => a - b), '決めた順に並ぶ');
-  await show(states[3][0]); assert.deepEqual(await p.evaluate(() => ['now', 'catalog'].map((id) => { const e = document.getElementById(id); return e.scrollHeight > e.clientHeight; })), [true, true]);
+  await many.show({ ...crowded, ...states[3][0] }); assert.ok((await p.textContent('#conditionList')).includes(`s7: 代替${long}`), '長い条件の値を出している');
+  assert.deepEqual(await p.evaluate(() => ['#now', '#conditions .scroll', '#catalog'].map((q) => { const e = document.querySelector(q); return e.scrollHeight > e.clientHeight; })), [true, true, true]);
   assert.ok(await p.isVisible('#failButtons')); await p.click('[data-cmd="retry"]'); assert.equal(await p.evaluate(() => window.sent.at(-1).type), 'retry');
   const [a, b, play] = await Promise.all(['#anomaly', '#openRecords', '#play'].map((q) => p.locator(q).boundingBox())); assert.deepEqual([a.width, a.height, a.y], [b.width, b.height, b.y], '「異変！」は「記録の一覧」と同じ大きさ'); assert.ok(play.height > a.height);
   assert.equal(await p.getAttribute('#step', 'aria-label'), 'コマ送り');
@@ -75,4 +79,19 @@ test('記録・下書き・質問はモーダルで開き、知らせもその�
   await show({ phase: 'preparing', current }); assert.ok(await p.isHidden('#sheet')); await show({ phase: 'preparing', current, asking: { id: 7, title: '作りますか？', message: long, yes: 'はい', no: 'いいえ' } }, 'asking');
   assert.equal(await p.evaluate(() => document.activeElement.id), 'answerNo'); await p.keyboard.press('Escape'); await p.keyboard.press('Escape'); assert.equal(await count(), n); await p.click('#answerNo'); assert.deepEqual(await last(), { type: 'answer', id: 7, yes: false });
   await show({ phase: 'preparing', current }); assert.ok(await p.isHidden('#asking'));
+});
+test('押せるものの一覧ではない区画にも Tab で入り、キーボードで終わりまで読める', async (t) => {
+  const { p, show } = await open(t); const end = (q) => p.waitForFunction((x) => { const e = document.querySelector(x); return document.activeElement === e && e.scrollTop > 0 && e.scrollTop + e.clientHeight >= e.scrollHeight - 1; }, q, { timeout: 5000 });
+  const reach = async (q) => { for (let i = 0; i < 20 && !await p.evaluate((x) => document.activeElement === document.querySelector(x), q); i++) await p.keyboard.press('Tab'); await p.keyboard.press('End'); await end(q); };
+  // 新しい Chrome は印がなくても Tab で入れるので、古い Electron のために、印そのものも確かめる
+  assert.deepEqual(await p.evaluate(() => [...document.querySelectorAll('.scroll')].filter((e) => !e.hasAttribute('tabindex')).map((e) => e.id)), ['catalog', 'options', 'recordRows'], 'この3つは、押せるものの一覧なので要らない');
+  await p.setViewportSize({ width: 380, height: 600 }); const s = { ...crowded, phase: 'running', current: { ...current, operation: long, expect: long } }; await show(s); await reach('#now'); await reach('#conditions .scroll');
+  await show({ ...s, asking: { id: 1, title: '作りますか？', message: long, yes: 'はい', no: 'いいえ' } }); await reach('#asking .scroll'); await show(s);
+  await show({ ...s, draft: { kind: 'issue', title: '件名', body: '本文', destination: 'o/r', notes: [long], canSend: true } }); await reach('#draft .scroll');
+});
+test('モーダルが重なったら、Esc は手前だけに効く', async (t) => {
+  const { p, show } = await open(t); const s = { phase: 'running', mode: 'pause', current, choices: { ...base.choices, target: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] } }; const last = () => p.evaluate(() => window.sent.at(-1));
+  await show(s); await p.click('#openRecords'); await p.click('#openSettings'); await p.selectOption('#opt-target', 'y'); await show({ ...s, records: [] });
+  await p.keyboard.press('Escape'); assert.deepEqual(await last(), { type: 'closeRecords' }); assert.ok(await p.isVisible('#settings'), '後ろの、変えかけの条件を閉じない');
+  await show(s); assert.equal(await p.inputValue('#opt-target'), 'y'); await p.click('#applySettings'); assert.match(await p.textContent('#conditionList'), /Y/); assert.ok(await p.isHidden('#settings'));
 });

@@ -29,6 +29,12 @@ const fields = ({ choices }, o) => [
   ...(choices.target.length ? [{ id: 'opt-target', label: '実行先', list: choices.target, value: o.target }] : [{ id: 'opt-view', label: '表示', list: choices.view, value: o.view }, { id: 'opt-app', label: 'アプリ', list: choices.app, value: o.app }]),
   ...choices.services.map((x) => ({ id: `opt-service-${x.name}`, label: `外部サービス: ${x.name}`, list: x.modes, value: o.services[x.name] })),
 ];
+/** 開いているモーダル。後に開いたものが手前に出る。条件を変えている間に、頼んであった記録が届くなど、重なることがある */
+const opened = [];
+function toggle(dialog, open) {
+  if (dialog.open === open) return;
+  if (open) { opened.push(dialog); dialog.showModal(); } else { opened.splice(opened.indexOf(dialog), 1); dialog.close(); }
+}
 /** パネルには、次に始めるときに使う条件だけを出す。いまの実行と違うときは、そう添える */
 function showConditions(s) {
   const now = fields(s, picked);
@@ -37,21 +43,20 @@ function showConditions(s) {
 }
 $('openSettings').addEventListener('click', () => {
   $('options').replaceChildren(...fields(state, picked).map((f) => el('label', {}, f.label, Object.assign(el('select', { id: f.id }, ...f.list.map((o) => el('option', { value: o.value, textContent: o.label }))), { value: f.value }))));
-  $('settings').showModal();
+  toggle($('settings'), true);
 });
-$('cancelSettings').addEventListener('click', () => $('settings').close());
+$('cancelSettings').addEventListener('click', () => toggle($('settings'), false));
 $('applySettings').addEventListener('click', () => {
   const o = { services: {} };
   if (state.choices.target.length) o.target = $('opt-target').value; else { o.app = $('opt-app').value; o.view = $('opt-view').value; }
   for (const s of state.choices.services) o.services[s.name] = $(`opt-service-${s.name}`).value;
-  picked = o; $('settings').close(); showConditions(state);
+  picked = o; toggle($('settings'), false); showConditions(state);
 });
-/** 開くか閉じるかは状態で決まるので、ブラウザに勝手に閉じさせず、閉じるボタンを押したことにする。閉じるボタンに印のない画面（下書きと質問）は、誤って失わないように閉じない */
+/** 開くか閉じるかは状態で決まるので、ブラウザに勝手に閉じさせず、いちばん手前のモーダルの閉じるボタンを押したことにする。ボタンに印のない画面（下書きと質問）は、誤って失わないように閉じない */
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.isComposing) return; // 変換の取り消しでは閉じない
-  e.preventDefault(); if (!$('asking').open) [...document.querySelectorAll('dialog[open] [data-esc]')].find((b) => b.checkVisibility())?.click();
+  e.preventDefault(); [...opened.at(-1)?.querySelectorAll('[data-esc]') ?? []].find((b) => b.checkVisibility())?.click();
 });
-const toggle = (dialog, open) => { if (dialog.open !== open) if (open) dialog.showModal(); else dialog.close(); };
 /**
  * プレイリストのように、押した行から最後まで動かします。押した項目は manual でも動かし、後に続く manual は飛ばします。
  * カテゴリの行では、そのカテゴリの最初から続けます。項目がすべて manual のカテゴリは、名指ししたとみて動かします。続ける項目がなければ、カテゴリを渡して理由を出させます。
