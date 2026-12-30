@@ -3,13 +3,14 @@ import path from 'node:path';
 import type { AppMode, Item, LaunchOptions, OpenedStorage, PrepareContext, Rect, StorageContext, ViewKind } from './types.js';
 import { assertNoBuild, AppProcess, runBuild, startServices } from './core/app.js';
 import { createContext } from './core/context.js';
-import { AbortError, MissingDeviceError, NotStartedError, StopError, maskError, maskWith, messageOf, withTimeout, type Question } from './core/errors.js';
+import { AbortError, MissingDeviceError, NotStartedError, SkipError, StopError, maskError, maskWith, messageOf, withTimeout, type Question } from './core/errors.js';
 import { Gate, type GateMode } from './core/gate.js';
 import { selectItems, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, findRecord, listRecords, readRecord, recordId, removeRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft, type RecordSummary } from './core/records.js';
 import { resetAll, Safety } from './core/safety.js';
 import { assertFinished, lockProject, markUnfinished } from './core/storage.js';
 import { assertRunnable, browserFor, destination, targetTitle, VIEWS, type Destination } from './core/targets.js';
+import { countResults } from './core/summary.js';
 import type { Surface } from './surfaces/surface.js';
 
 export interface RunOptions { app: AppMode; view: ViewKind; services: Record<string, string>; /** 設定に targets を書いた場合の、実行先の名前。このとき app と view は使いません */ target?: string }
@@ -29,6 +30,8 @@ export interface PanelState {
   progress: { index: number; total: number };
   current?: { id: string; title: string; stepIndex: number; operation: string; expect: string; detail: string; /** 人が操作するのを待っている */ byHand?: boolean };
   problem?: { title: string; message: string; hints: string[] };
+  /** 最後まで終わったときの、結果のまとめ */
+  outcome?: { /** 結果の数と時間 */ text: string; /** 1件も動かさなかったか */ none: boolean; /** 失敗と、理由のある対象外 */ notes: { id: string; result: ItemResult; message: string }[] };
   record?: AnomalyRecord & { screenshotUrl: string | null; saved: boolean };
   draft?: Draft;
   /** 記録の一覧。開いている間だけ入ります */
@@ -206,7 +209,7 @@ export class Session {
     this.reports.clear();
     this.gate.reset(); this.unpause(pressed);
     for (const c of this.state.catalog) for (const i of c.items) if (items.some((x) => x.id === i.id)) delete i.result;
-    this.changed({ phase: 'preparing', preparing: '始めています', options: next, record: undefined, draft: undefined, records: undefined, removing: undefined, problem: undefined, current: undefined, progress: { index: 0, total: items.length } });
+    this.changed({ phase: 'preparing', preparing: '始めています', options: next, record: undefined, draft: undefined, records: undefined, removing: undefined, problem: undefined, outcome: undefined, current: undefined, progress: { index: 0, total: items.length } });
     this.running = this.runAll(items).finally(() => { this.running = undefined; });
   }
   /** 失敗で止まったところから進みます。続けて届いた命令が一時停止できるように、進む前に状態を移します */
@@ -234,9 +237,11 @@ export class Session {
         this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
         const started = performance.now(); const done = (r: ItemResult, message?: string) => { this.reports.set(it.id, { id: it.id, result: r, ms: performance.now() - started, ...(message ? { message } : {}) }); if (r !== 'stopped') this.result(it.id, r); }; // 中止の印は一覧に付けない
         if (it.skipOn.some((x) => x === this.to.name || x === this.to.view)) { done('skipped'); i++; continue; }
+        if (it.attended && this.how.headless) { done('skipped', '画面を出さない実行（--headless）では動かさない項目です'); i++; continue; }
         try { this.ready = false; await this.runItem(it); done('passed'); i++; }
         catch (x) {
           const e = this.hide(x); if (e instanceof StopError || this.stopping) throw e;
+          if (e instanceof SkipError) { this.ui.frame(null); done('skipped', messageOf(e)); i++; continue; }
           // 項目ごとの準備のつまずきなら、次の項目には進める。安全を確かめられないときと、環境を用意できないときは、必ず止める
           if (e instanceof AbortError && !(this.how.keepGoing && this.ready && e.kind !== 'safety')) { done('stopped', messageOf(e)); throw e; }
           this.failure = messageOf(e);
@@ -251,7 +256,11 @@ export class Session {
           if (decision === 'next') i++;
         }
       }
-      this.changed({ phase: 'finished', preparing: '' });
+      const reports = [...this.reports.values()];
+      this.changed({ phase: 'finished', preparing: '', outcome: {
+        text: countResults(reports), none: reports.every((r) => r.result === 'skipped'),
+        notes: reports.flatMap(({ id, result, message }) => message && result !== 'passed' ? [{ id, result, message }] : []),
+      } });
     } catch (x) {
       // 項目の外（次の項目の準備など）で起きたつまずきにも、アプリの出力が入ることがある
       const e = this.hide(x);
@@ -274,7 +283,7 @@ export class Session {
   private async runItem(it: Item) {
     const env = await this.prepareItem(it).catch((e) => {
       // 準備でのつまずきは、製品の「失敗」と区別する
-      throw e instanceof AbortError || e instanceof StopError ? e : new AbortError(`項目 ${it.id} の準備でつまずきました: ${messageOf(e)}`);
+      throw e instanceof AbortError || e instanceof StopError || e instanceof SkipError ? e : new AbortError(`項目 ${it.id} の準備でつまずきました: ${messageOf(e)}`);
     });
     this.changed({ phase: 'running', preparing: '' });
     const instances = Object.fromEntries([...env.others].map(([n, r]) => [n, { surface: r.surface, url: r.ctx.url, start: it.instances![n].start }]));
@@ -316,6 +325,7 @@ export class Session {
     const prepare: PrepareContext = {
       url: env.ctx.url, dir: env.ctx.dir || undefined, env: env.ctx.env, appDir: env.ctx.appDir,
       instances: Object.fromEntries(others.map(({ name, ctx }) => [name, { dir: ctx.dir || undefined, appDir: ctx.appDir }])),
+      skip: (reason) => { if (!reason?.trim()) throw new Error('skip には、確かめられない理由を書いてください'); throw new SkipError(reason); },
     };
     if (it.prepare) await this.within(async () => { await it.prepare!(prepare); }, 'prepare');
     // 1つ目を最後に開いて、手前に置く

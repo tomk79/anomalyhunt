@@ -26,7 +26,7 @@ export default category('3', '端末', [
     await t.step('小型のウィジェットを選ぶ', 'アイコンがウィジェットに変わる', async () => { await home.tap({ role: 'button', name: '小型のウィジェット' }); await home.see({ text: 'メモの入口' }); });
     await t.step('ウィジェットを押す', 'アプリが開き、「場所: widget」と出る', async () => { await home.tap({ text: 'メモの入口' }); await t.see({ text: '場所: widget' }); });
   }),
-  // iOS のシミュレーターでは、ウィジェットの一覧が空になる（docs/QUESTIONS.md）。上の 3-4 の方法で置く
+  // iOS のウィジェットの一覧では、検索で出た行を名前で指せない（docs/QUESTIONS.md）。上の 3-4 の方法で置く
   item('3-3', 'ホーム画面にウィジェットを置いて押す', { skipOn: ['mac', 'ios'] }, async (t) => {
     const home = t.device.app('home');
     await t.step('ホーム画面の空いた所を長押しし、ウィジェットの一覧で「Fixture」を探す', 'アプリのウィジェットが出る', async () => { await t.device.home(); await home.longPress({ text: 'Home', exact: true }, 1.2); await home.tap({ text: 'Widgets', exact: true }); await home.fill({ role: 'textbox' }, 'Fixture'); await home.tap({ text: 'Fixture', exact: true }); await home.see({ role: 'button', name: '押した数' }); });

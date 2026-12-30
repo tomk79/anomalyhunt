@@ -23,18 +23,23 @@ export class MacHelper {
   /** メニューバーから、名前をたどって選びます */
   async menu(pid: number, names: string[]) {
     const labels = (n: UiNode) => n.name.replace(/[….]+$/, '').trim(); const want = (s: string) => s.replace(/[….]+$/, '').trim();
-    await this.call('activate', { pid });
+    await this.call('activate', { pid }); let opened: UiNode | undefined;
     for (const [depth, name] of names.entries()) {
       let hit: UiNode | undefined;
-      for (let i = 0; i < 20 && !hit; i++) {
+      for (let i = 0; i < 25; i++) {
         const bar = (await this.call<UiNode[]>('tree', { pid, menus: true })).find((r) => r.role === 'menubar');
         let level = bar?.children ?? [];
         for (const up of names.slice(0, depth)) level = level.find((n) => labels(n) === want(up))?.children.flatMap((m) => m.role === 'menu' ? m.children : [m]) ?? [];
-        hit = level.find((n) => labels(n) === want(name)); if (!hit) await delay(100);
+        hit = level.find((n) => labels(n) === want(name));
+        // メニューバーに並ぶ前は、大きさがない。その間に押しても開かない
+        if (hit && (depth || hit.rect[2] > 0)) break;
+        // 手前に出た直後などは、押しても上の階層が開かないことがある。開いていないと分かったときだけ、押し直す
+        if (opened && !level.length && i % 8 === 7) await this.call('action', { pid, path: opened.path }).catch(() => {});
+        await delay(100);
       }
       if (!hit) { await this.call('key', { pid, key: 'Escape' }).catch(() => {}); throw new CheckError(`メニュー「${names.slice(0, depth + 1).join(' > ')}」が見つかりません`); }
       if (!hit.enabled) { await this.call('key', { pid, key: 'Escape' }).catch(() => {}); throw new CheckError(`メニュー「${names.slice(0, depth + 1).join(' > ')}」は、いまは選べません`); }
-      await this.call('action', { pid, path: hit.path });
+      await this.call('action', { pid, path: hit.path }); opened = hit;
       await delay(depth === names.length - 1 ? 200 : 700); // 開いたメニューを、人が見られるようにする
     }
   }

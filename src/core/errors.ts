@@ -19,6 +19,9 @@ export class BusyError extends Error { override name = 'BusyError'; constructor(
 /** 人がパネルで止めたとき */
 export class StopError extends Error { override name = 'StopError'; constructor() { super('停止しました'); } }
 
+/** 項目が、この環境では確かめられないと自分で判断して、途中でやめたとき（t.skip） */
+export class SkipError extends Error { override name = 'SkipError'; }
+
 /** 伏せると決めた値を、文から消します */
 export const maskWith = (secrets: Iterable<string>) => (s: string) => [...secrets].sort((a, b) => b.length - a.length).reduce((a, x) => a.replaceAll(x, '（伏せた値）'), s);
 /** 人に見せるところを、すべて伏せます。アプリの出力は、次にすることの欄に入ります */

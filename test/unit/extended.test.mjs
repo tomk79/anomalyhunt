@@ -20,7 +20,7 @@ test('項番は、書いたとおりのものを優先し、なければ 0 の�
   const ids = (...s) => selectItems(cs, s).map((i) => i.id);
   assert.deepEqual(ids('3'), ['03-01']); assert.deepEqual(ids('3-1'), ['03-01']); assert.deepEqual(ids('04'), ['4-1']); assert.throws(() => ids('30')); assert.throws(() => ids('3-10'));
   assert.deepEqual(ids(), ['03-01', '4-1'], 'manual は全件に含めない'); assert.deepEqual(ids('all'), ['03-01', '4-1']); assert.deepEqual(ids('03-02'), ['03-02']); assert.deepEqual(ids('3-2'), ['03-02']);
-  assert.throws(() => ids('5'), /manual/); assert.throws(() => selectItems([cs[2]], []), /manual/);
+  assert.deepEqual(ids('5'), ['5-1'], 'すべて manual のカテゴリは、名指しすれば動かす'); assert.deepEqual(ids('3'), ['03-01'], '混ざっているカテゴリでは含めない'); assert.throws(() => selectItems([cs[2]], []), /manual/);
   const two = [category('3', 'a', [item('3-1', 'x', none)]), category('03', 'b', [item('03-1', 'y', none)])]; assert.deepEqual(selectItems(two, ['3']).map((i) => i.id), ['3-1']); assert.throws(() => selectItems(two, ['003']), /2 個/);
 });
 test('処理の実行は、値を返して操作として残し、判定の中では静かに動く。check が注意する', async () => {

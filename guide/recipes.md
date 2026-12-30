@@ -8,6 +8,8 @@
 | iOS の Safari で、配色・文字の大きさ・画面の大きさ | [シミュレーターの設定を変える](#ios-の-safari-で表示の条件を変える) |
 | モバイルのアプリへの貼り付け | [アプリの中でコピーして貼る](#モバイルのアプリに貼り付ける) |
 | モバイルのアプリへファイルを渡す | [OS の選択画面から選ぶ](#モバイルのアプリにファイルを渡す) |
+| Android で、ほかのアプリから共有されたときの形で開く | [専用のエミュレーターにコマンドを送る](#android-で共有されたときの形で開く) |
+| モバイルのアプリの言語だけを変える | [起動の引数かコマンドで決める](#モバイルのアプリの言語だけを変える) |
 | macOS のアプリへの貼り付け | [Mac のクリップボードを使う](#macos-のアプリに貼り付ける) |
 | iOS の写真に入れた画像を消す | [専用のシミュレーターを初期化する](#ios-の写真に入れた画像を消す) |
 | `mac-app` を、使っている画面を占有せずに動かす | [別の Mac か仮想マシンで動かす](#mac-app-を使っている画面の外で動かす) |
@@ -139,10 +141,56 @@ await t.tap(memo); await t.longPress(memo); await t.tap(paste); await t.seeValue
 `t.device.addFile` で端末に入れ、アプリの「添付」を押して、OS の選択画面を `t.tap` で操作します（[端末のほかの画面を使う](scenarios.md#端末のほかの画面を使う)）。
 選択画面の文字と並びは OS の版で変わるので、通る項目は少なくします。
 
+## Android で共有されたときの形で開く
+
+専用のエミュレーターにだけ、コマンドを送ります。つないである実機や、ほかのエミュレーターには送りません。
+
+```js
+// emulator.mjs
+import { execFileSync } from 'node:child_process';
+const adb = (...args) => execFileSync(process.env.ANDROID_HOME ? `${process.env.ANDROID_HOME}/platform-tools/adb` : 'adb', args, { encoding: 'utf8' });
+const quote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+export function android(...args) {
+  const serial = adb('devices').split('\n').map((l) => l.split('\t')[0]).find((s) => s.startsWith('emulator-') && adb('-s', s, 'emu', 'avd', 'name').split('\n')[0].trim() === 'Anomaly_Hunt');
+  if (!serial) throw new Error('専用のエミュレーターが見つかりません');
+  return adb('-s', serial, 'shell', args.map(quote).join(' '));
+}
+```
+
+```js
+await t.step('ほかのアプリから「牛乳」を共有する', '新しいメモに「牛乳」が入っている', async () => {
+  android('am', 'start', '-W', '-a', 'android.intent.action.SEND', '-t', 'text/plain', '--es', 'android.intent.extra.TEXT', '牛乳', '-p', 'com.example.memo');
+  await t.seeValue({ label: 'メモの内容' }, '牛乳');
+});
+```
+
+- アプリが共有を受け付けなければ、コマンドが失敗し、項目も失敗になります。
+- これで確かめられるのは、アプリが受け取った後の動きです。共有先の一覧に出ることは、共有元のアプリを `t.device.app` で操作して確かめます。
+
+## モバイルのアプリの言語だけを変える
+
+端末の設定は変えません。アプリが、その言語に対応している必要があります。
+
+**iOS** は、項目の `launch` に書きます。
+
+```js
+item('5-1', 'フランス語で表示する', { launch: { args: ['-AppleLanguages', '("fr")', '-AppleLocale', 'fr_FR'] } }, async (t) => { /* … */ });
+```
+
+引数が効くことは確かめましたが、翻訳を持つアプリの文字が変わることは、まだ確かめていません。ウィジェットや共有先の画面、ホーム画面から開き直したアプリには効きません。
+
+**Android**（13 以上）は、上の `android` を使います。次の項目にも残るので、必ず元に戻します。
+
+```js
+const id = 'com.example.memo', speak = (locale) => android('cmd', 'locale', 'set-app-locales', id, '--locales', locale);
+try { await t.step('アプリの言語をフランス語にする', 'ボタンがフランス語になる', async () => { speak('fr-FR'); await t.see('Ajouter'); }); }
+finally { speak(''); }
+```
+
 ## macOS のアプリに貼り付ける
 
 `pbcopy` でクリップボードに入れ、`t.key('Meta+V')` で貼り付けます。**Mac で普段使っているクリップボードを書き換えます。**
-眺める人に知らせたうえで、`manual: true` の項目にしてください。
+眺める人に知らせたうえで、`manual: true` と `attended: true` の項目にしてください。
 
 ```js
 import { execFileSync } from 'node:child_process';

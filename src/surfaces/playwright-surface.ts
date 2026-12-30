@@ -54,7 +54,7 @@ export abstract class PlaywrightSurface extends WebSurface {
   private async run(frame: Frame, args: Parameters<typeof inPage>) { return frame.evaluate(`(${inPage})(...${JSON.stringify(args)})`).catch((e) => { throw moving(e) ? new BusyError() : e; }) as Promise<any>; }
   protected async runInPage(args: Parameters<typeof inPage>) {
     this.guard(); const page = await this.page(); const [op, target, arg] = args;
-    if (op === 'clearFocused' || op === 'focused' || op === 'paste') return this.run(await this.activeFrame(page), args);
+    if (['clearFocused', 'focused', 'paste'].includes(op)) return this.run(await this.activeFrame(page), args);
     const { names, rest } = split(target); if (!names) return this.run(page.mainFrame(), args);
     const at = await this.enter(page, names); if (!at) return op === 'find' ? [] : op === 'select' ? 'not-select' : false;
     const out = await this.run(at.at(-1)!.frame, [op, rest, arg]);
@@ -103,7 +103,7 @@ export abstract class PlaywrightSurface extends WebSurface {
       try {
         const a = typeof answer === 'function' ? await answer({ url: q.url(), method: q.method(), headers: q.headers(), body: q.postData() }) : answer;
         if (a === 'pass') return await r.continue(); if (a === 'abort') return await r.abort();
-        await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
+        await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : a.body instanceof Uint8Array ? { body: Buffer.from(a.body), contentType: a.contentType ?? 'application/octet-stream' } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
       } catch (e) {
         if (/already handled|has been closed/.test(messageOf(e))) return;
         if (round === this.round) this.unsupported = `通信の差し替えでつまずきました（${plainUrls(q.url())}）: ${plainUrls(messageOf(e).split('\n')[0])}`; await r.abort().catch(() => {});

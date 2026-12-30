@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron, type Dialog, type ElectronApplication, type Page } from 'playwright-core';
 import type { ElectronTarget, LaunchOptions, Rect, Route, WindowBounds } from '../types.js';
 import { fitInto } from '../core/area.js';
-import { AbortError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
+import { AbortError, BusyError, CheckError, StopError, delay, messageOf, withTimeout } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
 import { captureWindowPng } from '../platform/mac.js';
 import { MacHelper } from '../platform/mac-helper.js';
@@ -30,13 +30,37 @@ export async function electronBinary(dir: string, given?: string): Promise<strin
   catch (e) { throw new AbortError('このプロジェクトに Electron が見つかりません', ['npm install を済ませてください', '別の場所にあるものを使うときは、設定の electron に、本体の場所を書いてください', messageOf(e).split('\n')[0]], 'preflight'); }
 }
 
+/** ウィンドウが入れ替わる間など、1つも見えないことがある。その間だけ待つ */
+const WINDOW_MS = 1000;
+/** 選んだことがアプリに届くのを待つ時間。ふつうは 0.4 秒ほどで届く */
+const MENU_MS = 3000;
+/** 届いたかを確かめられない項目を選んだ後に、アプリに尋ねるのを控える時間 */
+const MENU_GAP_MS = 600;
+/**
+ * メインプロセスの中で動かし、メニューの項目が選ばれたら分かるようにします。見張れなければ false。
+ * 選んでから届くまでの間にアプリの中で処理を動かすと、選んだことが失われたり、アプリが終わったりします。尋ねずに、アプリから知らせてもらいます。
+ */
+export function watchMenu({ Menu }: Pick<typeof Electron.CrossProcessExports, 'Menu'>, names: string[]): boolean {
+  const plain = (s?: string) => (s ?? '').replace(/&(.)/g, '$1').replace(/[….]+$/, '').trim();
+  // ソースから起動すると、アプリ名のメニューは「Electron」と出て、アプリの中での名前と違う
+  const find = () => { let list = Menu.getApplicationMenu()?.items, hit: any; for (const [depth, name] of names.entries()) { hit = list?.find((i) => i.visible !== false && plain(i.label) === plain(name)) ?? (!depth && plain(name) === 'Electron' ? list?.[0] : undefined); list = hit?.submenu?.items; } return hit; };
+  // role の付いた項目は、OS が直接処理するものがあり、アプリには届かない
+  const item = find(); if (!item || item.role || item.submenu || typeof item.click !== 'function') return false;
+  const was = item.click; let tell!: (heard: boolean) => void; const heard = new Promise<boolean>((r) => { tell = r; });
+  const mine = (...a: unknown[]) => { item.click = was; tell(true); return was.apply(item, a); }; item.click = mine;
+  // やめたとき、まだ選ばれておらず、アプリがメニューを作り直してもいなければ true
+  (globalThis as any).anomalyhuntMenu = { heard, off: () => { const waiting = item.click === mine; if (waiting) item.click = was; tell(false); return waiting && find() === item; } };
+  return true;
+}
 /** OS が描いた部品か */
 const isNative = (found?: Found) => !!(found as TreeFound | undefined)?.node;
+/** 読み込みを待つ。起動の画面は、読み終わる前に閉じることがある */
+const loaded = (p: Page) => p.waitForLoadState('load').catch((e) => { if (!p.isClosed()) throw e; });
 /** Electron のアプリ。画面の中はウェブと同じように、OS のダイアログとメニューは macOS の操作役で扱います。 */
 export class ElectronSurface extends PlaywrightSurface {
   readonly view = 'electron';
   private app?: ElectronApplication; private helper?: MacHelper; private folder!: TestFolder; private options!: AppStart; private pid = 0;
-  private inDialog = false; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page;
+  private inDialog = false; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page; /** 見える位置に収めたウィンドウ */ private placed?: Page;
   /** 終わったアプリの process() は読めないので、起動したときに控えておく */
   private proc?: ChildProcess;
   private kill = () => { this.proc?.kill('SIGKILL'); };
@@ -71,7 +95,7 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   async begin(start: string, launch?: LaunchOptions) { this.forgetDialogs(); this.routes = []; await this.startWith(start, launch, true); }
   private async startWith(start: string, launch: LaunchOptions | undefined, place: boolean) {
-    this.start = start; this.launchOptions = launch; this.chosen = undefined;
+    this.start = start; this.launchOptions = launch; this.chosen = this.placed = undefined;
     const { entry, path: packaged } = this.target; const args = launch?.args ?? this.target.args ?? [], first = launch?.electronArgs ?? this.target.electronArgs ?? [];
     if (packaged && first.length) throw new AbortError('electronArgs は、entry で起動するときだけ使えます（配布と同じ形のアプリは、Node の先読みなどの引数を受け取りません）', ['項目の launch か、実行先の electronArgs を見直してください']);
     const executablePath = packaged ? await executableOf(path.resolve(this.dir, packaged)) : await electronBinary(this.dir, this.binary);
@@ -88,23 +112,30 @@ export class ElectronSurface extends PlaywrightSurface {
       this.pid = await this.app.evaluate(() => process.pid);
       for (const r of this.routes) await super.route(...r); // 開き直しても、差し替えは続ける
       this.app.on('window', (p) => this.watchDialogs(p)); this.app.windows().forEach((p) => this.watchDialogs(p));
-      await this.order(); const shown = await this.app.firstWindow({ timeout: 30_000 }); await shown.waitForLoadState('load');
+      await this.order(); const shown = await this.app.firstWindow({ timeout: 30_000 }); await loaded(shown);
       // 準備ができてから表示するアプリがある。出てこなければ、最初のウィンドウを出す
-      for (const until = Date.now() + 10_000; !await this.page().then(() => true, () => false); await delay(100)) if (Date.now() > until) { await (await this.app.browserWindow(shown)).evaluate((w) => w.show()); break; }
-      await (await this.page()).waitForLoadState('load');
+      for (const until = Date.now() + 10_000; !(await this.visible()).length; await delay(100)) if (Date.now() > until) { if (shown.isClosed()) throw new Error('最初のウィンドウが閉じたまま、次のウィンドウが出ません'); await (await this.app.browserWindow(shown)).evaluate((w) => w.show()); break; }
     } catch (e) {
       await this.stop();
       throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
     }
-    const win = await this.app.browserWindow(await this.page()), { area, shared } = this.options;
-    // 開き直したときは動かさない。アプリが、前の位置に戻すかどうかを確かめられるようにするため
-    if (place && !this.target.keepWindowPosition) {
-      if (shared) await win.evaluate((w: any, fit) => { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }, { width: Math.floor(area.width), height: Math.floor(area.height) });
-      // アプリが中央に置いたり、前の位置に戻したりした結果を残す。操作パネルの下や画面の外にはみ出すときだけ寄せる
-      const to = fitInto(await win.evaluate((w: any) => w.getBounds()), area); if (to) await win.evaluate((w: any, p) => w.setPosition(p.x, p.y), to);
+    // 起動の画面（スプラッシュ）が、ここで閉じることがある。次のウィンドウでやり直す
+    for (const until = Date.now() + 10_000; ;) {
+      let page: Page | undefined; this.placed = undefined;
+      try {
+        page = await this.page(); await loaded(page);
+        // 開き直したときは動かさない。アプリが、前の位置に戻すかどうかを確かめられるようにするため
+        if (place && !this.target.keepWindowPosition) { this.placed = page; await this.fit(page); }
+        await (await this.app.browserWindow(page)).evaluate((w: any, headless) => { if (headless) w.showInactive(); else { w.show(); w.focus(); } }, !!headless); break;
+      } catch (e) { this.live(); await delay(200); if (Date.now() > until || !(page ? page.isClosed() : e instanceof BusyError)) throw e; }
     }
-    await win.evaluate((w: any, headless) => { if (headless) w.showInactive(); else { w.show(); w.focus(); } }, !!headless);
     if (start !== '/') await this.open(this.appUrl ? new URL(start, this.appUrl).href : start);
+  }
+  /** アプリが中央に置いたり、前の位置に戻したりした結果を残す。操作パネルの下や画面の外にはみ出すときだけ寄せる */
+  private async fit(page: Page) {
+    const win = await this.app!.browserWindow(page), { area, shared } = this.options;
+    if (shared) await win.evaluate((w: any, fit) => { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }, { width: Math.floor(area.width), height: Math.floor(area.height) });
+    const to = fitInto(await win.evaluate((w: any) => w.getBounds()), area); if (to) await win.evaluate((w: any, p) => w.setPosition(p.x, p.y), to);
   }
   /** 見えているウィンドウと、手前に来た順番 */
   private async visible(): Promise<{ page: Page; order: number; id: number; title: string }[]> {
@@ -120,9 +151,17 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** t.window で選んだウィンドウ。選んでいないか、閉じられたら、見えているもののうち、最後に開いたか、手前に来たもの。閉じる代わりに隠すアプリもあるので、開いた順だけでは決めない */
   protected async page(): Promise<Page> {
-    if (this.chosen?.isClosed()) this.chosen = undefined;
-    const all = await this.visible(); const best = this.chosen ? all.find((w) => w.page === this.chosen) : all.reduce<typeof all[0] | undefined>((a, b) => a && a.order > b.order ? a : b, undefined);
-    if (!best) throw new CheckError(this.chosen ? 't.window で選んだウィンドウが、画面に出ていません' : 'アプリのウィンドウが、画面に出ていません'); return best.page;
+    for (const until = Date.now() + WINDOW_MS; ; await delay(100)) {
+      if (this.chosen?.isClosed()) this.chosen = undefined;
+      const all = await this.visible(); const best = this.chosen ? all.find((w) => w.page === this.chosen) : all.reduce<typeof all[0] | undefined>((a, b) => a && a.order > b.order ? a : b, undefined);
+      if (best) {
+        // 起動の画面に替わって出たウィンドウも、最初のウィンドウと同じように、見える位置に収める
+        if (this.placed && !all.some((w) => w.page === this.placed)) { this.placed = undefined; await this.fit(best.page).catch((e) => { if (!best.page.isClosed()) throw e; }); }
+        return best.page;
+      }
+      // 起動の画面からいつもの画面に替わるときなど、少しの間だけ1つもないことがある。判定は、制限時間まで待ち続ける
+      if (Date.now() > until) throw new BusyError(this.chosen ? 't.window で選んだウィンドウが、画面に出ていません' : 'アプリのウィンドウが、画面に出ていません');
+    }
   }
   private ids = new WeakMap<Page, number>();
   async useWindow(which?: { title?: string; url?: string; nth?: number }) {
@@ -133,7 +172,7 @@ export class ElectronSurface extends PlaywrightSurface {
     this.chosen = picked[0]; await (await this.app!.browserWindow(picked[0])).evaluate((w) => { w.show(); w.focus(); }); return 1;
   }
   async bounds(): Promise<WindowBounds> { return (await this.app!.browserWindow(await this.page())).evaluate((w) => w.getBounds()); }
-  async setBounds(want: Partial<WindowBounds>) { await (await this.app!.browserWindow(await this.page())).evaluate((w, b) => { w.setBounds({ ...w.getBounds(), ...b }); }, want); }
+  async setBounds(want: Partial<WindowBounds>) { this.placed = undefined; /* 決めた位置を、後から動かさない */ await (await this.app!.browserWindow(await this.page())).evaluate((w, b) => { w.setBounds({ ...w.getBounds(), ...b }); }, want); }
   async evaluateMain(fn: Function, arg: unknown) { return this.live().evaluate(fn as any, arg).catch((e) => { this.live(); throw e; }); }
   /** ウィンドウが開いた順と、手前に来た順を、アプリの側で数えます */
   private order() {
@@ -212,8 +251,11 @@ export class ElectronSurface extends PlaywrightSurface {
     try { for (const p of this.app!.windows()) if (await p.evaluate(`(${inPage})(...${JSON.stringify(['shows', null, texts])})`)) return true; return showsInTree(await this.dialogs(true), texts); } catch { return true; }
   }
   override async tap({ x, y }: Point, signal?: AbortSignal, found?: Found) {
+    this.placed = undefined; // 操作を始めたら、ウィンドウが替わっても、アプリの決めた位置のままにする
     if (!isNative(found)) return super.tap({ x, y }, signal);
     if (signal?.aborted) throw new StopError(); await this.helper!.call('tap', { pid: this.pid, x, y });
+    // メニューで選んだことは、少し遅れて届く。その間にアプリへ尋ねない
+    if ((found as TreeFound).node.role === 'menuitem') await delay(MENU_GAP_MS);
   }
   override async doubleTap(p: Point, found?: Found) { if (isNative(found)) await this.helper!.call('tap', { pid: this.pid, ...p, clicks: 2 }); else await super.doubleTap(p); }
   /** OS のメニューは、本物のカーソルの位置に開く。開くまでの間だけ、押す場所へ移しておく */
@@ -230,11 +272,30 @@ export class ElectronSurface extends PlaywrightSurface {
   override async focused() { this.inDialog = (await this.dialogs()).some((d) => d.role === 'dialog'); return this.inDialog ? null : super.focused(); }
   async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text }); else await (await this.page()).keyboard.type(text); }
   async key(key: string, modifiers: string[]) {
-    this.live();
+    this.live(); this.placed = undefined;
     // アプリのメニューに割り当てたショートカットは、OS からのキー入力でないと届かない
     if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else await (await this.page()).keyboard.press(key);
   }
-  async menu(names: string[]) { this.live(); await this.helper!.menu(this.pid, names); }
+  async menu(names: string[]) {
+    const app = this.live(); this.placed = undefined;
+    // 画面を出さない実行では、作業のじゃまをしないように、メニューバーを持たないアプリとして動かしている。選ぶ間だけ、ふつうのアプリに戻す（setActivationPolicy では、1回目にメニューが並ばない）
+    const bar = (on: boolean) => this.options.headless && !this.target.path ? app.evaluate(async ({ app }, on) => { if (on) await app.dock?.show(); else app.dock?.hide(); }, on) : undefined;
+    // 閉じるまで止まるダイアログが開いていると、アプリは答えない
+    const soon = <T>(work: Promise<T> | undefined) => withTimeout(Promise.resolve(work), 5000, 'アプリが答えないため、メニューを選べません。閉じるまで止まるダイアログが開いていないかを確かめてください').catch((e) => { throw new CheckError(messageOf(e)); });
+    const opened = async () => (await this.dialogs().catch(() => [])).filter((d) => d.role === 'dialog').length;
+    try {
+      await soon(bar(true)); const before = await opened(), watched = await soon(app.evaluate(watchMenu, names)); const heard = watched && app.evaluate(() => (globalThis as any).anomalyhuntMenu.heard as Promise<boolean>).catch(() => true); // 選んだことで、アプリが終わることもある
+      const off = () => withTimeout(app.evaluate(() => (globalThis as any).anomalyhuntMenu.off() as boolean), 1000, '').catch(() => false);
+      try { await this.helper!.menu(this.pid, names); } catch (e) { if (watched) await off(); throw e; }
+      if (!heard) { await delay(MENU_GAP_MS); return; }
+      let done = false; void heard.then(() => { done = true; });
+      for (const from = Date.now(); !done && this.running; await delay(50)) {
+        // 閉じるまで答えないダイアログを開くと、知らせは後になる。開いたのだから、届いている
+        if (Date.now() - from > 600 && await opened() > before) return;
+        if (Date.now() - from > MENU_MS) { if (await off()) throw new CheckError(`メニュー「${names.join(' > ')}」を選びましたが、アプリに届きませんでした`); return; }
+      }
+    } finally { /* 閉じるまで止まるダイアログが開いていると、すぐには答えない */ void bar(false)?.catch(() => {}); }
+  }
   async open(url: string) { if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('この実行先は開発サーバーを使わないので、start と t.open でページを指定できません。画面の操作で進んでください'); await (await this.page()).goto(url, { waitUntil: 'load', timeout: 30_000 }); }
   async back() { await (await this.page()).goBack({ waitUntil: 'load' }); }
   async reload() { await (await this.page()).reload({ waitUntil: 'load' }); }

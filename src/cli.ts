@@ -62,7 +62,7 @@ async function main(): Promise<number> {
   if (name === 'doctor') return runDoctor(values.config, { log: (l) => console.log(l), problem: report });
   const project = await loadProject(values.config);
   if (name === 'list') {
-    for (const c of project.categories) { console.log(`${c.id}  ${c.title}`); for (const i of c.items) console.log(`  ${i.id}  ${i.title}${i.manual ? '（項番を指定したときだけ）' : ''}`); }
+    for (const c of project.categories) { console.log(`${c.id}  ${c.title}`); for (const i of c.items) console.log(`  ${i.id}  ${i.title}${i.manual ? '（個別に指定したときだけ）' : ''}${i.attended ? '（画面を出しているときだけ）' : ''}`); }
     return 0;
   }
   if (name === 'check') {
@@ -93,7 +93,7 @@ async function main(): Promise<number> {
       if (line && line !== last) console.log(last = line);
       // 止まらずに進むときは、失敗の理由を、ここで伝えないと残らない
       const reports = [...session?.reports.values() ?? []]; if (reports.length < told) told = 0;
-      if (keepGoing) for (const r of reports.slice(told)) if (r.result === 'failed') console.log(`× ${r.id} 失敗: ${r.message}`);
+      if (keepGoing) for (const r of reports.slice(told)) if (r.result === 'failed') console.log(`× ${r.id} 失敗: ${r.message}`); else if (r.result === 'skipped' && r.message) console.log(`－ ${r.id} 対象外: ${r.message}`);
       told = reports.length;
     },
   }, { target: values.target, app: values.app as AppMode, view: values.view as ViewKind, services }, {}, { keepGoing, headless, noBuild: values['no-build'] });

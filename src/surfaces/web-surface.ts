@@ -27,6 +27,7 @@ export abstract class WebSurface implements Surface {
     await this.runInPage(['clearData']);
     await this.clearCookies();
   }
+  async setPicker(target: SurfaceTarget, text: string) { return await this.runInPage(['setPicker', target, text]) || 'missing'; }
   focused(): Promise<{ secret: boolean } | null> { return this.runInPage(['focused']); }
   async paste(content: Pasted) { await this.runInPage(['paste', undefined, content]); }
   async recalibrate() {}

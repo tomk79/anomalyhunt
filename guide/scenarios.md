@@ -44,7 +44,8 @@ item('4-2', '共有を取り消せる', {
   start: '/notes/1',                 // 最初に開くページ。既定は '/'。モバイルのアプリでは 'myapp://notes/1' のような URL
   prepare: async ({ url, dir }) => { /* この項目だけのデータを用意する。60秒以内 */ },
   skipOn: ['pc'],                    // 対象外の表示方法（'pc'・'mobile'・'ios'）か、targets に書いた実行先の名前
-  manual: true,                      // 項番を指定したときだけ動かす。全件とカテゴリの実行、パネルで前の行から続けて動かすときには含めない
+  manual: true,                      // 項番を指定したときだけ動かす。全件の実行、ほかの項目と混ざったカテゴリの実行、パネルで前の行から続けて動かすときには含めない
+  attended: true,                    // 画面を出しているときだけ動かす。--headless では、アプリを起動せずに対象外にする
   browser: { /* Chrome の条件 */ },  // 下の「項目ごとの条件」
   launch: { /* アプリの起動の条件 */ },
   instances: { /* 一緒に動かすアプリ */ },
@@ -59,9 +60,10 @@ item('4-2', '共有を取り消せる', {
 browser: {
   viewport: { width: 1024, height: 700 }, timezone: 'America/New_York', colorScheme: 'dark',
   init: () => { localStorage.setItem('tutorial', 'done'); },   // ページのコードより先に、ページの中で動く。外側の変数は使えない
+  // 値を渡すとき： init: { run: (user) => { localStorage.setItem('user', user); }, arg: '花子' },
   routes: [                                                     // 先に書いたものが優先。項目のものを、実行先のものより先に見る
     { url: 'https://api.example.com/weather*', answer: { json: { temp: 21 } } },
-    { url: /analytics/, answer: 'abort' },                      // 'abort' は通信の失敗、'pass' は本物へ通す。関数も書ける
+    { url: /analytics/, answer: 'abort' },                      // 'abort' は通信の失敗、'pass' は本物へ通す。関数も書ける。画像などは { body: Buffer } で返せる
   ],
 },
 ```
@@ -88,6 +90,8 @@ item('6-1', '片方で書いたものが、もう片方に届く', {
 
 - ブラウザのプロファイル、アプリの保存場所、起動の条件は、それぞれ別になります。`fileStorage` も、サーバーがなければ別のフォルダになります。
 - サーバーを一緒に起動しているときと `customStorage` では、サーバー側の保存先は共通です。
+- 名前には、文字・数字・`_`・`-` だけを使えます（保存先のフォルダの名前になるため）。
+- 一緒に動かすアプリは、項目の途中で終わってもかまいません。次の項目では開き直します。
 - 画面は横に分けて並べます。区画からはみ出すウィンドウは、縮めてから、区画の中へ寄せます（実行先に `keepWindowPosition: true` を書いたものは除く）。
 
 ## 対象の指し方
@@ -98,7 +102,9 @@ item('6-1', '片方で書いたものが、もう片方に届く', {
 2. `{ label: 'メモの内容' }` — 入力欄のラベル（なければプレースホルダー）
 3. `{ text: '保存しました' }` — 見えている文字（一部の一致でよい）
 4. `{ testId: 'note-list' }` — `data-testid`。名前のない部品だけに使う（アプリでの意味は[後述](#アプリで変わること)）
-5. `{ css: '.note' }` — 最後の手段。ウェブと Electron だけで使え、`check` が注意を出す
+5. `{ css: '.note' }` — 最後の手段。ウェブと Electron だけで使え、`check` が注意を出す。Web Components の内側（shadow DOM）も探す
+
+ウェブと Electron では、`article`（記事）・`complementary`（`<aside>`）・`region`（名前の付いた `<section>`）・`banner`・`contentinfo` なども、役割で指せます。
 
 `exact: true` を足すと、名前・ラベル・文字を、一部ではなく全体の一致で探します：`{ text: '保存', exact: true }`
 
@@ -124,7 +130,7 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 |---|---|
 | `t.tap(対象)` `t.doubleTap(対象)` | 枠を出してから押す、続けて2回押す |
 | `t.hover(対象)` `t.rightClick(対象)` | マウスを重ねる、右クリックする。開いたメニューは、続けて `t.tap` で押す。PC の画面だけ |
-| `t.fill(対象, 文字, { secret })` | 中身を消してから1文字ずつ入れる。`secret: true` とパスワード欄の値は表示も記録もしない。伏せた後は、その項目の `t.seeValue` の失敗の理由にも、実際の値を出さない |
+| `t.fill(対象, 文字, { secret })` | 中身を消してから1文字ずつ入れる。`secret: true` とパスワード欄の値は表示も記録もしない。伏せた後は、その項目の `t.seeValue` の失敗の理由にも、実際の値を出さない。日付・時刻・色・つまみの欄（`<input type="date">` など）では、`'2026-12-28'` や `'09:30'` のような値を、押さずにまとめて入れる（`interval` は効かない）。受け付けない値は、元のままにして失敗にする |
 | `t.type(文字, { secret })` | 中身を消さずに、いまカーソルのある場所へ打つ。普通の入力欄だと確かめられなければ、値は伏せる。|
 | `t.paste(文字)` `t.paste({ files })` | いまカーソルのある場所に貼り付ける。Mac のクリップボードは使わない。ウェブと Electron だけ |
 | `t.attach(対象, ファイル)` | ファイル選択欄か、それを開くボタンを押して、ファイルを渡す。ウェブと Electron だけ。iOS の Safari では、選択欄そのものか、そのラベルを指す |
@@ -136,15 +142,21 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 | `t.longPress(対象, 秒)` `t.drag(どこから, どこへ)` | 長押し、ドラッグ。ドラッグの2つの対象は、同時に画面に収まる必要がある |
 | `t.swipe(対象, 'left', 長さ)` | 対象の上から払う。向きは `up`・`down`・`left`・`right` |
 | `t.draw(対象, [[0.1, 0.9], [0.5, 0.1]])` | 対象の中に、押したまま線を描く。点は、左上を `[0, 0]`、右下を `[1, 1]` とする割合 |
-| `t.key('Meta+S')` | キーを押す。iOS の Safari では使えない。iOS のアプリは `Enter` だけ、Android は `Enter`・`Tab`・`Escape`・`Backspace`・`Space` だけ |
-| `t.menu('ファイル', '保存')` | macOS のメニューバーから選ぶ。`electron` と `mac-app` だけ |
+| `t.key('Meta+S')` | キーを押す。`Shift+F5` のようなファンクションキーも使える。iOS の Safari では使えない。iOS のアプリは `Enter` だけ、Android は `Enter`・`Tab`・`Escape`・`Backspace`・`Space` だけ |
+| `t.menu('ファイル', '保存')` | macOS のメニューバーから選ぶ。`electron` と `mac-app` だけ。Electron では、選んだことがアプリに届くまで待ち、届かなければ失敗にする（コピーなど、OS が処理する項目は確かめられない）。ソースから起動した Electron では、アプリ名のメニューも `'Electron'` になる |
 | `t.window({ title, url, nth }, 呼び名)` | これから操作するウィンドウを選ぶ。`t.window()` で、手前のものに戻す。Electron だけ |
 | `t.setWindow({ x, y, width, height })` | ウィンドウの位置と大きさを変える。Chrome の幅と高さは、表示領域の大きさ。モバイルと iOS の Safari では使えない |
 | `t.answerDialog(答え)` | 次に開く `alert`・`confirm`・`prompt` への答えを、先に決める。`true`・`false` か、`prompt` への文字（Electron に `prompt` はない）。ウェブと Electron だけ |
 | `t.route(URL, 答え)` | 途中から通信を差し替える。後から書いたものが優先。Chrome と Electron だけ。答えの関数の例外は、項目の失敗になる（項目の終わりに、最長1秒待って確かめる）。返さないままの答えは、読み込み中の表示を確かめるときに使えるので、失敗にしない |
+| `t.setColorScheme('dark')` | 配色（ダークモード）を途中で切り替える。Chrome だけ |
 | `t.watch(ミリ秒)` | 動きを見せるための間 |
 
 ファイルの相対パスは、設定ファイルのフォルダが基準です。
+
+`t.fill` と `t.type` には、次の指定も書けます。
+
+- `{ interval: 120 }`：1文字ごとの間隔（ミリ秒）。`--speed` に関わらず、この間隔で打ちます。`--speed max` では文字の間がほとんどなくなり、人の打つ速さでは起きない不具合が出ることがあります。
+- `{ secret: false }`：伏せる値ではないと分かっているとき。普通の入力欄だと確かめられない場所では、値が伏せられ、同じ文字が以後の表示でも「（伏せた値）」になります。検索の言葉などに使います。パスワード欄だと分かれば、書いても伏せます。分からないこともあるので、伏せるべき値には使わないでください。
 
 | 判定 | 確かめること |
 |---|---|
@@ -177,7 +189,28 @@ await t.seeDialog('本当に削除しますか');
 await t.byHand('指紋で認証する', '「ようこそ」と表示される', () => t.see('ようこそ'), { timeout: 120_000 });
 ```
 
-項目には `manual: true` も書いてください。全件の実行が、人を待って止まるのを防ぐためです。
+項目には `manual: true` と `attended: true` も書いてください。全件の実行が人を待って止まるのと、`--headless` で必ず失敗するのを防ぐためです。
+カテゴリの項目がすべて `manual` なら、カテゴリの番号を指定するだけで、まとめて動かせます。
+
+`t.byHand` を使わなくても、本物の OS の機能（通知、クリップボード、ほかのアプリと取り合うショートカットなど）に触れる項目には、`attended: true` を書きます。
+`--headless` で動かしたときに、人の気づかないところで動き出すのを防ぐためです。
+
+### 途中で対象外にする
+
+動かしてみないと、確かめられるかが分からない項目は、`t.skip` で理由を残してやめます。結果は失敗ではなく「対象外」になり、理由は操作パネルと、実行の終わりのまとめに出ます。
+
+```js
+await t.step('カメラの一覧を開く', 'カメラの名前が並ぶ', async () => {
+  const found = await t.evaluate('カメラを探す', () => navigator.mediaDevices.enumerateDevices().then((d) => d.some((x) => x.kind === 'videoinput')));
+  if (!found) await t.skip('この Mac にはカメラがありません');
+  // …
+});
+```
+
+`prepare` の中では、引数の `skip` を使います：`prepare: ({ skip }) => { if (…) skip('理由'); }`
+
+- 実行先で決まるなら、`t.skip` ではなく `skipOn` に書きます。
+- **うまく動かないことを隠すために使わないでください。** 確かめられないのは環境のせいか、製品のせいかを、先に確かめます。
 
 ### 最後の手段: 処理を直接動かす
 
@@ -212,6 +245,12 @@ const home = t.device.app('home'); await t.device.home();
 await home.longPress({ role: 'img', name: 'メモ帳', exact: true }, 1.2);
 await home.tap({ role: 'button', name: '小型のウィジェット' }); await home.tap({ text: '今日のメモ' });
 
+// iOS：2種類目からのウィジェットは、空いた所を長押しし、一覧から選ぶ
+await home.longPress({ role: 'window', nth: 0 }, 1.5); await home.tap({ role: 'button', name: '編集' }); await home.tap({ role: 'button', name: 'ウィジェットを追加' });
+await home.tap({ role: 'searchbox' }); await home.type('メモ帳'); await t.watch(2000);
+await home.draw({ role: 'window', nth: 0 }, [[0.25, 0.3], [0.25, 0.3]]); await home.tap({ role: 'button', name: 'ウィジェットを追加' });
+await home.tap({ role: 'button', name: '完了' }); await t.device.home(); // 並べ替えの状態を終える。終えるまで、ウィジェットの中の文字は読めない
+
 // Android：空いた所を長押しし、一覧から選ぶ
 await home.longPress({ text: 'Home', exact: true }, 1.2);
 await home.tap({ text: 'Widgets', exact: true }); await home.fill({ role: 'textbox' }, 'メモ帳'); await home.tap({ text: 'メモ帳', exact: true });
@@ -221,7 +260,11 @@ await t.device.home(); await home.tap('今日のメモ');
 
 - `readFile` のパスは、アプリの保存場所の中の相対パスです。Android では、デバッグ用にビルドしたアプリで読めます。配布用のアプリも読むなら、[専用エミュレーターを作り直します](targets.md#android-の配布用のアプリが保存したファイルを読む)。iOS の App Group は `{ group: 'group.…' }` で指します。
 - ほかのアプリとホーム画面の文字は、端末の言語と OS の版で変わります。そこを通る項目は少なくします。
+- `t.device.home()` は、ホーム画面のほかのページから戻ると、1回目では直前に見ていたページが出ることがあります。1ページ目を開くには、2回呼びます。
+- iOS の写真のアプリは、`addFile` で入れた写真の日時を、撮影日時がなければ、元のファイルの作成日時にします。上書きでは作成日時が変わらないので、日時で見分けるときは、消してから作り直します。
+- Android で、アプリの画面が閉じてホーム画面などへ移ることを確かめるときは、`t.notSee` ではなく、移った先を見ます（例: `t.device.app('home').see(…)`）。アプリが手前にない間は、`t` では何も読めず、「ない」とも答えないためです。
 - iOS のアプリで折れた線を描くこと・ウェブの画面の二度押し・ホーム画面の長押しには、Xcode の公開されていない機能を使います（Xcode 27.3 と iOS 26.5 で確認）。Xcode の更新で使えなくなったときは、その操作だけを、理由を示して失敗にします。
+- iOS では、アイコンの長押しから置けるのは、アプリの1種類目のウィジェットだけです。一覧は、検索の欄を押すまで空のことがあります。検索で出た行は、OS が部品として伝えないので、名前では指せません。上の例のように、同じ点を2つ並べた `draw` で、位置を押します（iOS 26.5 で確認）。
 - 置いたウィジェットは、次の項目の始めに消します。
 - 入れたファイルは、次の項目の前と、終わるときに消します。同じ中身のファイルが元からあれば、それを使い、消しません。同じ名前で中身が違えば、上書きせずに失敗にします。**iOS の写真だけは外から消せないので、専用のシミュレーターに残ります**（[消し方](recipes.md#ios-の写真に入れた画像を消す)）。
 
@@ -266,6 +309,7 @@ await t.device.home(); await home.tap('今日のメモ');
 - `t.reload()` は、Electron だけで使えます。ほかのアプリでは `t.restart()` を使います。
 - 長い一覧で、まだ画面に現れていない行は `t.scrollTo` で探します。
 - Electron でウィンドウが複数あるときは、見えているもののうち、最後に開いたか、手前に来たものを動かします。決めた相手を動かすときは、`t.window` で選びます。
+- Electron では、起動の画面（スプラッシュ）からいつもの画面へ替わる間など、ウィンドウが1つもないときは、判定の制限時間まで待ちます。
 - `t.restart()` で開き直したウィンドウは動かしません。前の位置に戻るかを、`t.seeWindow` で確かめられます。
 
 ## できないこと
@@ -274,6 +318,7 @@ await t.device.home(); await home.tap('今日のメモ');
 
 - ウェブ：OS のメニューとダイアログ、新しいタブの操作。iOS の Safari では、項目ごとの条件（`browser`）★・`t.route` ★・`t.key` も使えません
 - アプリそのもの（`mac-app`・`ios-app`・`android-app`）：処理を動かすこと（`t.evaluate`）
+- 署名していない開発用の Electron での、macOS の通知（OS が通知を出さないことがあります）。署名したビルドを `path` に書いて確かめます
 - 2本指の操作、PC でのアプリの外（通知センター、メニューバーのアイコン、ほかのアプリ）の操作
 - アプリそのもの（`mac-app`・`ios-app`・`android-app`）への、`t.attach` ★・`t.dropFiles`・`t.paste` ★。OS のファイル選択の画面は、`t.tap` で操作できます
 - Android で、設定やブラウザなど、ほかのアプリの画面へ移った後の、`t` での操作と判定（`t.device.app` を使います）。許可・共有・ファイル選択など、OS がアプリの上に出す画面は、`t` で操作できます
@@ -286,6 +331,6 @@ await t.device.home(); await home.tap('今日のメモ');
   新しいウィンドウを開くなど、利用者の操作を条件とする機能が動かないことがあります。
 - Android のアプリでは、入力はキーを1つずつ押すのではなく、欄の中身を1文字ずつ伸ばす形になります。キーを押したときだけ動く処理は試せません。
   `t.type` で打つ間だけ、端末のキーボードを専用のものに切り替えます。その間、画面のキーボードは消えます。
-- iOS のホーム画面で、空いた所の長押しから、ウィジェットの一覧で選ぶこと（シミュレーターでは一覧が空になります）。アイコンの長押しから置きます
+- iOS のウィジェットの一覧で、検索して出た行を名前で指すこと（位置で押します。[端末のほかの画面を使う](#端末のほかの画面を使う)）
 
 補えないものが要る機能は、対応表に理由を書いて「テストしない」とします。

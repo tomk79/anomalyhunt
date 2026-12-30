@@ -73,13 +73,13 @@ export interface BrowserOptions {
   timezone?: string;
   /** 配色（ダークモード）。既定は、Mac の設定のまま */
   colorScheme?: 'light' | 'dark';
-  /** ページのコードより先に、ページの中で動かす関数。ページを開くたびに動きます。外側の変数は使えません */
-  init?: () => void;
+  /** ページのコードより先に、ページの中で動かす関数。ページを開くたびに動きます。外側の変数は使えないので、値は arg で渡します（JSON にできるもの） */
+  init?: (() => void) | { run: (arg: any) => void; arg: unknown };
   /** 通信の差し替え。先に書いたものが優先されます */
   routes?: Route[];
 }
 /** 差し替えの答え。'abort' は通信の失敗、'pass' は本物へ通します */
-export type RouteAnswer = 'abort' | 'pass' | { status?: number; headers?: Record<string, string>; /** JSON にして返す値 */ json?: unknown; /** 文字のまま返す中身 */ body?: string; contentType?: string };
+export type RouteAnswer = 'abort' | 'pass' | { status?: number; headers?: Record<string, string>; /** JSON にして返す値 */ json?: unknown; /** そのまま返す中身。画像などは Buffer で渡します */ body?: string | Uint8Array; contentType?: string };
 export interface RouteRequest { url: string; method: string; headers: Record<string, string>; body: string | null }
 export interface Route { /** 宛先。'https://api.example.com/**' のような形（* は / 以外、** はすべて）か、正規表現 */ url: string | RegExp; answer: RouteAnswer | ((request: RouteRequest) => RouteAnswer | Promise<RouteAnswer>) }
 
@@ -122,6 +122,13 @@ export interface TargetSpec {
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
+/** 入力の指定 */
+export interface TypeOptions {
+  /** true なら、値を表示も記録もしません。false は、伏せる値ではないと分かっているとき。普通の入力欄だと確かめられない場所でも、値を出します（パスワード欄だと分かれば、false でも伏せます） */
+  secret?: boolean;
+  /** 1文字ごとの間隔（ミリ秒）。書くと、速度の設定に関わらず、この間隔で打ちます。人の打つ速さで確かめたいときに使います */
+  interval?: number;
+}
 /** 判定の指定 */
 export interface SeeOptions { /** この判定だけの制限時間（ミリ秒）。省くと、設定の timeout */ timeout?: number }
 export interface WindowBounds { x: number; y: number; width: number; height: number }
@@ -139,10 +146,10 @@ export interface AppContext {
   hover(target: Target): Promise<void>;
   /** 右クリックします。開いたメニューの項目は、続けて t.tap で押します。モバイルの実行先では使えません。 */
   rightClick(target: Target): Promise<void>;
-  /** 入力欄の中身を消してから、1文字ずつ入力します。secret を付けた値とパスワード欄の値は、パネルにも記録にも出しません。 */
-  fill(target: Target, text: string, options?: { secret?: boolean }): Promise<void>;
+  /** 入力欄の中身を消してから、1文字ずつ入力します。secret を付けた値とパスワード欄の値は、パネルにも記録にも出しません。日付・時刻・色・つまみの欄（input の type）では、'2026-12-28' のような値を、押さずにまとめて入れます。 */
+  fill(target: Target, text: string, options?: TypeOptions): Promise<void>;
   /** 中身を消さずに、いまカーソルのある場所へ1文字ずつ打ちます。 */
-  type(text: string, options?: { secret?: boolean }): Promise<void>;
+  type(text: string, options?: TypeOptions): Promise<void>;
   /** 選択欄から、表示名で選びます。OS の選択メニューは開きません。 */
   select(target: Target, optionLabel: string): Promise<void>;
   /** 対象が見えるところまでスクロールします。 */
@@ -184,6 +191,9 @@ export interface AppContext {
   /** 通信を差し替えます。後から書いたものが優先されます。Chrome と Electron だけで使えます。 */
   route(url: Route['url'], answer: Route['answer']): Promise<void>;
 
+  /** 配色（ダークモード）を、途中で切り替えます。Chrome だけで使えます。 */
+  setColorScheme(scheme: 'light' | 'dark'): Promise<void>;
+
   /** 最後の手段。ページの中で関数を動かし、返した値を受け取ります。関数の中では、外側の変数を使えません。値は arg で渡します。 */
   evaluate<R, A = undefined>(description: string, fn: (arg: A) => R | Promise<R>, arg?: A, options?: SeeOptions): Promise<R>;
   /** 最後の手段。Electron のメインプロセスで関数を動かします。1つ目の引数は、require('electron') の中身です。 */
@@ -203,6 +213,8 @@ export interface AppContext {
   seeValue(target: Target, value: string, options?: SeeOptions): Promise<void>;
   /** 見えている数を確かめます。 */
   seeCount(target: Target, count: number, options?: SeeOptions): Promise<void>;
+  /** 自由な判定。関数が true を返すまで待ちます。例外は「まだ満たさない」とみなします。 */
+  check(description: string, test: () => unknown, options?: SeeOptions): Promise<void>;
 }
 
 /** 専用のシミュレーターとエミュレーターで、テスト対象のアプリの外を扱います */
@@ -224,10 +236,10 @@ export interface TestContext extends AppContext {
   step(operation: string, expect: string, body: () => Promise<void> | void): Promise<void>;
   /** 人に操作してもらうステップ。パネルに操作を示し、中身の判定が満たされるまで、長めに待ちます。 */
   byHand(operation: string, expect: string, body: () => Promise<void> | void, options?: { /** 待つ上限（ミリ秒）。既定は5分 */ timeout?: number }): Promise<void>;
-  /** 自由な判定。関数が true を返すまで待ちます。例外は「まだ満たさない」とみなします。 */
-  check(description: string, test: () => unknown, options?: SeeOptions): Promise<void>;
   /** 動きを人に見せるための間。速度の設定に従います。 */
   watch(ms: number): Promise<void>;
+  /** この環境では確かめられないと分かったときに、理由を添えて、ここで項目をやめます。結果は、失敗ではなく「対象外」になります。await を付けてください。 */
+  skip(reason: string): Promise<never>;
   /** 項目の instances に書いた、一緒に動いているアプリ */
   app(name: string): AppContext;
   /** アプリの外の操作。ios-app と android-app だけで使えます。 */
@@ -251,8 +263,10 @@ export interface Item {
   browser?: BrowserOptions;
   /** 一緒に動かす、2つ目からのアプリ。名前を付け、t.app(名前) で操作します。保存先は、それぞれに分かれます */
   instances?: Record<string, InstanceOptions>;
-  /** 項番を指定したときだけ動かします。全件とカテゴリの実行には含めません */
+  /** 項番を指定したときだけ動かします。全件の実行には含めません。カテゴリの実行では、カテゴリの項目がすべて manual のときだけ動かします */
   manual?: boolean;
+  /** 画面を出しているときだけ動かします。--headless では、アプリを起動せずに「対象外」にします。人の操作や、本物の OS の機能を使う項目に書きます */
+  attended?: boolean;
   run: (t: TestContext) => Promise<void>;
 }
 export interface Category { id: string; title: string; items: Item[] }
@@ -262,6 +276,8 @@ export interface PrepareContext {
   appDir?: string;
   /** 項目の instances ごとの保存先 */
   instances: Record<string, { dir?: string; appDir?: string }>;
+  /** この環境では確かめられないと分かったときに、理由を添えて、項目を始めずにやめます。結果は「対象外」になります */
+  skip(reason: string): never;
 }
 
 export interface AppLaunch {

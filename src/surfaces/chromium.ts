@@ -95,10 +95,15 @@ export class ChromiumSurface extends PlaywrightSurface {
     await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' });
     if (options.timezone) await cdp.send('Emulation.setTimezoneOverride', { timezoneId: options.timezone }).catch(() => { throw new AbortError(`browser.timezone の「${options.timezone}」は使えません`, ["'Asia/Tokyo' のような名前で書いてください"]); });
     await this.tab.emulateMedia({ colorScheme: options.colorScheme ?? null });
-    if (options.init) this.scripts.push((await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${sourceOf(options.init)})()` })).identifier);
+    if (options.init) {
+      const { run, arg } = typeof options.init === 'function' ? { run: options.init, arg: undefined } : options.init;
+      if (typeof run !== 'function') throw new AbortError('browser.init には、関数か { run, arg } を書いてください');
+      this.scripts.push((await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${sourceOf(run)})(${arg === undefined ? '' : JSON.stringify(arg)})` })).identifier);
+    }
     for (const r of [...options.routes ?? []].reverse()) await this.route(r.url, r.answer); // 後から足したものが優先されるので、逆の順に足す
     if (JSON.stringify(before) !== JSON.stringify(options.viewport) || this.moved) { this.moved = false; await this.resize(); }
   }
+  async setColorScheme(colorScheme: 'light' | 'dark') { this.guard(); await this.tab.emulateMedia({ colorScheme }); }
   /** シナリオの途中で、ウィンドウを動かしたか */
   private moved = false;
   async bounds(): Promise<WindowBounds> {

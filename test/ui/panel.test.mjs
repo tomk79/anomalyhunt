@@ -28,7 +28,7 @@ test('パネルで選んだ行から最後まで動き、速度・再生と一�
   await phase('idle'); await shot('1-idle'); assert.equal(await text('playLabel'), '再生');
   const catalog = [{ id: '1', items: [{ id: '1-1' }, { id: '1-2', manual: true }] }, { id: '2', items: [] }, { id: '3', items: [{ id: '3-1', manual: true }, { id: '3-2' }] }, { id: '4', items: [{ id: '4-1', manual: true }] }];
   assert.deepEqual(await panel.evaluate((c) => ['1', '1-2', '2', '3-1', '4', '4-1'].map((id) => fromHere(c, id)), catalog),
-    [['1-1', '3-2'], ['1-2', '3-2'], ['3-2'], ['3-1', '3-2'], ['4'], ['4-1']], '押した行から最後まで。後ろの manual と空のカテゴリは飛ばす');
+    [['1-1', '3-2'], ['1-2', '3-2'], ['3-2'], ['3-1', '3-2'], ['4-1'], ['4-1']], '押した行から最後まで。後ろの manual と空のカテゴリは飛ばし、すべて manual のカテゴリは、その行を押したときだけ動かす');
   assert.deepEqual(await panel.locator('#opt-view option').allTextContents(), ['PC 表示', 'モバイル表示', 'iOS シミュレーター']);
   await panel.selectOption('#opt-view', 'mobile'); await panel.selectOption('#opt-app', 'built'); await panel.click('[data-speed="4"]');
   await panel.click('[data-pick="1-3"]'); await phase('running'); assert.equal(await text('itemId'), '1-3'); assert.equal(await text('progress'), '1 / 4 項目', '選んだ行から最後まで'); assert.equal(await text('playLabel'), '一時停止');

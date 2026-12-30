@@ -13,6 +13,8 @@ export interface Found {
   value?: string;
   /** パスワード欄など、値を表示・記録してはいけないもの */
   secret?: boolean;
+  /** 1文字ずつ打てず、値をまとめて入れる欄の種類（date・time・color など） */
+  picker?: string;
 }
 /** アプリそのものを動かす実行先へ渡すもの。url は、開発サーバーを使う場合だけ入ります */
 export interface AppStart { url: string; area: Rect; env: Record<string, string>; /** 最初の起動から使う、項目の条件 */ launch?: LaunchOptions; /** 画面を出さずに動かすか */ headless?: boolean; /** ほかのアプリと並べるか。area からはみ出すウィンドウは縮めます */ shared?: boolean }
@@ -99,6 +101,9 @@ export interface Surface {
   /** next は、この後に入れる文字 */
   clearFocused(found?: Found, next?: string): Promise<void>;
   type(text: string): Promise<void>;
+  /** picker の欄に、押さずに、値をまとめて入れます（押すと、つまみが動いたり、選ぶ画面が開いたりする）。'ok' のほかは、元のまま */
+  setPicker?(target: SurfaceTarget, text: string): Promise<'ok' | 'missing' | 'readonly' | 'invalid'>;
+  setColorScheme?(scheme: 'light' | 'dark'): Promise<void>;
   select(target: SurfaceTarget, optionLabel: string, step?: Step): Promise<void>;
   /** 伏せる値のどれかが、画面に見えているか */
   shows(texts: string[]): Promise<boolean>;
@@ -131,7 +136,7 @@ export interface Outside {
 }
 
 /** 眺める人に見せる呼び名。ここにない役割は「もの」と呼びます */
-const ROLE_NAMES: Record<string, string> = { button: 'ボタン', link: 'リンク', textbox: '入力欄', searchbox: '検索欄', checkbox: 'チェック', radio: '選択ボタン', switch: 'スイッチ', combobox: '選択欄', option: '選択肢', tab: 'タブ', menu: 'メニュー', menuitem: 'メニューの項目', heading: '見出し', dialog: '確認の画面', list: '一覧', listitem: '一覧の項目', img: '画像', table: '表', row: '表の行', cell: '表のます', slider: 'つまみ', progressbar: '進み具合' };
+const ROLE_NAMES: Record<string, string> = { button: 'ボタン', link: 'リンク', textbox: '入力欄', searchbox: '検索欄', checkbox: 'チェック', radio: '選択ボタン', switch: 'スイッチ', combobox: '選択欄', option: '選択肢', tab: 'タブ', menu: 'メニュー', menuitem: 'メニューの項目', heading: '見出し', dialog: '確認の画面', list: '一覧', listitem: '一覧の項目', img: '画像', article: '記事', complementary: '補足の欄', region: '区画', navigation: '案内の欄', table: '表', row: '表の行', cell: '表のます', slider: 'つまみ', progressbar: '進み具合' };
 
 export const describeTarget = (t: SurfaceTarget): string => {
   if ('any' in t) return `「${t.any}」`;

@@ -84,7 +84,8 @@ func panelFocus(_ app: AXUIElement) -> AXUIElement? {
   return nil
 }
 let keys: [String: CGKeyCode] = ["Enter": 36, "Tab": 48, "Space": 49, "Backspace": 51, "Escape": 53, "Delete": 117, "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121, "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
-  "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47]
+  "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "'": 39, ";": 41, "\\": 42, "`": 50,
+  "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100, "F9": 101, "F10": 109, "F11": 103, "F12": 111]
 let source = CGEventSource(stateID: .privateState)
 
 func perform(_ r: [String: Any]) throws -> Any? {
@@ -179,6 +180,8 @@ func perform(_ r: [String: Any]) throws -> Any? {
   case "key":
     guard let name = r["key"] as? String, let code = keys[name.count == 1 ? name.lowercased() : name] else { throw Failure("知らないキーです: \(r["key"] ?? "")") }
     var flags: CGEventFlags = []; for m in r["modifiers"] as? [String] ?? [] { flags.insert(["Meta": .maskCommand, "Shift": .maskShift, "Alt": .maskAlternate, "Control": .maskControl][m] ?? []) }
+    // ファンクションキーには、本物のキーボードと同じ印を付ける
+    if name.count > 1 && name.hasPrefix("F") { flags.insert(.maskSecondaryFn) }
     press(code, flags); return nil
   case "move": // ほかのアプリ（シミュレーターなど）のウィンドウを、大きさを変えずに動かす。どのウィンドウかは、いまの位置と大きさと題名で決める。1つに決まらなければ、どれも動かさない
     guard let from = r["from"] as? [Double], from.count == 4 else { throw Failure("動かすウィンドウの位置がありません") }

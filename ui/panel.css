@@ -7,6 +7,7 @@ p,h2,dl,dd,ul{margin:0}h2{font-size:15px}ul{padding-left:1.2em}
 .sign span{display:flex;flex-direction:column;min-width:0}.sign small{font-size:12px}
 #phase{margin-top:8px;font-weight:600;min-height:1.6em}
 #byHand{margin-top:8px;border:3px solid #1a5fd0;border-radius:6px;background:#eaf1fd;padding:10px;font-size:16px;font-weight:700}
+#outcome{margin-top:8px;border:3px solid #1f7a3d;border-radius:6px;background:#eaf6ee;padding:10px;display:grid;gap:4px;overflow-wrap:anywhere}#outcome strong{font-size:18px;line-height:1.5}#outcome li{white-space:pre-line}#outcome[data-result=bad]{border-color:var(--red);background:#fdf0ef}
 dl{display:grid;gap:2px;margin-top:4px}dt{font-size:12px;color:var(--sub)}dd{font-size:18px;line-height:1.5;font-weight:600;min-height:3em;margin-bottom:6px;overflow-wrap:anywhere}
 #detail,#recordInfo,#saved{font-size:12px;color:var(--sub);min-height:1.6em;overflow-wrap:anywhere}
 button,select,input,textarea{font:inherit;color:inherit;border:1px solid #8d8c86;border-radius:6px;background:#fff;padding:7px 10px}

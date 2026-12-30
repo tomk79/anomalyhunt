@@ -11,7 +11,7 @@ export function category(id: string, title: string, items: Item[]): Category {
   return { id, title, items };
 }
 
-type ItemOptions = Partial<Pick<Item, 'start' | 'prepare' | 'skipOn' | 'launch' | 'browser' | 'instances' | 'manual'>>;
+type ItemOptions = Partial<Pick<Item, 'start' | 'prepare' | 'skipOn' | 'launch' | 'browser' | 'instances' | 'manual' | 'attended'>>;
 /** 項目。単独でも実行できるように、ほかの項目の結果に頼らずに書きます。 */
 export function item(id: string, title: string, run: Item['run']): Item;
 export function item(id: string, title: string, options: ItemOptions, run: Item['run']): Item;

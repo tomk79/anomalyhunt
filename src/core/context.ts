@@ -1,8 +1,8 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, Target, TestContext, WindowBounds } from '../types.js';
+import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, Target, TestContext, TypeOptions, WindowBounds } from '../types.js';
 import { describeTarget, type Found, type Outside, type Pasted, type Point, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
-import { BusyError, CheckError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
+import { BusyError, CheckError, SkipError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
 import type { Gate } from './gate.js';
 
 export interface ContextHooks {
@@ -12,6 +12,8 @@ export interface ContextHooks {
   onOperation(text: string, refined?: boolean): void;
   frame(rect: Rect | null): void;
 }
+/** 値をまとめて入れる欄の、値の書き方 */
+const PICKERS: Record<string, string> = { date: '2026-12-28', time: '09:30', 'datetime-local': '2026-12-28T09:30', month: '2026-12', week: '2026-W52', color: '#ff8800', range: '選べる範囲の数' };
 const FRAME_MS = 1000, KEY_MS = 90, BY_HAND_MS = 300_000;
 /** 貼り付けるファイルの種類 */
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', html: 'text/html' };
@@ -97,7 +99,7 @@ export function createContext(o: ContextOptions): RunningContext {
   /** 1つの画面に対する、操作と判定。label は、アプリが複数あるときの呼び名 */
   function appContext(raw: Surface, { url, start, label }: { url: string; start?: string; label?: string }): AppContext {
     const surface = limit(raw, track);
-    const secretTargets = new Set<string>(); /** いまカーソルのある欄の値を、伏せると決めているか */ let focusSecret = false;
+    const secretTargets = new Set<string>(); /** いまカーソルのある欄の値を、伏せると決めているか */ let focusSecret = false; /** カーソルがパスワード欄にあるかもしれないか。最後に押したものと、Tab で移ったかで決める */ let onSecret = false;
     /** t.window で付けた呼び名 */
     let named: string | undefined;
 
@@ -129,7 +131,10 @@ export function createContext(o: ContextOptions): RunningContext {
     }
     const center = ({ rect }: Found) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
     async function press(target: SurfaceTarget, seen?: (f: Found) => void) {
-      const found = await point(target, seen); focusSecret = secretTargets.has(JSON.stringify(target));
+      return tapOn(target, await point(target, seen));
+    }
+    async function tapOn(target: SurfaceTarget, found: Found) {
+      focusSecret = secretTargets.has(JSON.stringify(target)); onSecret = !!found.secret;
       await surface.tap(center(found), abort.signal, found);
       return found;
     }
@@ -155,21 +160,30 @@ export function createContext(o: ContextOptions): RunningContext {
     open: (to) => op(`「${to}」を開く`, () => surface.open(url ? new URL(to, url).href : to)),
     tap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を押す`, async () => { await press(t); }); },
     async fill(target, text, options) {
+      checkInterval(options);
       const t = normalize(target);
       const hide = () => { hiding = true; secretTargets.add(JSON.stringify(t)); if (text) secretTexts.add(text); };
       if (options?.secret) hide();
       // 押せなかったり、欄を空にできなかったり、アプリが書き戻したりすると、前の中身が残る。それも伏せる。パスワード欄は、画面には「•」しか出ない
       const hideOld = (x: Found) => { if (x.value?.trim()) secretTexts.add(x.value); else if (x.value === undefined && !x.secret) unreadable = true; };
       return op(`${describeTarget(t)}に入力する`, async () => {
-        const before = await press(t, (x) => { if (x.secret || secretTargets.has(JSON.stringify(t))) hideOld(x); });
-        // 押す前も後も、普通の入力欄だと確かめられたときだけ、値を見せる
-        const now = await surface.find(t);
-        if (options?.secret || now.length !== 1 || [before, now[0]].some((x) => x.secret || x.value === undefined)) hide();
+        const found = await point(t, (x) => { if (x.secret || secretTargets.has(JSON.stringify(t))) hideOld(x); });
+        if (found.picker && surface.setPicker) {
+          const d = describeTarget(t), hidden = secretTargets.has(JSON.stringify(t)); hooks.onOperation(mask(told(hidden ? `${d}に入力する（値は伏せています）` : `${d}に「${text}」と入力する`)), true);
+          const r = await surface.setPicker(t, text); if (r !== 'ok') throw new CheckError(r === 'invalid' ? `${d}に、その値は入れられません（書き方: ${PICKERS[found.picker] ?? found.picker}）` : r === 'readonly' ? `${d}は、書き換えられない欄です` : `${d}が見つかりません`);
+          focusSecret = hidden; onSecret = false; await gate.sleep(KEY_MS); return;
+        }
+        const before = await tapOn(t, found);
+        // 押す前も後も、普通の入力欄だと確かめられたときだけ、値を見せる。押すと欄が動いて見失うことがあるので、そのときは、カーソルのある欄で確かめる
+        const now = await surface.find(t), plain = (x: Found) => !x.secret && x.value !== undefined;
+        const cursor = now.length !== 1 || options?.secret === false ? await surface.focused?.() : undefined;
+        const sure = options?.secret === false || (now.length === 1 ? [before, now[0]].every(plain) : plain(before) && cursor?.secret === false);
+        if (options?.secret || !sure || cursor?.secret || [before, ...now].some((x) => x.secret)) hide();
         focusSecret = secretTargets.has(JSON.stringify(t));
         if (focusSecret) { [before, ...now].forEach(hideOld); if (now.length !== 1) unreadable = true; }
         hooks.onOperation(mask(told(focusSecret ? `${describeTarget(t)}に入力する（値は伏せています）` : `${describeTarget(t)}に「${text}」と入力する`)), true);
         await surface.clearFocused(now[0], text);
-        for (const ch of text) { await surface.type(ch); await gate.sleep(KEY_MS); }
+        for (const ch of text) { await surface.type(ch); await between(options); }
       });
     },
     select: (target, label) => { const t = normalize(target); return op(`${describeTarget(t)}で「${label}」を選ぶ`, async () => { await point(t); await surface.select(t, label, step); }); },
@@ -185,7 +199,7 @@ export function createContext(o: ContextOptions): RunningContext {
     back: () => op('前のページへ戻る', () => surface.back()),
     reload: () => op('ページを読み込み直す', () => surface.reload()),
     restart: () => op('アプリを開き直す', async () => { named = undefined; if (surface.restart) await surface.restart(); else await surface.open(new URL(start ?? '/', url).href); }),
-    longPress: (target, seconds = 1) => { const t = normalize(target); return op(`${describeTarget(t)}を長く押す`, async () => { const go = able('longPress', '長押し'); const f = await point(t); await go(center(f), seconds, f); }); },
+    longPress: (target, seconds = 1) => { const t = normalize(target); return op(`${describeTarget(t)}を長く押す`, async () => { const go = able('longPress', '長押し'); const f = await point(t); onSecret = !!f.secret; await go(center(f), seconds, f); }); },
     drag: (from, to) => { const a = normalize(from), b = normalize(to); return op(`${describeTarget(a)}を、${describeTarget(b)}まで動かす`, async () => { const go = able('drag', 'ドラッグ'); await point(a); await actionable(b, true);
       // 移動先までスクロールすると、移動元の位置が変わる。取り直したうえで、両方が画面に入っているかを確かめる
       const start = await actionable(a), ends = await surface.find(b);
@@ -194,18 +208,20 @@ export function createContext(o: ContextOptions): RunningContext {
     key: (keys) => op(`${keys} キーを押す`, async () => {
       const go = able('key', 'キーの操作'); const parts = keys.split('+').map((k) => k.trim()); const key = parts.pop()!; const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', meta: 'Meta', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', shift: 'Shift' };
       const modifiers = parts.map((m) => { const n = names[m.toLowerCase()]; if (!n) throw new Error(`t.key の「${m}」は使えません。Meta・Control・Alt・Shift のどれかを書いてください`); return n; }); if (!key) throw new Error('t.key に、押すキーを書いてください');
+      if (key === 'Tab') onSecret = true; // どの欄へ移ったかは分からない
       await go(key, modifiers);
     }),
     menu: (...names) => op(`メニューの「${names.join(' > ')}」を選ぶ`, async () => { const go = able('menu', 'メニューバー'); if (names.length < 2) throw new Error("t.menu には、t.menu('ファイル', '保存') のように、メニューの名前から順に書いてください"); await go(names); }),
-    doubleTap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}をダブルクリックする`, async () => { const go = able('doubleTap', 'ダブルクリック'); const f = await point(t); await go(center(f), f); }); },
+    doubleTap: (target) => { const t = normalize(target); return op(`${describeTarget(t)}をダブルクリックする`, async () => { const go = able('doubleTap', 'ダブルクリック'); const f = await point(t); onSecret = !!f.secret; await go(center(f), f); }); },
     hover: (target) => { const t = normalize(target); return op(`${describeTarget(t)}に、マウスを重ねる`, async () => { const go = able('hover', 'マウスを重ねる操作'); const f = await point(t); await go(center(f), f); }); },
-    rightClick: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を右クリックする`, async () => { const go = able('rightClick', '右クリック'); const f = await point(t); await go(center(f), f); }); },
+    rightClick: (target) => { const t = normalize(target); return op(`${describeTarget(t)}を右クリックする`, async () => { const go = able('rightClick', '右クリック'); const f = await point(t); onSecret = !!f.secret; await go(center(f), f); }); },
     type(text, options) {
+      checkInterval(options);
       if (options?.secret) { hiding = true; if (text) secretTexts.add(text); }
       // 途中で止められても、キーボードを戻し終えるまでを、この項目の操作として待つ
       return track(op('いまの位置に入力する', async () => {
         const hidden = await hideTyped(text, options?.secret); hooks.onOperation(mask(told(hidden ? 'いまの位置に入力する（値は伏せています）' : `いまの位置に「${text}」と入力する`)), true);
-        try { for (const ch of text) { await (surface.insert ? surface.insert(ch) : surface.type(ch)); await gate.sleep(KEY_MS); } }
+        try { for (const ch of text) { await (surface.insert ? surface.insert(ch) : surface.type(ch)); await between(options); } }
         finally { await raw.insertEnd?.(); }
       })) as Promise<void>;
     },
@@ -247,6 +263,7 @@ export function createContext(o: ContextOptions): RunningContext {
       await judge('t.seeDialog', async () => { await surface.pollDialog?.(); const [text] = surface.dialogTexts!; if (text === undefined) return `「${message}」のダイアログが開きません`; if (!text.includes(message)) return `ダイアログの文言が「${message}」のはずですが、「${text}」です`; surface.dialogTexts!.shift(); return undefined; }, options);
     },
     route: (to, answer) => op(`通信を差し替える（${to}）`, async () => { await able('route', '通信の差し替え')(to, answer); }),
+    setColorScheme: (scheme) => op(`配色を、${scheme === 'dark' ? '暗い' : '明るい'}ものに切り替える`, async () => { const go = able('setColorScheme', '配色の切り替え'); if (!['light', 'dark'].includes(scheme)) throw new Error("t.setColorScheme には、'light' か 'dark' を書いてください"); await go(scheme); await gate.sleep(600); }),
     evaluate: (description, fn, arg, options) => run(description, () => able('evaluate', 'ページの中での処理の実行')(fn, arg), options?.timeout),
     evaluateMain: (description, fn, arg, options) => run(description, () => able('evaluateMain', 'メインプロセスでの処理の実行')(fn, arg), options?.timeout),
 
@@ -256,12 +273,20 @@ export function createContext(o: ContextOptions): RunningContext {
     seeEnabled: (target, options) => judgeOne('t.seeEnabled', target, (f, d) => f.disabled ? `${d}が無効になっています` : undefined, options),
     seeDisabled: (target, options) => judgeOne('t.seeDisabled', target, (f, d) => f.disabled ? undefined : `${d}が無効になっていません`, options),
     seeCount: (target, count, options) => { const t = normalize(target); return judge('t.seeCount', async () => { const n = (await surface.find(t)).length; return n === count ? undefined : `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です`; }, options); },
+    async check(description, test, options) {
+      needStep('t.check');
+      const probe = async () => { checking++; try { return await test(); } finally { checking--; } }, what = told(`「${description}」`);
+      await until(async () => { try { return await probe() === true ? { ok: true, value: undefined } : { ok: false, why: `${what}を満たしません` }; } catch (e) { if (e instanceof StopError || e instanceof SkipError) throw e; return { ok: false, why: `${what}を満たしません（${messageOf(e)}）` }; } }, { ...options, noAnswer: `${what}の判定から、答えが返ってきません` });
+    },
     // 伏せた値は、別の欄や、一緒に動かすアプリに、形を変えて出ることもある（1234 → 12-34）。そのままの形しか伏せ字にできないので、一度でも伏せたら、実際の値は出さない
     seeValue: (target, value, options) => judgeOne('t.seeValue', target, (f, d) => f.value === value ? undefined : f.secret || hiding ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f.value ?? ''}」です`, options),
     };
+    /** 1文字ごとの間。決められていれば、速度の設定に関わらず、そのとおりに空ける */
+    async function between(options?: TypeOptions) { if (options?.interval === undefined) return gate.sleep(KEY_MS); await delay(options.interval); await gate.pass(); }
+    function checkInterval({ interval }: TypeOptions = {}) { if (interval !== undefined && !(Number.isFinite(interval) && interval >= 0)) throw new Error('interval には、0 以上の数（ミリ秒）を書いてください'); }
     /** いまカーソルのある欄が、普通の入力欄だと確かめられなければ、値を伏せる */
-    async function hideTyped(text: string, secret = false): Promise<boolean> {
-      const now = surface.focused && await surface.focused(); const hidden = secret || focusSecret || !now || now.secret; if (hidden) { hiding = true; if (text) secretTexts.add(text); } return hidden;
+    async function hideTyped(text: string, secret?: boolean): Promise<boolean> {
+      const now = surface.focused && await surface.focused(); const hidden = secret || focusSecret || (now ? now.secret : secret !== false || onSecret); if (hidden) { hiding = true; if (text) secretTexts.add(text); } return hidden;
     }
     return sealed(t);
   }
@@ -277,7 +302,7 @@ export function createContext(o: ContextOptions): RunningContext {
   async function runStep(operation: string, expect: string, body: () => Promise<void> | void, byHand?: number) {
     if (inStep) throw new Error('t.step の中に t.step は書けません');
     if (!operation?.trim() || !expect?.trim()) throw new Error(`${byHand ? 't.byHand' : 't.step'} には、操作と期待する結果の両方を書いてください`);
-    if (byHand && o.attended === false) throw new CheckError('画面を出さない実行では、人の操作を待てません。項目に manual: true を書くと、全件の実行には含めなくなります');
+    if (byHand && o.attended === false) throw new CheckError('画面を出さない実行では、人の操作を待てません。項目に attended: true を書くと、画面を出さない実行では対象外になります');
     await gate.pass();
     inStep = true; patience = byHand;
     hooks.onStep(mask(operation), mask(expect), ++stepIndex, !!byHand);
@@ -317,12 +342,8 @@ export function createContext(o: ContextOptions): RunningContext {
   const t: TestContext = Object.assign(main, sealed({
     step: (operation: string, expect: string, body: () => Promise<void> | void) => runStep(operation, expect, body),
     byHand: (operation: string, expect: string, body: () => Promise<void> | void, options?: { timeout?: number }) => runStep(operation, expect, body, options?.timeout ?? BY_HAND_MS),
-    async check(description: string, test: () => unknown, options?: SeeOptions) {
-      needStep('t.check');
-      const probe = async () => { checking++; try { return await test(); } finally { checking--; } };
-      await until(async () => { try { return await probe() === true ? { ok: true, value: undefined } : { ok: false, why: `「${description}」を満たしません` }; } catch (e) { if (e instanceof StopError) throw e; return { ok: false, why: `「${description}」を満たしません（${messageOf(e)}）` }; } }, { ...options, noAnswer: `「${description}」の判定から、答えが返ってきません` });
-    },
     watch: (ms: number) => gate.sleep(ms),
+    skip: async (reason: string) => { live(); if (!reason?.trim()) throw new Error('t.skip には、確かめられない理由を書いてください'); throw new SkipError(reason); },
   }), {
     env: o.env, device,
     app: (name: string) => {

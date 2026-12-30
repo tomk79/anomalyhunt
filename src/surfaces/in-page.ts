@@ -2,7 +2,7 @@
  * ページの中で実行する関数。文字列にして外から送るので、外側の変数や import を使えません。
  * 製品のページには何も残しません。
  */
-export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'focused' | 'paste' | 'shows' | 'clearData', target?: any, arg?: any): any {
+export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'insertText' | 'tapAt' | 'focused' | 'paste' | 'shows' | 'clearData' | 'setPicker', target?: any, arg?: any): any {
   const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const shown = (el: Element): boolean => {
     const r = el.getBoundingClientRect();
@@ -15,6 +15,10 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     while (stack.length) { const e = stack.pop()!; out.push(e); stack.push(...kids(e).reverse()); }
     return out;
   };
+  /** 1文字ずつ打つと、桁が合わなくなったり、動かなかったりする欄 */
+  const PICKERS = ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'];
+  /** ラベルなどを指していれば、その欄。ラベルに欄がいくつあっても、欄そのものを指していれば、それ自身 */
+  const fieldOf = (el: any): any => /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(el.tagName) ? el : el.closest?.('label')?.control ?? el;
   const roleOf = (el: Element): string => {
     const explicit = el.getAttribute('role'); if (explicit) return explicit.split(' ')[0];
     const tag = el.tagName.toLowerCase(); const type = (el.getAttribute('type') ?? '').toLowerCase();
@@ -26,9 +30,12 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
       if (type === 'search') return 'searchbox';
       return type === 'hidden' ? '' : 'textbox';
     }
+    // ページ全体のものだけが、バナーとフッターの役割を持つ
+    if (tag === 'header' || tag === 'footer') return el.parentElement?.closest('article,aside,main,nav,section') ? '' : tag === 'header' ? 'banner' : 'contentinfo';
+    if (tag === 'section' || tag === 'form') return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? tag === 'form' ? 'form' : 'region' : '';
     if (tag === 'a') return el.hasAttribute('href') ? 'link' : '';
     if (/^h[1-6]$/.test(tag)) return 'heading';
-    return ({ button: 'button', summary: 'button', textarea: 'textbox', select: 'combobox', option: 'option', ul: 'list', ol: 'list', li: 'listitem', img: 'img', dialog: 'dialog', nav: 'navigation', main: 'main', table: 'table', tr: 'row', td: 'cell', th: 'columnheader', progress: 'progressbar', iframe: 'iframe' } as Record<string, string>)[tag] ?? '';
+    return ({ button: 'button', summary: 'button', textarea: 'textbox', select: 'combobox', option: 'option', ul: 'list', ol: 'list', li: 'listitem', img: 'img', dialog: 'dialog', nav: 'navigation', main: 'main', table: 'table', tr: 'row', td: 'cell', th: 'columnheader', progress: 'progressbar', iframe: 'iframe', article: 'article', aside: 'complementary', search: 'search', figure: 'figure', hr: 'separator', output: 'status', meter: 'meter', fieldset: 'group', details: 'group', p: 'paragraph', blockquote: 'blockquote', menu: 'list' } as Record<string, string>)[tag] ?? '';
   };
   const labelOf = (el: any): string => {
     const ids = el.getAttribute('aria-labelledby');
@@ -70,7 +77,8 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
       const named = els.filter((e) => pressable.includes(roleOf(e)) && nameOf(e) === w);
       return named.length ? named : prefer(byText(els, t.any), (e) => norm((e as any).innerText ?? e.textContent), t.any);
     }
-    if (t.css !== undefined) { const m = new Set(roots.flatMap((r) => [...r.querySelectorAll(t.css)])); els = els.filter((e) => m.has(e)); }
+    // 部品の内側（shadow DOM）は querySelectorAll が探さないので、内側のものには1つずつ当てはめる
+    if (t.css !== undefined) { const m = new Set(roots.flatMap((r) => [...r.querySelectorAll(t.css)])); els = els.filter((e) => m.has(e) || (e.getRootNode() instanceof ShadowRoot && e.matches(t.css))); }
     if (t.testId !== undefined) els = els.filter((e) => e.getAttribute('data-testid') === t.testId);
     if (t.role) els = els.filter((e) => roleOf(e) === t.role);
     if (t.label !== undefined) {
@@ -177,6 +185,13 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
     el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     return true;
   }
+  if (op === 'setPicker') {
+    const a: any = found[0] && fieldOf(found[0]); if (!a || a.tagName !== 'INPUT' || !PICKERS.includes(a.type)) return 'missing'; if (a.readOnly) return 'readonly';
+    const was = a.value, set = (v: string) => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(a), 'value')?.set?.call(a, v); set(arg);
+    // 受け付けない書き方は、空や既定の値に直される。製品に知らせる前に、元へ戻す
+    if (!(a.type === 'range' ? arg !== '' && Number(a.value) === Number(arg) : a.type === 'color' ? a.value === arg.toLowerCase() : arg === '' || a.value !== '')) { set(was); return 'invalid'; }
+    a.focus({ preventScroll: true }); for (const type of ['input', 'change']) a.dispatchEvent(new Event(type, { bubbles: true, composed: type === 'input' })); return 'ok';
+  }
   if (op === 'select') {
     const el: any = found[0]; if (!el || el.tagName !== 'SELECT') return 'not-select';
     const option = [...el.options].find((o: any) => norm(o.label || o.text) === norm(arg)) as any;
@@ -199,6 +214,7 @@ export function inPage(op: 'find' | 'reveal' | 'select' | 'clearFocused' | 'inse
       rect: { x: r.x - ox, y: r.y - oy, width: r.width, height: r.height }, inView, offscreen, coveredBy,
       // ラベルなどを指していても、実際に入力を受ける欄で判断する
       secret: el.type === 'password' || el.closest?.('label')?.control?.type === 'password' || !!(el.closest?.('label') ?? el).querySelector?.('input[type=password]'),
+      picker: ((f: any) => f.tagName === 'INPUT' && PICKERS.includes(f.type) ? f.type : undefined)(fieldOf(el)),
       disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || !!el.closest?.('fieldset:disabled'),
       value: checkable ? String(el.checked) : el.tagName === 'SELECT' ? norm(el.selectedOptions[0]?.label) : 'value' in el && typeof el.value === 'string' ? el.value : el.isContentEditable ? el.innerText : undefined,
     };

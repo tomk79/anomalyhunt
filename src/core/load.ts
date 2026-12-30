@@ -64,14 +64,13 @@ function pick<T extends { id: string }>(list: T[], s: string): T | undefined {
   const near = list.filter((x) => plain(x.id) === plain(s)); if (near.length > 1) throw new AbortError(`「${s}」に当たるものが ${near.length} 個あります（${near.map((x) => x.id).join('・')}）`, ['一覧にあるとおりの番号を書いてください: npx anomalyhunt list']);
   return near[0];
 }
-/** 'all'・'4'・'4-1' を、実行する項目に直します。manual の項目は、項番で指定したときだけ含めます。 */
+/** 'all'・'4'・'4-1' を、実行する項目に直します。manual の項目は、項番で指定したときと、すべてが manual のカテゴリを指定したときだけ含めます。 */
 export function selectItems(categories: Category[], selectors: string[]): Item[] {
   const all = categories.flatMap((c) => c.items), auto = all.filter((i) => !i.manual);
   if (!selectors.length || selectors.includes('all')) { if (!auto.length) throw new AbortError('全件に含める項目がありません（どれも manual です）', ['項番を指定して実行してください']); return auto; }
   const picked = new Set<Item>();
   for (const s of selectors) {
-    const category = pick(categories, s), one = category ? undefined : pick(all, s); const hit = category ? category.items.filter((i) => !i.manual) : one ? [one] : [];
-    if (category?.items.length && !hit.length) throw new AbortError(`カテゴリ ${category.id} の項目は、どれも manual です`, [`項番を指定して実行してください: ${category.items.map((i) => i.id).join('・')}`]);
+    const category = pick(categories, s), one = category ? undefined : pick(all, s); const some = category?.items.filter((i) => !i.manual); const hit = some?.length ? some : category ? category.items : one ? [one] : [];
     if (!hit.length) throw new AbortError(`「${s}」に当たるカテゴリか項目がありません`, ['一覧: npx anomalyhunt list']);
     hit.forEach((i) => picked.add(i));
   }
