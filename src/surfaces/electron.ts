@@ -52,8 +52,9 @@ export function watchMenu({ Menu }: Pick<typeof Electron.CrossProcessExports, 'M
   const watch = () => {
     const item = find(); if (!item || item.role || item.submenu || typeof item.click !== 'function') return false;
     if (seen.has(item)) return true; seen.add(item); // 同じメニューを、もう一度設定するアプリがある
-    const was = item.click, mine = (...a: unknown[]) => { reached = true; stop(); return was.apply(item, a); };
-    item.click = mine; undo.push(() => { if (item.click === mine) item.click = was; }); return true;
+    // 見張る間に、アプリが処理を差し替えることもある。差し替えは受け取っておき、選ばれたら新しいほうを動かす
+    let now = item.click; const mine = (...a: unknown[]) => { reached = true; stop(); return now?.apply(item, a); }, put = (as: PropertyDescriptor) => Object.defineProperty(item, 'click', { configurable: true, enumerable: true, ...as });
+    put({ get: () => mine, set: (f) => { now = f; } }); undo.push(() => put({ value: now, writable: true })); return true;
   };
   if (!watch()) return false;
   // 手前に出たときなどに、メニューを作り直すアプリがある。前の項目が選ばれることもあるので、どちらも見張る
