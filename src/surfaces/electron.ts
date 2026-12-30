@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -36,7 +37,11 @@ export class ElectronSurface extends PlaywrightSurface {
   readonly view = 'electron';
   private app?: ElectronApplication; private helper?: MacHelper; private folder!: TestFolder; private options!: AppStart; private pid = 0;
   private inDialog = false; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page;
-  private kill = () => { try { this.app?.process().kill('SIGKILL'); } catch { /* すでに終わっている */ } };
+  /** 終わったアプリの process() は読めないので、起動したときに控えておく */
+  private proc?: ChildProcess;
+  private kill = () => { this.proc?.kill('SIGKILL'); };
+  private get running() { return !!this.app && this.proc?.exitCode === null && this.proc.signalCode === null; }
+  private live() { if (!this.running) throw new CheckError('アプリが終了しました'); return this.app!; }
   constructor(private target: ElectronTarget, private name: string, private dir: string, private binary?: string) { super(); }
   get appDir() { return this.folder?.dir; }
   private get home() { return this.target.isolation === 'home'; }
@@ -79,7 +84,7 @@ export class ElectronSurface extends PlaywrightSurface {
         ...(this.home ? ['--use-mock-keychain'] : [`--user-data-dir=${home}`]),
         ...(headless && !packaged ? ['-r', fileURLToPath(new URL('../../ui/hidden.cjs', import.meta.url))] : []), ...first,
         ...(packaged ? [] : [path.resolve(this.dir, entry ?? '.')]), ...args], cwd: this.dir, env, chromiumSandbox: true, colorScheme: null, timeout: 60_000 });
-      process.once('exit', this.kill);
+      this.proc = this.app.process(); process.once('exit', this.kill);
       this.pid = await this.app.evaluate(() => process.pid);
       for (const r of this.routes) await super.route(...r); // 開き直しても、差し替えは続ける
       this.app.on('window', (p) => this.watchDialogs(p)); this.app.windows().forEach((p) => this.watchDialogs(p));
@@ -103,8 +108,8 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** 見えているウィンドウと、手前に来た順番 */
   private async visible(): Promise<{ page: Page; order: number; id: number; title: string }[]> {
-    const app = this.app; if (!app) throw new CheckError('アプリが終了しました');
-    const at = new Map(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => [w.id, [(globalThis as any).anomalyhuntOrder?.get(w.id) ?? 0, w.getTitle()]] as [number, [number, string]])));
+    const app = this.live();
+    const at = new Map(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => [w.id, [(globalThis as any).anomalyhuntOrder?.get(w.id) ?? 0, w.getTitle()]] as [number, [number, string]])).catch((e) => { this.live(); throw e; }));
     const out: { page: Page; order: number; id: number; title: string }[] = [];
     for (const page of app.windows()) {
       if (page.isClosed()) continue;
@@ -129,7 +134,7 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   async bounds(): Promise<WindowBounds> { return (await this.app!.browserWindow(await this.page())).evaluate((w) => w.getBounds()); }
   async setBounds(want: Partial<WindowBounds>) { await (await this.app!.browserWindow(await this.page())).evaluate((w, b) => { w.setBounds({ ...w.getBounds(), ...b }); }, want); }
-  async evaluateMain(fn: Function, arg: unknown) { if (!this.app) throw new CheckError('アプリが終了しました'); return this.app.evaluate(fn as any, arg); }
+  async evaluateMain(fn: Function, arg: unknown) { return this.live().evaluate(fn as any, arg).catch((e) => { this.live(); throw e; }); }
   /** ウィンドウが開いた順と、手前に来た順を、アプリの側で数えます */
   private order() {
     return this.app!.evaluate(({ app, BrowserWindow }, { area, tile, hide }) => {
@@ -169,12 +174,12 @@ export class ElectronSurface extends PlaywrightSurface {
   private refuse(why: string) { return new AbortError(`アプリが、テスト専用のホームフォルダだけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を絶対パスで決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください'], 'safety'); }
   /** 普段のデータの場所が書き換わったことを、もう伝えたか */
   private told = false;
-  private async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
+  async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
   /** 終わるときに書かれた分も、何かを消す前に確かめる */
   async halt() { await this.stop(); await this.untouched(); }
   private async stop() {
     process.off('exit', this.kill); const app = this.app; this.app = undefined; if (!app) return;
-    const p = app.process(); await Promise.race([app.close().catch(() => {}), delay(4000)]);
+    const p = this.proc!; await Promise.race([app.close().catch(() => {}), delay(4000)]);
     if (p.exitCode === null && p.signalCode === null) { p.kill('SIGKILL'); await Promise.race([new Promise((r) => p.once('exit', r)), delay(3000)]); }
   }
   override async clearOwnData() { await this.folder.clear(); await this.furnish(); }
@@ -183,7 +188,7 @@ export class ElectronSurface extends PlaywrightSurface {
 
   /** OS が描いたダイアログと、開いているメニュー。開いている間は、画面の中を押せない */
   private async dialogs(complete = false): Promise<UiNode[]> {
-    const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog' || (n.role === 'menu' && solid(n))) out.push(n); else n.children.forEach(go); };
+    this.live(); const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog' || (n.role === 'menu' && solid(n))) out.push(n); else n.children.forEach(go); };
     (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete })).filter((r) => r.role !== 'menubar').forEach(go); return out;
   }
   /** Electron は、ページの alert と confirm を OS のダイアログで出す。Playwright から答えるだけでは画面に残り、後の操作をふさぐので、そのボタンを押して答える */
@@ -225,10 +230,11 @@ export class ElectronSurface extends PlaywrightSurface {
   override async focused() { this.inDialog = (await this.dialogs()).some((d) => d.role === 'dialog'); return this.inDialog ? null : super.focused(); }
   async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text }); else await (await this.page()).keyboard.type(text); }
   async key(key: string, modifiers: string[]) {
+    this.live();
     // アプリのメニューに割り当てたショートカットは、OS からのキー入力でないと届かない
     if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else await (await this.page()).keyboard.press(key);
   }
-  async menu(names: string[]) { await this.helper!.menu(this.pid, names); }
+  async menu(names: string[]) { this.live(); await this.helper!.menu(this.pid, names); }
   async open(url: string) { if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('この実行先は開発サーバーを使わないので、start と t.open でページを指定できません。画面の操作で進んでください'); await (await this.page()).goto(url, { waitUntil: 'load', timeout: 30_000 }); }
   async back() { await (await this.page()).goBack({ waitUntil: 'load' }); }
   async reload() { await (await this.page()).reload({ waitUntil: 'load' }); }
@@ -241,7 +247,7 @@ export class ElectronSurface extends PlaywrightSurface {
     if ((await this.dialogs()).length) { const [w] = await this.helper!.call<{ id: number }[]>('windows', { pid: this.pid }); if (w) return captureWindowPng(w.id).catch((e) => { throw new Error(`OS のダイアログが開いている間の画像には、「画面収録」の権限が要ります（${messageOf(e)}）`); }); }
     return (await this.page()).screenshot();
   }
-  async alive() { return !!this.app && this.app.windows().length > 0 && !!this.helper?.alive; }
+  async alive() { return this.running && this.app!.windows().length > 0 && !!this.helper?.alive; }
   async close(): Promise<string | void> {
     await this.stop(); this.helper?.close();
     // もう中止はできないので、知らせるだけにする

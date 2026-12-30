@@ -114,6 +114,8 @@ export interface Surface {
   clearOwnData(): Promise<void>;
   /** 画面が閉じられていないか */
   alive(): Promise<boolean>;
+  /** 普段のデータの場所が書き換わっていれば、AbortError を投げます。アプリが終了した後でも確かめられます */
+  untouched?(): Promise<void>;
   /** 人に知らせることがあれば、その文を返します。伏せる値が入りうるので、自分では表示しません */
   close(): Promise<string | void>;
 }

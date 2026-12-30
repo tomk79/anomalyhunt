@@ -33,7 +33,7 @@ public class Main extends Activity {
     TextView title = text(all, "メモ帳"); title.setAccessibilityHeading(true); place = text(all, "場所: ホーム");
     View green = new View(this); green.setBackgroundColor(0xff009900); green.setContentDescription("緑の四角"); all.addView(green, new LinearLayout.LayoutParams(320, 160)); TextView moved = text(all, "動き: なし");
     // 触った動きを、画面に出す。二度押しは、間の短い2回とみなす
-    green.setOnTouchListener(new View.OnTouchListener() { float x0, y0, top; long last; public boolean onTouch(View v, android.view.MotionEvent e) {
+    green.setOnTouchListener(new View.OnTouchListener() { float x0, y0, top; long last; public boolean onTouch(View v, android.view.MotionEvent e) { if (e.getToolType(0) != android.view.MotionEvent.TOOL_TYPE_FINGER) return true; /* 手描きの画面のように、指だけを受け付ける */
       v.getParent().requestDisallowInterceptTouchEvent(true); if (e.getAction() == 0) { x0 = e.getX(); y0 = e.getY(); top = y0; } top = Math.min(top, e.getY()); if (e.getAction() != 1) return true;
       float dx = e.getX() - x0, dy = e.getY() - y0; boolean far = Math.abs(dx) > 40 || Math.abs(dy) > 40; if (far) moved.setText("動き: " + (y0 - top > 40 && Math.abs(dy) < 40 ? "山形" : Math.abs(dx) > Math.abs(dy) ? dx < 0 ? "左" : "右" : dy < 0 ? "上" : "下"));
       else { if (e.getEventTime() - last < 400) moved.setText("動き: 二度"); last = e.getEventTime(); } return true; } });

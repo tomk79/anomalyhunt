@@ -10,5 +10,6 @@ export function summarize(reports: ItemReport[], categories: Category[]): string
   const lines = [`\n結果: ${count(reports)}（${time(sum(reports))}）`];
   for (const c of categories) { const list = reports.filter((r) => c.items.some((i) => i.id === r.id)); if (list.length) lines.push(`  ${c.id}  ${c.title}: ${count(list)}（${time(sum(list))}）`); }
   const bad = reports.filter((r) => r.result === 'failed' || (r.result === 'stopped' && r.message)); if (bad.length) lines.push('うまくいかなかった項目:', ...bad.map((r) => `  ${r.id}  ${r.message ?? ''}`));
+  if (reports.length && reports.every((r) => r.result === 'skipped')) lines.push('1件も動かしていません（すべて対象外）。項番と、実行先（--target・--view）が合っているかを確かめてください');
   return lines.join('\n');
 }

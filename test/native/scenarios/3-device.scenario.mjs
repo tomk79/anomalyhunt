@@ -17,6 +17,8 @@ export default category('3', '端末', [
       await t.device.addFile(photo); await t.device.addFile(text); if (ios) return; // iOS の「ファイル」は、開く場所が前回の続きになる
       await t.device.open('com.google.android.documentsui'); await t.device.app('com.google.android.documentsui', 'ファイル').see({ text: 'anomalyhunt-しるし.txt' });
     });
+    // 長押しで選ぶ一覧は、指で触ったときだけ反応する
+    if (!ios) await t.step('ファイルのアプリで、入れたファイルを長押しする', '1件が選ばれる', async () => { const app = t.device.app('com.google.android.documentsui', 'ファイル'); await app.longPress({ text: 'anomalyhunt-しるし.txt' }); await app.see({ text: '1 selected' }); });
   }),
   item('3-4', 'アイコンの長押しからウィジェットを置いて押す', { skipOn: ['mac', 'android', 'release'] }, async (t) => {
     const home = t.device.app('home'), icon = { role: 'img', name: 'Fixture', exact: true };

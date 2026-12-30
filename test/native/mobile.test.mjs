@@ -1,6 +1,8 @@
 // 専用のシミュレーターとエミュレーターで動かします。端末は別なので、同時に進めます。
 import assert from 'node:assert/strict';
 import { cp, readFile, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import http from 'node:http';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { delay } from '../../dist/core/errors.js';
@@ -31,6 +33,16 @@ async function framePosition(t, name) {
   await assert.rejects(s.find({ role: 'list' }), { name: 'BusyError' }); assert.equal(await s.shows(['画面にない文字']), true);
 }
 
+/** 別のプロセスが描く画面（ウェブのページと、共有シート）でも、押した場所と回数が合う */
+async function safari(t, s) {
+  const web = http.createServer((_q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta name="viewport" content="width=device-width"><title>x</title><button style="width:300px;height:150px;touch-action:manipulation" onclick="n.textContent=`押した数 ${++c}`">押す所</button><p id="n"></p><script>let c=0</script>'); }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => web.close());
+  await simctl('openurl', s.device.udid, `http://127.0.0.1:${web.address().port}/`); const c = drive(s.outside.app('com.apple.mobilesafari'), { timeout: 15_000 });
+  await c.step(async () => {
+    await c.t.doubleTap({ role: 'button', name: '押す所' }); await c.t.see({ text: '押した数 2' });
+    await c.t.tap({ testId: 'MoreMenuButton' }); await c.t.tap({ testId: 'ShareButton' }); const copy = { testId: 'actionGroupCell', nth: 0 }; await c.t.see(copy); await delay(1500); await c.t.tap(copy); await c.t.notSee(copy); // 「コピー」を押すと、シートが閉じる
+  });
+}
+
 /** 端末に入れるファイル・ホーム画面・途中で止めた入力。枠を使わないので、画面を出さずに確かめる */
 async function outsideApp(t, name) {
   const { dir, config } = await loadConfig(await configFor(name)); const s = destination(config, { target: name }).create(dir); t.after(() => s.close());
@@ -42,7 +54,7 @@ async function outsideApp(t, name) {
   await put(); try { await s.outside.addFile(file); await s.dropAdded(); assert.equal(await read(), 'あ'); await writeFile(file, 'い'); await assert.rejects(s.outside.addFile(file), /同じ名前の別のファイル/); assert.equal(await read(), 'あ'); await drop(); await s.outside.addFile(file); await writeFile(file, 'う'); await s.outside.addFile(file); assert.equal(await read(), 'う'); await s.dropAdded(); await assert.rejects(read()); } finally { await drop(); }
   // ホーム画面を相手にしたまま、アプリが手前に出ることがある
   const home = s.outside.app('home'); await s.outside.home(); await home.find({ any: 'x' }); const bare = await home.shows(['画面にない文字']); await s.outside.open(); assert.deepEqual([bare, await home.shows(['画面にない文字'])], [name === 'android', true]); // Android のホーム画面は、壁紙などの読めないウィンドウがあるので、いつも「ないとは言えない」
-  if (name !== 'android') return;
+  if (name === 'ios') return safari(t, s);
   // 打っている途中で止めても、キーボードは元に戻る
   const ime = async () => (await s.adb.shell('settings', 'get', 'secure', 'default_input_method')).trim(), usual = await ime(); await s.clearOwnData(); await s.begin('/'); const c = drive(s, { timeout: 5000 }); const typing = c.step(async () => { await c.t.tap({ label: 'メモの内容' }); await c.t.type('あいうえおかきくけこさしすせそ'); }).catch((e) => e.name);
   for (const until = Date.now() + 20_000; await ime() === usual && Date.now() < until;) await delay(50); assert.notEqual(await ime(), usual); assert.equal(await c.end(), true); assert.equal(await typing, 'StopError'); assert.equal(await ime(), usual);

@@ -264,7 +264,10 @@ export class Session {
   }
   /** これまでに一度でも伏せた値は、別の項目の失敗の文にも出さない */
   private hide(x: unknown) { const mask = maskWith(this.everSecret.flatMap((s) => [...s])); return x instanceof Error ? maskError(x, mask) : new Error(mask(messageOf(x))); }
-  private async closeSurface(s: Surface) { const note = await s.close(); if (note) console.error(this.hide(note).message); }
+  /** 閉じるときのつまずきは知らせるだけにし、サーバーやロックの片付けへ進む。普段のデータが書き換わっていたら、その知らせを返す */
+  private async closeSurface(s: Surface): Promise<string | void> { return s.close().catch((e) => { console.error(this.hide(e).message); }); }
+  /** もう中止はできないときに、知らせるだけにします */
+  private tell(note: string | void) { if (note) console.error(this.hide(note).message); }
   private find(id: string) { return this.state.catalog.flatMap((c) => c.items).find((i) => i.id === id); }
   private result(id: string, r: ItemResult) { const i = this.find(id); if (i) i.result = r; this.changed(); }
 
@@ -289,7 +292,7 @@ export class Session {
     const all: Running[] = [env, ...env.others.values()];
     try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); for (const { surface } of all) await surface.settle(); }); } finally { if (!await end()) this.stale = true; }
     // 項目の間に、アプリが普段の保存先へ書いていないか。次のリセットを待たずに気づく
-    for (const { surface } of all) if (surface.begin && !this.stale && await surface.alive()) await surface.verifyIsolation?.();
+    for (const { surface } of all) if (surface.begin && !this.stale) { if (await surface.alive()) await surface.verifyIsolation?.(); else await surface.untouched?.(); }
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
   }
 
@@ -339,7 +342,7 @@ export class Session {
   /** 項目の instances を、必要なものだけ動いている状態にします */
   private async ensureInstances(it: Item, env: Environment) {
     const names = Object.keys(it.instances ?? {}); const to = this.to, { dir } = this.project, { headless } = this.how;
-    for (const [name, r] of env.others) if (!names.includes(name) || !await r.surface.alive()) { env.others.delete(name); await this.closeSurface(r.surface); }
+    for (const [name, r] of env.others) if (!names.includes(name) || !await r.surface.alive()) { env.others.delete(name); const note = await this.closeSurface(r.surface); if (note) throw new AbortError(note, [], 'safety'); }
     const [first, ...rest] = splitArea(this.ui.area(), names.length + 1); const shared = names.length > 0;
     await env.surface.setArea?.(first, shared);
     for (const [i, name] of names.entries()) {
@@ -424,7 +427,7 @@ export class Session {
     const key = JSON.stringify([to.name, to.server, to.view, services]);
     const now = this.environment;
     if (now?.key === key && !this.stale && (now.app?.running ?? true) && await now.surface.alive()) return now;
-    await this.teardown();
+    const notes = await this.teardown(); if (notes.length) throw new AbortError(notes.join('\n'), [], 'safety'); // 控え直すと、書き換わった後の状態が基準になってしまう
     const prep = (preparing: string) => { if (this.stopping) throw new StopError(); this.changed({ phase: 'preparing', preparing }); };
     const { config, dir } = this.project;
     prep('必要な準備と権限を確かめています');
@@ -453,20 +456,21 @@ export class Session {
       prep('接続先がテスト専用かを確かめています');
       await safety.verify(surface, !surface.begin);
       prep(/^ios/.test(to.view) ? 'シミュレーターを起動しています（1〜2分かかることがあります）' : to.view === 'android-app' ? 'エミュレーターを起動しています（初めては、数分かかることがあります）' : surface.begin ? 'アプリを起動しています' : 'ブラウザを起動しています');
-      undo.push(() => this.closeSurface(surface));
+      undo.push(async () => this.tell(await this.closeSurface(surface)));
       await surface.launch({ url: ctx.url, area: this.ui.area(), env, launch: launchOptions, headless: this.how.headless }); setUp();
       return this.environment = { key, app, surface, safety, stopServices: svc.stop, unlock, storage, ctx, others: new Map() };
     } catch (e) { for (const f of undo.reverse()) await f().catch(() => {}); throw e; }
   }
-  private async teardown() {
+  /** 途中で閉じた画面からの、普段のデータが書き換わったという知らせを返します */
+  private async teardown(): Promise<string[]> {
     const e = this.environment; this.environment = undefined; this.stale = false;
-    if (!e) return;
-    for (const r of e.others.values()) await this.closeSurface(r.surface);
-    await this.closeSurface(e.surface); await e.app?.stop(); await e.stopServices();
-    await this.release(e.unlock);
+    if (!e) return [];
+    const notes: string[] = []; for (const s of [...[...e.others.values()].map((r) => r.surface), e.surface]) { const note = await this.closeSurface(s); if (note) notes.push(note); }
+    await e.app?.stop(); await e.stopServices();
+    await this.release(e.unlock); return notes;
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
-  close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); await this.teardown(); })(); }
+  close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); for (const note of await this.teardown()) this.tell(note); })(); }
 
   private async anomaly() {
     const { current, options } = this.state;

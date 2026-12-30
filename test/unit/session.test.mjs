@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { browserStorage, item } from '../../dist/index.js';
 import { AbortError, MissingDeviceError } from '../../dist/core/errors.js';
 import { lockProject } from '../../dist/core/storage.js';
-import { FakeSurface, fine, push, results, session, wait } from '../helper.mjs';
+import { FakeSurface, fine, freePort, push, results, session, wait } from '../helper.mjs';
 
 test('失敗したらその画面で止まり、やり直しも次へ進むこともできる', async (t) => {
   const { s, ui, surface } = await session(t, [push, fine]);
@@ -37,6 +37,21 @@ test('終了が重なっても、片付けが終わるまでどれも戻らな�
   const { s, ui, dir } = await session(t, [fine], { surface, port: 4890 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'running');
   void s.handle({ type: 'quit' }); await s.close(); assert.equal(surface.log.filter((l) => l === 'close').length, 1);
   await assert.rejects(fetch('http://127.0.0.1:4890/')); await assert.rejects(readFile(path.join(dir, '.anomalyhunt', 'run.lock')));
+});
+test('画面を閉じるときにつまずいても、サーバーとロックを片付け、次も始められる', async (t) => {
+  const surface = new FakeSurface(); surface.close = async () => { surface.log.push('close'); throw new Error('閉じられません'); }; const port = await freePort();
+  const { s, ui, dir } = await session(t, [fine], { surface, port }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished');
+  surface.alive = async () => false; await s.handle({ type: 'start', selectors: ['1-2'] }); await s.done(); assert.equal(ui.last.phase, 'finished', ui.last.problem?.message);
+  await s.close(); assert.equal(surface.log.filter((l) => l === 'close').length, 2); await assert.rejects(fetch(`http://127.0.0.1:${port}/`)); await assert.rejects(readFile(path.join(dir, '.anomalyhunt', 'run.lock')), { code: 'ENOENT' });
+});
+test('アプリが途中で終わっても、普段のデータの書き換えに気づいたら、次へ進まずに中止する', async (t) => {
+  const it = (id) => item(id, 'x', (c) => c.step('見る', '見える', () => c.see('押す'))); const note = '普段のデータの場所が書き換わりました';
+  for (const how of ['項目の終わり', '次の準備']) {
+    const surface = new FakeSurface(); surface.begin = async () => { surface.log.push('begin'); }; surface.alive = async () => false;
+    if (how === '項目の終わり') surface.untouched = async () => { throw new AbortError(note, [], 'safety'); }; else surface.close = async () => { surface.log.push('close'); return note; };
+    const { s, ui } = await session(t, [it('1-1'), it('1-2')], { surface, port: await freePort() }); s.how.keepGoing = true;
+    await s.handle({ type: 'start', selectors: ['all'] }); await s.done(); assert.equal(ui.last.phase, 'aborted', how); assert.match(ui.last.problem.message, /書き換わりました/); assert.equal(surface.log.filter((l) => l === 'launch').length, 1, '起動し直さない');
+  }
 });
 test('「始める」が続けて届いても、実行は1つだけ', async (t) => {
   const surface = new FakeSurface(); let now = 0, most = 0; const slow = surface.clearOwnData.bind(surface); surface.clearOwnData = async () => { now++; most = Math.max(most, now); await new Promise((r) => setTimeout(r, 200)); await slow(); now--; };

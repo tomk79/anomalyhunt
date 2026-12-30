@@ -141,7 +141,11 @@ public class Server extends Instrumentation {
     send(t, MotionEvent.ACTION_UP, toX, toY);
   }
   private void send(long down, int action, float x, float y) {
-    MotionEvent e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0); e.setSource(InputDevice.SOURCE_TOUCHSCREEN); ui.injectInputEvent(e, true); e.recycle();
+    // 何で触ったかを省くと「不明」になり、指だけを受け付ける手描きの画面や、長押しで選ぶ一覧が反応しない
+    MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(); p.id = 0; p.toolType = MotionEvent.TOOL_TYPE_FINGER;
+    MotionEvent.PointerCoords c = new MotionEvent.PointerCoords(); c.x = x; c.y = y; c.pressure = action == MotionEvent.ACTION_UP ? 0 : 1; c.size = 1;
+    MotionEvent e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, new MotionEvent.PointerProperties[] { p }, new MotionEvent.PointerCoords[] { c }, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+    ui.injectInputEvent(e, true); e.recycle();
   }
   private static String s(CharSequence c) { return c == null ? "" : c.toString(); }
   /** 読めなかった部品があったか。画面が切り替わる途中などに起こる */

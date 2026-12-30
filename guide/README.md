@@ -114,7 +114,7 @@ npx anomalyhunt 4                     # カテゴリ
 npx anomalyhunt 4-1                   # 項目
 npx anomalyhunt 4-1 --view ios --app built --service weather=local --speed 2
 npx anomalyhunt 4-1 --target android  # 設定に targets を書いたとき
-npx anomalyhunt all --speed 4 --exit  # 終わったら閉じる。失敗か中止なら終了コード 1
+npx anomalyhunt all --speed 4 --exit  # 終わったら閉じる。失敗・中止と、1件も動かさなかったときは、終了コード 1
 npx anomalyhunt all --headless --keep-going --speed max  # 画面を出さず、失敗しても最後まで進める
 ```
 
@@ -125,6 +125,7 @@ npx anomalyhunt all --headless --keep-going --speed max  # 画面を出さず、
 | `--speed max` | 眺めるための間を、ほとんど置かない。自動判定の制限時間は変わらない |
 | `--no-build` | 実行先の `build` を動かさず、いまある成果物を使う。古いままでも気づけないので、書いている途中だけに使う |
 
+- `--exit` か `--headless` を付けると、最後に終了コードを返します。1件以上が成功し、失敗も中止もなければ 0、それ以外は 1 です。選んだ項目がすべて `skipOn` の対象外だったときも 1 になります。
 - 番号は、書いたとおりのものを先に探し、なければ `3` で `03` に、`3-1` で `03-01` に当たります。
 - **`--headless` と `--speed max` では、人が異変を探せません。** 自動の判定が通るかを先に確かめるためのもので、眺める実行の代わりにはなりません。
 - Electron の `--headless` は、ウィンドウを透明にして動かします。OS のダイアログとメニューは見えます。配布と同じ形（`path`）では、開いた瞬間だけ見えることがあります。

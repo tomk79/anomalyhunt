@@ -41,7 +41,7 @@ test('Electron: OS の保存ダイアログの入力欄に、文字を入れ直�
 const tools = path.join(import.meta.dirname, 'electron-tools'); const toolsFrom = { from: path.join(import.meta.dirname, 'anomalyhunt.config.mjs'), scenarios: path.join(import.meta.dirname, 'scenarios-tools') };
 test('Electron: ホームごと分けた起動・複数のアプリとウィンドウ・ファイルを、画面を出さずに確かめる', async (t) => {
   const { code, out } = await hunt(t, await config('tools-hidden', { kind: 'electron', entry: tools, isolation: 'home', tileWindows: true, build: 'exit 1' }, toolsFrom), ['--headless', '--keep-going', '--no-build', '--speed', 'max']);
-  assert.equal(code, 0, out); assert.match(out, /結果: 成功 7（/); assert.match(out, /01 {2}起動と保存先: 成功 5/);
+  assert.equal(code, 0, out); assert.match(out, /結果: 成功 11（/); assert.match(out, /01 {2}起動と保存先: 成功 5/);
 });
 test('Electron: OS のメニューを選び、人の操作を待つ。項番を指定したときだけ動く', async (t) => {
   const { code, out } = await hunt(t, await config('tools', { kind: 'electron', entry: tools, isolation: 'home' }, toolsFrom), ['2-3', '2-4'], {}, []); assert.equal(code, 0, out);

@@ -2,7 +2,7 @@ import Network
 import XCTest
 
 /// シミュレーターの中で動く操作役。1行の JSON で命令を受け、1行の JSON で答えます。
-/// アプリには何も入れず、XCUITest の公開された機能だけを使います。例外は、画像に写るものを確かめる `Behind` と、折れた線と、ホーム画面の長押しからの操作を送る `Finger` だけです。
+/// アプリには何も入れず、XCUITest の公開された機能だけを使います。例外は、画像に写るものを確かめる `Behind` と、折れた線・ウェブの画面の二度押し・ホーム画面の長押しからの操作を送る `Finger` だけです。
 final class Runner: XCTestCase {
   /// XCUITest は、シートや警告が出ると、その後ろを木から黙って省く。暗くなっても見えているので、画像を残してよいかの判断には足りない。
   /// 公開された方法では、省かれたことも分からないため、読む間だけ、省かない指定を内部の設定に加える。
@@ -23,11 +23,11 @@ final class Runner: XCTestCase {
       guard ready else { return nil }; on = true; used = false; defer { on = false }; let d = try body(); return used ? d : nil
     }
   }
-  /// 公開された操作では、折れた線をなぞれない。ホーム画面のアイコンの長押しと、それで出たメニューを押すことも、画面が落ち着くのを待ち続けて戻らない。
-  /// この2つだけ、指の動きをそのまま送る内部の機能を使う。Xcode が変わって使えなくなったら、押さずに失敗として知らせる
+  /// 公開された操作では、折れた線をなぞれない。ホーム画面のアイコンの長押しと、それで出たメニューを押すことも、画面が落ち着くのを待ち続けて戻らない。二度押しは、ウェブの画面に1回分しか届かない。
+  /// この3つだけ、指の動きをそのまま送る内部の機能を使う。Xcode が変わって使えなくなったら、押さずに失敗として知らせる
   private enum Finger {
-    static func send(_ points: [CGPoint], hold: Double) throws {
-      let fail = { (why: String) in NSError(domain: "anomalyhunt", code: 3, userInfo: [NSLocalizedDescriptionKey: "この版の Xcode では、折れた線を描くことと、ホーム画面の長押しができません（\(why)）"]) }
+    static func send(_ points: [CGPoint], hold: Double, lift after: Double = 0.05) throws {
+      let fail = { (why: String) in NSError(domain: "anomalyhunt", code: 3, userInfo: [NSLocalizedDescriptionKey: "この版の Xcode では、折れた線を描くことと、ウェブの画面の二度押しと、ホーム画面の長押しができません（\(why)）"]) }
       let begin = NSSelectorFromString("initForTouchAtPoint:offset:"), move = NSSelectorFromString("moveToPoint:atOffset:"), lift = NSSelectorFromString("liftUpAtOffset:")
       let named = NSSelectorFromString("initWithName:interfaceOrientation:"), add = NSSelectorFromString("addPointerEventPath:"), go = NSSelectorFromString("synthesizeWithError:"), alloc = NSSelectorFromString("alloc")
       guard let path = NSClassFromString("XCPointerEventPath") as? NSObject.Type, let record = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type else { throw fail("機能がない") }
@@ -37,10 +37,10 @@ final class Runner: XCTestCase {
       typealias Add = @convention(c) (AnyObject, Selector, AnyObject) -> Void; typealias Go = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> Bool
       let (b, m, l, n, a, g) = (unsafeBitCast(try get(path, begin), to: Begin.self), unsafeBitCast(try get(path, move), to: Move.self), unsafeBitCast(try get(path, lift), to: Lift.self), unsafeBitCast(try get(record, named), to: Named.self), unsafeBitCast(try get(record, add), to: Add.self), unsafeBitCast(try get(record, go), to: Go.self))
       guard let first = points.first, let p0 = path.perform(alloc)?.takeUnretainedValue(), let r0 = record.perform(alloc)?.takeUnretainedValue() else { throw fail("始められない") }
-      let finger = b(p0, begin, first, 0).takeRetainedValue(); var at = hold
+      let all = n(r0, named, "anomalyhunt", UIInterfaceOrientation.portrait.rawValue).takeRetainedValue(); var at = hold
+      let finger = b(p0, begin, first, 0).takeRetainedValue()
       for (from, to) in zip(points, points.dropFirst()) { for k in 1...12 { at += 0.02; let f = Double(k) / 12; m(finger, move, CGPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f), at) } }
-      l(finger, lift, at + 0.05)
-      let all = n(r0, named, "anomalyhunt", UIInterfaceOrientation.portrait.rawValue).takeRetainedValue(); a(all, add, finger)
+      l(finger, lift, at + after); a(all, add, finger)
       var error: NSError?; if !g(all, go, &error) { throw error ?? fail("送れない") }
     }
   }
@@ -119,7 +119,10 @@ final class Runner: XCTestCase {
     case "press": point("x", "y").press(forDuration: r["seconds"] as? Double ?? 1); return nil
     case "drag": point("x", "y").press(forDuration: r["hold"] as? Double ?? 0.05, thenDragTo: point("toX", "toY"), withVelocity: r["fast"] as? Bool ?? false ? .fast : .default, thenHoldForDuration: r["fast"] as? Bool ?? false ? 0 : 0.1); return nil
     case "path": try Finger.send((r["points"] as? [[Double]] ?? []).map { CGPoint(x: $0[0], y: $0[1]) }, hold: r["hold"] as? Double ?? 0.05); return nil
-    case "doubleTap": point("x", "y").doubleTap(); return nil
+    case "doubleTap":
+      guard r["web"] as? Bool ?? false else { point("x", "y").doubleTap(); return nil }
+      // 1つの記録に2回分を入れると、ウェブの画面には1回分しか届かない。間が空きすぎないように、触れる時間を短くして、2回送る
+      let p = CGPoint(x: r["x"] as? Double ?? 0, y: r["y"] as? Double ?? 0); for _ in 0..<2 { try Finger.send([p], hold: 0, lift: 0.02) }; return nil
     case "activate": app.activate(); return app.wait(for: .runningForeground, timeout: 10)
     case "type": app.typeText(r["text"] as? String ?? ""); return nil
     case "clear":

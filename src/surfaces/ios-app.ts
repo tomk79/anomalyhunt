@@ -30,10 +30,10 @@ export function markFields(roots: UiNode[]): UiNode[] {
 }
 /** 絵文字などは、いくつもの符号で1文字になり、1回の Backspace で消える。多く送ると、空になった後にも届く。足りない分は、読み直してから送る */
 const letters = new Intl.Segmenter('ja', { granularity: 'grapheme' });
-/** iOS は、ウィジェットの中身の位置を、ウィジェットの左上を原点にして伝える。そのまま押すと、別のアプリに当たるので、画面での位置に直す */
-export function placeWidgets(n: UiNode, dx = 0, dy = 0, up?: UiNode['rect']): UiNode {
+/** iOS は、ウィジェットや共有シートのように別のプロセスが描く中身の位置を、その枠の左上を原点にして伝える。そのまま押すと、別のものに当たるので、画面での位置に直す */
+export function placeRemote(n: UiNode, dx = 0, dy = 0, up?: UiNode['rect']): UiNode {
   const [x, y, w, h] = n.rect; if (up && !dx && !dy && !x && !y && (up[0] || up[1]) && w > 0 && Math.abs(w - up[2]) < 1 && Math.abs(h - up[3]) < 1) [dx, dy] = up;
-  return { ...n, rect: [x + dx, y + dy, w, h], children: n.children.map((c) => placeWidgets(c, dx, dy, n.rect)) };
+  return { ...n, rect: [x + dx, y + dy, w, h], children: n.children.map((c) => placeRemote(c, dx, dy, n.rect)) };
 }
 /** ホーム画面。アイコンの長押しは、公開された機能では戻ってこないので、内部の機能で送る */
 const SPRINGBOARD = 'com.apple.springboard';
@@ -118,12 +118,16 @@ export class IosAppSurface extends NativeSurface {
     // 消してから入れ直すと、OS がウィジェットを見失うことがある。上書きでもう一度入れると、見つける
     if (await access(path.join(this.app, 'PlugIns')).then(() => true, () => false)) await simctl('install', udid, this.app);
   }
-  protected async tree() { const all = await this.inFront(() => this.ask<UiNode[]>('tree')), roots = this.id === SPRINGBOARD ? all.map((r) => placeWidgets(r)) : all; return markFields(roots).map((r) => nest(webRoles(r))); }
+  protected async tree() { const all = await this.inFront(() => this.ask<UiNode[]>('tree')), roots = all.map((r) => placeRemote(r)); return markFields(roots).map((r) => nest(webRoles(r))); }
   async tap(p: { x: number; y: number }, signal?: AbortSignal) { this.notYet(signal); if (this.id === SPRINGBOARD && this.held.on) await this.ask('path', { points: [[p.x, p.y]] }); else await this.ask('tap', p); }
   /** ホーム画面を長押ししてから、ホームへ戻るまで。出ているメニューも、公開された機能では押せない（戻ってこない）。t.device.app の相手とも共有する */
   private held = { on: false };
-  async doubleTap(p: Point) { await this.ask('doubleTap', p); }
-  /** XCUITest の公開された機能では、まっすぐにしか動かせない。折れた線だけ、内部の機能で送る（Runner.swift の Finger） */
+  /** 公開された二度押しは、ウェブの画面には1回分しか届かない。ウェブの画面の上だけ、内部の機能で2回送る */
+  async doubleTap(p: Point) {
+    const over = (n: UiNode): boolean => { const [x, y, w, h] = n.rect; return n.role === 'webview' && p.x >= x && p.x < x + w && p.y >= y && p.y < y + h || n.children.some(over); };
+    await this.ask('doubleTap', { ...p, web: (await this.ask<UiNode[]>('tree')).map((r) => placeRemote(r)).some(over) });
+  }
+  /** XCUITest の公開された機能では、まっすぐにしか動かせない。折れた線は、内部の機能で送る（Runner.swift の Finger） */
   async trace(points: Point[], fast = false) {
     if (points.length > 2) { await this.ask('path', { points: points.map((p) => [p.x, p.y]) }); return; }
     const [a, b] = points; await this.ask('drag', { ...a, toX: b.x, toY: b.y, hold: 0.02, fast });

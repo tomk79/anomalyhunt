@@ -109,8 +109,9 @@ async function main(): Promise<number> {
     if (exit || keepGoing) {
       const settled = () => ['finished', 'failed', 'aborted', 'idle'].includes(made.state.phase);
       while (!settled() && !(await Promise.race([ui.closed.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 200))])));
-      const ok = made.state.phase === 'finished' && ![...made.reports.values()].some((r) => r.result === 'failed');
-      if (made.reports.size) console.log(summarize([...made.reports.values()], project.categories));
+      // 1件も動かしていないのに成功と答えると、実行先の選び間違いに気づけない
+      const all = [...made.reports.values()], ok = made.state.phase === 'finished' && !all.some((r) => r.result === 'failed') && all.some((r) => r.result === 'passed');
+      if (all.length) console.log(summarize(all, project.categories));
       if (exit) { await finish(); await ui.closed; return ok ? 0 : 1; }
     }
   }

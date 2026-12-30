@@ -41,7 +41,7 @@ export class MacAppSurface extends NativeSurface {
   }
   private refuse(why: string) { return new AbortError(`アプリが、テスト専用の場所だけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を自分で決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください', 'テスト用に、別の識別子（CFBundleIdentifier）でビルドする方法もあります'], 'safety'); }
   /** 最初の起動の前から、普段のデータが変わっていないか */
-  private async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
+  async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
   protected async startApp(start: string) {
     if (start !== '/') throw new CheckError('macOS のアプリでは、start に「/」以外を書けません');
     await (this.usual ??= new UsualData([this.bundleId, this.appName])).remember().catch((e) => { throw this.refuse(messageOf(e)); }); this.log = '';

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MacAppSurface } from '../../dist/surfaces/mac-app.js';
 import { AndroidAppSurface } from '../../dist/surfaces/android-app.js';
-import { IosAppSurface, placeWidgets } from '../../dist/surfaces/ios-app.js';
+import { IosAppSurface, placeRemote } from '../../dist/surfaces/ios-app.js';
 import { webRoles } from '../../dist/surfaces/ios-web.js';
 import { clearStart, findInTree, nest, openArea, showsInTree, textOf } from '../../dist/surfaces/tree.js';
 
@@ -188,13 +188,27 @@ test('macOS のウェブの画面でダイアログが開いている間は、�
 test('iOS: ウィジェットの中身は、画面での位置に直し、間に大きさのない入れ物があっても1つに数える', () => {
   const at = (rect, ...children) => ({ role: '', name: '', id: '', rect, enabled: true, children }), word = { ...at([42, 72, 80, 20]), role: 'text', name: '入口' };
   const home = at([0, 0, 402, 874], at([0, 0, 402, 874], at([0, 0, 0, 0], at([24, 289, 168, 191], at([26, 291, 164, 164], at([0, 0, 164, 164], at([0, 0, 164, 164], word)))), { ...at([28, 88, 68, 91]), role: 'img', name: '別のアプリ' })));
-  const found = findInTree([placeWidgets(home)], { text: '入口' }); assert.equal(found.length, 1); assert.deepEqual(found[0].rect, { x: 68, y: 363, width: 80, height: 20 });
-  assert.deepEqual(findInTree([placeWidgets(home)], { role: 'img', name: '別のアプリ' })[0].rect, { x: 28, y: 88, width: 68, height: 91 }, 'ほかのものは動かさない');
+  const found = findInTree([placeRemote(home)], { text: '入口' }); assert.equal(found.length, 1); assert.deepEqual(found[0].rect, { x: 68, y: 363, width: 80, height: 20 });
+  assert.deepEqual(findInTree([placeRemote(home)], { role: 'img', name: '別のアプリ' })[0].rect, { x: 28, y: 88, width: 68, height: 91 }, 'ほかのものは動かさない');
+});
+test('iOS: 共有シートの中身も、シートの場所を足した位置で押す', async () => {
+  const at = (rect, ...children) => ({ role: '', name: '', id: '', rect, enabled: true, children }), cell = { ...at([195, 125, 82, 122]), role: 'listitem', name: 'メモ帳' };
+  const i = new IosAppSurface({ kind: 'ios-app', path: 'x.app' }, '.'); i.id = 'com.example.browser'; i.ask = async () => [at([0, 0, 402, 874], { ...at([9, 478, 384, 387], at([9, 478, 384, 387], at([0, 0, 384, 387], at([18, 125, 347, 122], cell)))), role: 'dialog' })];
+  const [f] = await i.find({ role: 'listitem', name: 'メモ帳' }); assert.deepEqual(f.rect, { x: 204, y: 603, width: 82, height: 122 }); assert.equal(f.inView, true); assert.equal(f.coveredBy, undefined);
 });
 test('iOS: 折れた線と、ホーム画面の長押しからホームへ戻るまでだけ、内部の機能で送る', async () => {
   const s = new IosAppSurface({ kind: 'ios-app', path: 'x' }, '.'), sent = []; s.id = 'app'; s.rpc = { call: async (op, a) => { sent.push([op, a.app, a.points?.length ?? 0]); } }; const p = { x: 1, y: 2 }, home = s.outside.app('home');
   await s.trace([p, p]); await s.trace([p, p, p]); await s.longPress(p, 1); await home.tap(p); await home.longPress(p, 1); await home.tap(p); await s.tap(p); await s.outside.home(); await home.tap(p);
   const b = 'com.apple.springboard'; assert.deepEqual(sent, [['drag', 'app', 0], ['path', 'app', 3], ['press', 'app', 0], ['tap', b, 0], ['path', b, 1], ['path', b, 1], ['tap', 'app', 0], ['home', 'app', 0], ['tap', b, 0]]);
+});
+test('iOS: アプリが自分で描く部品の位置は、動かさない', async () => {
+  const at = (rect, ...children) => ({ role: 'button', name: '', id: '', rect, enabled: true, children }), root = at([0, 0, 402, 874], at([0, 91, 402, 700], at([0, 91, 402, 700], at([20, 100, 80, 40])), at([0, 0, 402, 91])));
+  assert.deepEqual(placeRemote(root), root);
+});
+test('iOS: 二度押しは、ウェブの画面の上だけ、内部の機能で送る', async () => {
+  const at = (role, rect, ...children) => ({ role, name: '', id: '', rect, enabled: true, children }), s = new IosAppSurface({ kind: 'ios-app', path: 'x' }, '.'), sent = []; s.id = 'app';
+  s.ask = async (op, a) => { if (op === 'tree') return [at('', [0, 0, 400, 800], at('button', [0, 0, 400, 100]), at('webview', [0, 100, 400, 700]))]; sent.push([op, a.web]); };
+  await s.doubleTap({ x: 10, y: 50 }); await s.doubleTap({ x: 10, y: 150 }); assert.deepEqual(sent, [['doubleTap', false], ['doubleTap', true]]);
 });
 test('Android: 文字を選んだときのつまみと帯を、ダイアログとみなさない', async () => {
   const at = (rect, over = {}, ...children) => ({ package: 'app', name: '', id: '', rect, enabled: true, children, ...over }), b = (name, rect, id = '') => at(rect, { role: 'button', name, id });
