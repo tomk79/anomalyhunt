@@ -34,6 +34,12 @@ test('メニューで選んだことが、アプリに届いたかを見分け�
     clicked.length = 0; const newer = (...a) => { clicked.push(['新しい', ...a]); }; watchMenu({ Menu }, ['編集', '数える']); count().click = newer; if (again) Menu.setApplicationMenu(menu); if (click) count().click('x');
     assert.equal(state().off(), click, '見張る間に処理を差し替えても分かる'); assert.deepEqual(clicked, click ? [['新しい', 'x']] : []); assert.deepEqual(Object.getOwnPropertyDescriptor(count(), 'click'), { value: newer, writable: true, enumerable: true, configurable: true });
   }
+  for (const click of [true, false]) {
+    menu = make(); clicked.length = 0; watchMenu({ Menu }, ['編集', '数える']);
+    for (const name of ['内', '外']) { const before = count().click; count().click = (...a) => { clicked.push(name); return before(...a); }; } if (click) count().click('x');
+    assert.equal(state().off(), click); if (!click) count().click('x'); assert.deepEqual(clicked, ['外', '内', ['x']], '今の処理を包み直しても、1回ずつ動く'); clicked.length = 0; count().click('y'); assert.deepEqual(clicked, ['外', '内', ['y']], 'やめた後も動く');
+    menu = make(); const same = count().click; watchMenu({ Menu }, ['編集', '数える']); count().click = count().click; if (click) count().click(); state().off(); assert.equal(count().click, same, '取り出して、そのまま戻しても、元の処理が残る');
+  }
   watchMenu({ Menu }, ['編集', '数える']); Menu.setApplicationMenu(make()); assert.equal(state().off(), false, '作り直した後も、選ばれなければ、届いていない');
   assert.equal(watchMenu({ Menu }, ['編集', '拡大']), false, 'OS が処理するものは見張れない'); assert.equal(watchMenu({ Menu }, ['編集', 'ない']), false); menu = null; assert.equal(watchMenu({ Menu }, ['編集', '数える']), false); delete globalThis.anomalyhuntMenu;
 });

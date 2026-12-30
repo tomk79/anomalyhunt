@@ -53,8 +53,10 @@ export function watchMenu({ Menu }: Pick<typeof Electron.CrossProcessExports, 'M
     const item = find(); if (!item || item.role || item.submenu || typeof item.click !== 'function') return false;
     if (seen.has(item)) return true; seen.add(item); // 同じメニューを、もう一度設定するアプリがある
     // 見張る間に、アプリが処理を差し替えることもある。差し替えは受け取っておき、選ばれたら新しいほうを動かす
-    let now = item.click; const mine = (...a: unknown[]) => { reached = true; stop(); return now?.apply(item, a); }, put = (as: PropertyDescriptor) => Object.defineProperty(item, 'click', { configurable: true, enumerable: true, ...as });
-    put({ get: () => mine, set: (f) => { now = f; } }); undo.push(() => put({ value: now, writable: true })); return true;
+    // 今の処理を取り出して包み直すアプリもあるので、取り出される関数は、そのときの処理を直接呼ぶ（後の差し替えをたどると、自分に戻って終わらない）
+    const own = new Map<unknown, unknown>(), wrap = (f: any) => { const mine = (...a: unknown[]) => { reached = true; stop(); return f?.apply(item, a); }; own.set(mine, f); return mine; };
+    let now = wrap(item.click); const put = (as: PropertyDescriptor) => Object.defineProperty(item, 'click', { configurable: true, enumerable: true, ...as });
+    put({ get: () => now, set: (f) => { now = wrap(own.has(f) ? own.get(f) : f); } }); undo.push(() => put({ value: own.get(now), writable: true })); return true;
   };
   if (!watch()) return false;
   // 手前に出たときなどに、メニューを作り直すアプリがある。前の項目が選ばれることもあるので、どちらも見張る
