@@ -8,6 +8,8 @@ export interface UiNode {
   /** 左上の x・y と、幅・高さ */
   rect: [number, number, number, number];
   enabled: boolean; focused?: boolean; selected?: boolean;
+  /** 選択欄の一覧など、ウィンドウとは別に、手前に開いた面。外側の区画には切り取られない */
+  floating?: boolean;
   value?: string; text?: string; label?: string; placeholder?: string; secret?: boolean;
   /** macOS の操作役が、対象を指し直すための道順 */
   path?: number[];
@@ -142,11 +144,13 @@ export function findInTree(roots: UiNode[], target: SurfaceTarget): TreeFound[] 
     // iOS の切り替えは、文字を含む行の中に本体がある。行の真ん中を押しても切り替わらない
     const inner = CHECKABLE.includes(e.n.role) ? all.find((x) => x !== e && solid(x.n) && CHECKABLE.includes(x.n.role) && above(x, (a) => a === e)) : undefined;
     const rect = box((inner ?? e).n); const clips: UiNode['rect'][] = []; let outside: TreeFound['outside']; const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    let base = roots[e.root].rect;
     for (let p = e.parent; p; p = p.parent) {
+      if (p.n.floating && solid(p.n)) { base = p.n.rect; break; }
       if (p.n.clips && solid(p.n)) clips.unshift(p.n.rect);
       const [x, y, w, h] = p.n.rect; if (!outside && solid(p.n) && above(p, (a) => a.n.role === 'webview') && (cx < x || cx > x + w || cy < y || cy > y + h)) outside = { clip: p.n.rect, path: p.n.path };
     }
-    const view = clips.reduce<UiNode['rect'] | undefined>((a, b) => a && overlap(a, b), roots[e.root].rect);
+    const view = clips.reduce<UiNode['rect'] | undefined>((a, b) => a && overlap(a, b), base);
     const apart = dialog && e !== dialog && !above(e, (a) => a === dialog);
     const behind = keyboard && cy > keyboard.y && cy < keyboard.y + keyboard.height && cx > keyboard.x && cx < keyboard.x + keyboard.width;
     return { node: e.n, rect, clips, outside, disabled: !e.n.enabled, secret: e.n.secret, value: valueOf(e.n),

@@ -216,3 +216,10 @@ test('Android: 文字を選んだときのつまみと帯を、ダイアログ�
   const covered = async (...roots) => { const s = new AndroidAppSurface({ kind: 'android-app', path: 'x' }, '.'); s.id = 'app'; s.screen = [1080, 2400]; s.rpc = { call: async () => structuredClone(roots) }; const all = await s.tree(); return Object.fromEntries(['Copy', '追加', 'はい', '赤'].flatMap((name) => findInTree(all, { role: 'button', name }).map((f) => [name, !!f.coveredBy]))); };
   assert.deepEqual(await covered(bar, grip, grip, main), { Copy: false, 追加: false }); assert.deepEqual(await covered(ask, main), { 追加: true, はい: false }); assert.deepEqual(await covered(list, ask, main), { 追加: true, はい: true, 赤: false }, 'いちばん手前だけを押せる');
 });
+test('選択欄から手前に開いた一覧の中身は、欄やウィンドウの外にあっても見えている。一覧の外に送られた分は見えていない', () => {
+  const n = (role, name, rect, more = {}, ...children) => ({ role, name, id: '', rect, enabled: true, children, ...more });
+  const list = n('', '', [10, 90, 50, 60], { clips: true, floating: true }, n('option', '青', [11, 95, 40, 20]), n('option', '緑', [11, 125, 40, 20]), n('option', '紫', [11, 155, 40, 20]));
+  const roots = [n('window', '', [0, 0, 200, 100], {}, n('webview', '', [0, 0, 200, 100], { clips: true }, n('combobox', '色', [10, 70, 50, 20], {}, list)))];
+  const look = (name) => { const [f] = findInTree(roots, { any: name }); return [f.inView, f.offscreen, f.outside]; };
+  assert.deepEqual(look('緑'), [true, false, undefined]); assert.deepEqual(look('紫').slice(0, 2), [false, true]);
+});

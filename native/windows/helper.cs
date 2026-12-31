@@ -467,6 +467,8 @@ static class Tree
     }
     /// <summary>別に読むウィンドウ。持ち主のあるダイアログは、持ち主の中にも出てくるので、二重に数えない</summary>
     static HashSet<int> apart = new HashSet<int>();
+    /// <summary>メニューや、選択欄の一覧など、手前に開いている面の範囲</summary>
+    static List<int[]> popups = new List<int[]>();
     /// <summary>最後に読んだときの、文字を打てる欄。打ち始めると候補の一覧が出るなど、道順は変わるので、部品そのものを覚えておく</summary>
     static readonly Dictionary<string, AutomationElement> fields = new Dictionary<string, AutomationElement>();
     static string typing = ""; static AutomationElement typed;
@@ -501,6 +503,13 @@ static class Tree
             var here = new List<object>(path) { i }; var what = Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null); if (what == ControlType.Edit || what == ControlType.Document) fields[string.Join("/", here)] = kids[i];
             children.Add(Node(kids[i], here, skipWeb, web, role != "" ? role : parent == "menubar" ? parent : "", false, depth + 1));
         }
+        // 選択欄の一覧は、別のウィンドウに開く。欄やスクロール区画の外にあっても切り取られないので、開いた面に包んで伝える
+        if (role == "combobox" && !shut)
+        {
+            var options = children.Cast<Args>().Where(c => (string)c["role"] == "option").ToList();
+            var over = popups.FirstOrDefault(b => options.Any(c => { var q = (double[])c["rect"]; return q[2] > 0 && Screen.Inside(b, q[0] + q[2] / 2, q[1] + q[3] / 2); }));
+            if (over != null) children = children.Where(c => !options.Contains((Args)c)).Concat(new object[] { new Args { { "role", "" }, { "name", "" }, { "id", "" }, { "rect", over }, { "path", path }, { "enabled", true }, { "focused", false }, { "selected", false }, { "clips", true }, { "floating", true }, { "children", options.Cast<object>().ToList() } } }).ToList();
+        }
         o["children"] = children; o["name"] = name; return o;
     }
     static string Content(AutomationElement e)
@@ -521,7 +530,7 @@ static class Tree
     }
     public static List<object> Tops(App app, bool skipWeb, bool complete)
     {
-        unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree); apart = new HashSet<int>(app.Windows.Select(w => w.Handle.ToInt32())); fields.Clear();
+        unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree); apart = new HashSet<int>(app.Windows.Select(w => w.Handle.ToInt32())); popups = app.Windows.Where(w => w.Menu).Select(w => w.Rect).ToList(); fields.Clear();
         foreach (var w in app.Windows)
         {
             if (!Answers(w.Handle)) { if (!Native.IsWindow(w.Handle)) continue; throw new Failure("アプリが答えません"); }
