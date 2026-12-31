@@ -27,8 +27,8 @@ export async function placesOf(names: string[]): Promise<string[]> {
     for (const n of await readdir(path.join(r, e.name)).catch(() => [])) if (own.has(n.toLowerCase())) places.push(path.join(r, e.name, n));
   return places;
 }
-/** デスクトップの仕組みや、ほかのアプリと共用のもの。テスト中のアプリと関わりなく書き換わる */
-const SHARED = /^(mesa_shader_cache.*|fontconfig|dconf|ibus|fcitx5?|pulse|gtk-[234]\.0|glib-2\.0|gvfs.*|at-spi.*|nvidia|radv.*|tracker3?|gnome-.*|keyrings|recently-used.*|pki|libsecret|xdg-desktop-portal.*|Temp|CrashDumps|Microsoft|Packages|D3DSCache|NVIDIA.*|AMD|Intel|ConnectedDevicesPlatform)$/i;
+/** デスクトップの仕組みや、ほかのアプリと共用のもの。テスト中のアプリと関わりなく書き換わる。Firefox は、開いていなくても、裏の処理が自分のフォルダ（Mozilla）を作る。名前を見張るアプリのものは、これとは別に確かめる */
+const SHARED = /^(Mozilla|mesa_shader_cache.*|fontconfig|dconf|ibus|fcitx5?|pulse|gtk-[234]\.0|glib-2\.0|gvfs.*|at-spi.*|nvidia|radv.*|tracker3?|gnome-.*|keyrings|recently-used.*|pki|libsecret|xdg-desktop-portal.*|Temp|CrashDumps|Microsoft|Packages|D3DSCache|NVIDIA.*|AMD|Intel|ConnectedDevicesPlatform)$/i;
 /** 見張る名前が合っているとは限らない。起動の後に増えたフォルダは、アプリが普段の場所に作ったものかもしれない */
 async function folders(): Promise<Set<string>> {
   const out = new Set<string>(); if (OS === 'macos') return out;

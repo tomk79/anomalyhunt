@@ -56,7 +56,10 @@ test('強制終了で残ったビルドが動いている間は、次のビル�
   await mkdir(path.join(dir, '.anomalyhunt')); const note = path.join(dir, '.anomalyhunt', 'build.pid'); await writeFile(note, String(left.pid));
   await assert.rejects(runBuild('touch made', dir, {}, () => false), (e) => e.kind === 'safety' && e.hints.join().includes(note)); assert.ok(!(await readdir(dir)).includes('made'));
   await assert.rejects(assertNoBuild(dir), { kind: 'safety' }); await writeFile(note, ''); await assert.rejects(assertNoBuild(dir), { kind: 'safety' }); await writeFile(note, String(left.pid));
-  process.kill(-left.pid, 'SIGKILL'); await gone; await runBuild(`cp "${note}" made`, dir, {}, () => false);
+  process.kill(-left.pid, 'SIGKILL'); await gone;
+  // シェルの下の sleep が片付くのは、少し後になることがある
+  for (let i = 0; i < 100; i++) { try { process.kill(-left.pid, 0); } catch { break; } await new Promise((r) => setTimeout(r, 20)); }
+  await runBuild(`cp "${note}" made`, dir, {}, () => false);
   assert.match(await readFile(path.join(dir, 'made'), 'utf8'), /^\d+$/); assert.deepEqual((await readdir(path.join(dir, '.anomalyhunt'))).sort(), ['.gitignore']);
 });
 test('専用の端末は、同時に1つの実行だけが使える', async (t) => {

@@ -44,3 +44,6 @@ jobs:
       - run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/windows/guard.test.mjs
       - if: always()
         run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
+      # 一時的な調査用
+      - { if: always(), timeout-minutes: 5, run: node test/windows/look.mjs }
+      - { if: always(), uses: actions/upload-artifact@v4, with: { name: look, path: look, retention-days: 3 } }
