@@ -22,7 +22,7 @@ export async function openPanel(t, args, config = 'anomalyhunt.config.mjs') {
   t.after(async () => { await browser.close().catch(() => {}); cli.kill('SIGTERM'); await exited; });
   const phase = (p, timeout = 60_000) => panel.waitForFunction((x) => document.body.dataset.phase === x, p, { timeout });
   const shot = async (name) => { if (SHOTS) await panel.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
-  return { panel, phase, shot, exited, errors: () => readFile(file, 'utf8').catch(() => ''), log: () => log, text: (id) => panel.textContent(`#${id}`) };
+  return { panel, phase, shot, exited, kill: (signal) => cli.kill(signal), errors: () => readFile(file, 'utf8').catch(() => ''), log: () => log, text: (id) => panel.textContent(`#${id}`) };
 }
 
 test('パネルで選んだ行から最後まで動き、速度・再生と一時停止・コマ送りが動き、実行中に別の行へ切り替えられる', async (t) => {
@@ -93,5 +93,13 @@ test('終わる前にパネルを閉じても、エラーを出さずに片付�
   for (const at of ['preparing', 'running']) {
     const { panel, phase, exited, errors } = await openPanel(t, ['1']); await phase(at); if (at === 'running') await panel.waitForFunction(() => document.getElementById('operation').textContent);
     await panel.close(); assert.equal(await exited, 0, at); assert.equal(await errors(), '', at);
+  }
+});
+test('メモを打ってすぐ、パネルを閉じても、コマンドを止めても、最後まで保存する', async (t) => {
+  for (const how of ['close', 'SIGTERM']) {
+    const { panel, phase, exited, errors, text, kill } = await openPanel(t, ['1-1', '--speed', '4'], 'broken.config.mjs'); await phase('failed'); await panel.click('#anomaly'); await panel.waitForSelector('#record:not([hidden])');
+    const dir = (await text('saved')).split(': ')[1]; t.after(() => rm(path.join(SAMPLE, dir), { recursive: true, force: true }));
+    await panel.evaluate((title) => { const memo = document.getElementById('memo'); memo.value = '閉じる直前'; memo.dispatchEvent(new Event('input')); document.title = title; }, `test:${how}`); if (how !== 'close') kill(how);
+    assert.equal(await exited, 0, how); assert.equal(await errors(), '', how); assert.equal(JSON.parse(await readFile(path.join(SAMPLE, dir, 'record.json'), 'utf8')).memo, '閉じる直前', how);
   }
 });

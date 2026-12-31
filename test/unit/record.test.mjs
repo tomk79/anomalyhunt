@@ -232,3 +232,18 @@ test('始めるのを待つ間に押した、一時停止と1ステップ送り�
   next = (await begin())(); await wait(50); await s.handle({ type: 'step' }); await next; await ui.until((x) => x.mode === 'pause'); assert.equal(ui.last.current.id, '1-2'); assert.equal(ui.last.current.stepIndex, 1);
   await s.handle({ type: 'start', selectors: ['1-2'] }); assert.equal(ui.last.mode, 'run'); await ui.until((x) => x.phase === 'finished');
 });
+test('書き込みの途中で終わっても、それを待ってから、後に届いたメモを保存する', async (t) => {
+  const { s, ui, dir } = await session(t, [push], { port: 4857 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); const file = path.join(dir, ui.last.record.dir, 'record.json');
+  void s.handle({ type: 'saveMemo', memo: 'あ'.repeat(20_000_000) }); while (!s.writing) await wait(1); let written = false; void s.writing.then(() => { written = true; }); // 書き終わるまでに間がある長さ
+  void s.handle({ type: 'saveMemo', memo: '最後の一文字まで' }); assert.equal(written, false); await s.handle({ type: 'quit' }); assert.ok(written); assert.equal(JSON.parse(await readFile(file, 'utf8')).memo, '最後の一文字まで');
+});
+test('別の処理が終わらない間に終わっても、それを待たずに、届いたメモを保存する', async (t) => {
+  let started = false; const { s, ui, dir } = await session(t, [push], { deps: { copy: () => { started = true; return new Promise(() => {}); } }, port: 4859 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' }); const file = path.join(dir, ui.last.record.dir, 'record.json');
+  await s.handle({ type: 'draft', kind: 'agent', memo: '' }); void s.handle({ type: 'send', title: '', body: 'x' }); while (!started) await wait(1);
+  void s.handle({ type: 'saveMemo', memo: '順番待ちのメモ' }); await wait(20); assert.equal(JSON.parse(await readFile(file, 'utf8')).memo, ''); await s.handle({ type: 'quit' }); assert.equal(JSON.parse(await readFile(file, 'utf8')).memo, '順番待ちのメモ');
+});
+test('終わるときにメモを保存できなければ、理由と中身を端末に出す', async (t) => {
+  const { s, ui, dir } = await session(t, [push], { port: 4858 }); await s.handle({ type: 'start', selectors: ['1-1'] }); await ui.until((x) => x.phase === 'failed'); await s.handle({ type: 'anomaly' });
+  const report = path.join(dir, ui.last.record.dir, 'report.md'); await chmod(report, 0o444); const said = []; t.mock.method(console, 'error', (x) => said.push(x));
+  void s.handle({ type: 'saveMemo', memo: '残したい' }); await s.handle({ type: 'quit' }); assert.match(said.join('\n'), /メモを保存できません[^]*書いたメモ: 残したい/);
+});

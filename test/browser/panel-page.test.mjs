@@ -113,6 +113,7 @@ test('モーダルの右上のボタンで閉じる。お知らせが出ても�
   await p.click('#openMenu'); assert.equal(await p.evaluate(() => document.activeElement.id), 'removeRecord'); assert.equal(await p.evaluate(() => getComputedStyle(document.getElementById('removeRecord')).color), 'rgb(179, 38, 30)'); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'menu.png') });
   const [b, m] = await Promise.all(['#openMenu', '#recordMenu'].map((q) => p.locator(q).boundingBox())); assert.ok(m.y >= b.y + b.height && m.y < b.y + b.height + 12 && Math.abs(m.x + m.width - b.x - b.width) < 12, 'ボタンのすぐ下に出る');
   const n = await p.evaluate(() => window.sent.length); await p.keyboard.press('Escape'); assert.ok(await p.isHidden('#recordMenu')); assert.equal(await p.evaluate(() => window.sent.length), n, 'Esc は、先にメニューだけを閉じる');
+  for (const [key, to] of [['Tab', '閉じる'], ['Shift+Tab', '修正の依頼文を作る']]) { await p.focus('#openMenu'); await p.keyboard.press('Enter'); assert.equal(await p.evaluate(() => document.activeElement.id), 'removeRecord'); await p.keyboard.press(key); assert.ok(await p.isHidden('#recordMenu'), `${key} で離れたら閉じる`); assert.equal(await p.evaluate(() => document.activeElement.ariaLabel ?? document.activeElement.textContent), to); }
   await p.fill('#memo', '書きかけ'); await p.click('#openMenu'); await p.click('#removeRecord'); assert.deepEqual(await p.evaluate(() => window.sent.slice(-2)), [{ type: 'saveMemo', memo: '書きかけ' }, { type: 'askRemove', id: 'r' }]); assert.ok(await p.isHidden('#recordMenu'));
 });
 test('メモは、打つ手が止まったら自動で保存する。閉じるときは二重に送らない', async (t) => {

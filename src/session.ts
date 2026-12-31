@@ -101,6 +101,8 @@ export class Session {
   private failure?: string;
   /** 保存が途中で失敗し、ファイルの中身がメモとずれているかもしれない記録の場所 */
   private torn?: string;
+  /** パネルから届いて、まだ保存し終えていないメモと、いまの書き込み。終わる前に、残さず保存する */
+  private typed?: { dir: string; memo: string }; private writing?: Promise<void>;
   /** 前の実行の操作が終わらずに残っている画面。使い回さず、開き直す */
   private stale = false;
   /** 始めて、まだ終わっていない確認・リセット・準備。終わるまで、同じ保存先では何も始めない */
@@ -154,6 +156,7 @@ export class Session {
   /** パネルからの命令。失敗はパネルに表示し、外へは投げません。 */
   async handle(c: Command): Promise<void> {
     if (c.type === 'quit') return this.close();
+    if ('memo' in c && c.memo !== undefined && this.state.record) this.typed = { dir: this.state.record.dir, memo: c.memo };
     // すぐ効くべきものは待たせない。状態を作り替えるものは、1つずつ順番に行う
     if (['pause', 'resume', 'step'].includes(c.type)) this.pressed++;
     if (['pause', 'resume', 'step', 'speed'].includes(c.type)) return this.attempt(c);
@@ -481,7 +484,7 @@ export class Session {
     await this.release(e.unlock); return notes;
   }
   /** 何度呼ばれても片付けは1回だけで、どの呼び出しも、終わるまで待ちます */
-  close(): Promise<void> { return this.closing ??= (async () => { await this.stop(); for (const note of await this.teardown()) this.tell(note); })(); }
+  close(): Promise<void> { return this.closing ??= (async () => { await this.lastMemo(); await this.stop(); for (const note of await this.teardown()) this.tell(note); })(); }
 
   private async anomaly() {
     const { current, options } = this.state;
@@ -530,13 +533,20 @@ export class Session {
     // 開いて閉じただけで、人が直した report.md を作り直さない
     if (memo !== before.memo || failed) {
       this.torn = before.dir;
-      try { await saveRecord(this.project.dir, { ...before, memo }); this.torn = undefined; }
+      try { await (this.writing = saveRecord(this.project.dir, { ...before, memo })); this.torn = undefined; }
       catch (e) { throw new AbortError(`メモを保存できませんでした: ${messageOf(e)}`, ['書いた文字は、まだメモの欄にあります。必要なら控えてください']); }
     }
+    if (this.typed?.dir === before.dir && this.typed.memo === memo) this.typed = undefined;
     this.changed({ record: { ...this.state.record!, memo, saved: true }, ...(failed ? { notice: undefined } : {}) }); // 直ったら、保存できなかったという知らせを消す
   }
   /** 記録を閉じて進む前に、書きかけのメモを残します。残せなければ、例外で止めて進めません */
   private async keepMemo(memo?: string) { if (memo !== undefined && this.state.record) await this.saveMemo(memo); }
+  /** 閉じる前に、順番を待っているメモも保存します。もうパネルには出せないので、残せなければ、理由と中身を端末に出します */
+  private async lastMemo() {
+    await this.writing?.catch(() => {});
+    const { typed } = this; if (!typed || typed.dir !== this.state.record?.dir) return;
+    await this.saveMemo(typed.memo).catch((e) => this.tell(`${messageOf(e)}\n書いたメモ: ${typed.memo}`));
+  }
   /** 確認画面を開いているときだけ動きます。送るのは、人が画面で見た内容そのものです。 */
   private async send(title: string, body: string) {
     const { draft } = this.state; const r = this.record(); const { config, dir } = this.project;

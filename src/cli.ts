@@ -11,7 +11,7 @@ import { createEmulator } from './platform/android.js';
 import { createDedicatedDevice } from './surfaces/ios-simulator.js';
 import { summarize } from './core/summary.js';
 import { Session } from './session.js';
-import { launchUi, noUi, panelElectron, type Ui } from './ui/launch.js';
+import { CLOSE_LIMIT, launchUi, noUi, panelElectron, type Ui } from './ui/launch.js';
 import { askInTerminal } from './ui/terminal.js';
 
 const HELP = `使い方: anomalyhunt [対象] [オプション]
@@ -101,7 +101,8 @@ async function main(): Promise<number> {
   ui = headless ? noUi() : await launchUi(await panelElectron(project.dir, project.config.electron));
   ui.onCommand((c) => { void made.handle(c); });
   made.publish();
-  const finish = async () => { await made.close(); ui!.close(); };
+  // パネルを先に閉じて、書きかけのメモを受け取る。パネルが応えなくても、片付けは必ず行う
+  const finish = async () => { ui!.close(); await Promise.race([ui!.closed, new Promise((r) => setTimeout(r, CLOSE_LIMIT))]); await made.close(); };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(sig, () => { void finish(); });
   if (positionals.length) {
     await made.handle({ type: 'start', selectors: positionals });

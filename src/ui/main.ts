@@ -31,6 +31,7 @@ async function start() {
   let latest: PanelState | undefined, wide = false, awake: number | undefined;
   process.on('message', (m: any) => {
     if (panel.isDestroyed()) return; // 実行中に閉じると、片付けが済むまで、状態や枠が届き続ける
+    if (m.type === 'close') { panel.close(); return; }
     if (m.type === 'state') {
       latest = m.state as PanelState;
       panel.webContents.send('state', latest);

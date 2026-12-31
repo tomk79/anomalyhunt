@@ -11,6 +11,7 @@ let saving;
 const memoNow = () => { clearTimeout(saving); saving = undefined; return { memo: $('memo').value }; };
 const saveNow = () => { if (saving !== undefined) cmd('saveMemo', memoNow()); };
 $('memo').addEventListener('input', () => { clearTimeout(saving); saving = setTimeout(saveNow, 600); });
+addEventListener('beforeunload', saveNow); // 打ってすぐパネルを閉じても、失わない
 /** 記録を閉じて進む命令に添える、書きかけのメモ */
 const unsaved = () => state.record ? memoNow() : {};
 document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => cmd(b.dataset.cmd, b.closest('#failButtons') ? unsaved() : {})));
@@ -22,6 +23,7 @@ $('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', ...me
 $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', ...memoNow() }));
 document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', memoNow()));
 $('removeRecord').addEventListener('click', () => { $('recordMenu').hidePopover(); saveNow(); cmd('askRemove', { id: state.record.dir.split('/').pop() }); });
+$('recordMenu').addEventListener('keydown', (e) => { if (e.key === 'Tab') $('recordMenu').hidePopover(); }); // 開いたボタンに戻してから、その前後へ移る
 $('remove').addEventListener('click', () => { $('remove').disabled = true; }); // 二度押しで、済んだ削除を失敗に見せない
 for (const [id, yes] of [['answerYes', true], ['answerNo', false]]) $(id).addEventListener('click', () => { $('answerYes').disabled = $('answerNo').disabled = true; cmd('answer', { id: state.asking.id, yes }); }); // 二度押しで、次の質問に答えない
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });

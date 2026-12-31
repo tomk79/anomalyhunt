@@ -6,7 +6,9 @@ import type { Command, PanelState, UiPort } from '../session.js';
 import { AbortError, messageOf } from '../core/errors.js';
 import { electronBinary } from '../surfaces/electron.js';
 
-export interface Ui extends UiPort { onCommand(f: (c: Command) => void): void; closed: Promise<void>; close(): void }
+export interface Ui extends UiPort { onCommand(f: (c: Command) => void): void; /** 閉じ終わり、パネルからの命令もすべて届いた */ closed: Promise<void>; /** パネルを閉じます。人が閉じたときと同じく、書きかけのメモが届きます */ close(): void }
+/** 閉じる頼みに応えないパネルを、待つ時間（ミリ秒） */
+export const CLOSE_LIMIT = 3000;
 
 /** パネルに使う Electron の本体。設定に書かれていなければ、一緒に入っているものを使います */
 export async function panelElectron(dir: string, given?: string): Promise<string> {
@@ -28,7 +30,9 @@ export async function launchUi(electron: string): Promise<Ui> {
   let log = ''; child.stderr!.on('data', (d) => { log = (log + d).slice(-2000); });
   let area: Rect = { x: 0, y: 0, width: 1280, height: 800 };
   let listener: (c: Command) => void = () => {};
-  const closed = new Promise<void>((r) => child.once('exit', () => r()));
+  // 最後の命令は、プロセスの終了より後に届くことがある
+  const drained = new Promise<void>((r) => child.once('disconnect', () => r()));
+  const closed = new Promise<void>((r) => child.once('exit', () => { void Promise.race([drained, new Promise((f) => setTimeout(f, 1000).unref())]).then(() => r()); }));
   const send = (m: unknown) => { if (child.connected) child.send(m as object, () => {}); };
   await new Promise<void>((resolve, reject) => {
     child.on('message', (m: any) => { if (m.type === 'ready') { area = m.area; resolve(); } else if (m.type === 'command') listener(m.command); });
@@ -37,6 +41,6 @@ export async function launchUi(electron: string): Promise<Ui> {
   });
   return {
     area: () => area, state: (state: PanelState) => send({ type: 'state', state }), frame: (rect) => send({ type: 'frame', rect }),
-    onCommand: (f) => { listener = f; }, closed, close: () => { if (child.connected) child.disconnect(); },
+    onCommand: (f) => { listener = f; }, closed, close: () => { send({ type: 'close' }); setTimeout(() => { if (child.connected) child.disconnect(); }, CLOSE_LIMIT).unref(); },
   };
 }
