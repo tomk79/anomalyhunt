@@ -1,7 +1,9 @@
-import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, type Rectangle } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, powerSaveBlocker, screen, type Rectangle } from 'electron';
 import { fileURLToPath } from 'node:url';
 import type { PanelState } from '../session.js';
 
+/** 一時停止と再生のキー。どのアプリが手前にあっても効く。選んだ理由は docs/DESIGN.md の 4 章 */
+const PLAY_KEY = 'Alt+Space';
 const PANEL_WIDTH = 380, DRAFT_WIDTH = 680, FRAME_PAD = 8;
 const asset = (name: string) => fileURLToPath(new URL(`../../ui/${name}`, import.meta.url));
 const toRunner = (m: object) => { if (process.connected) process.send!(m); };
@@ -29,12 +31,20 @@ async function start() {
   frame.setIgnoreMouseEvents(true);
 
   let latest: PanelState | undefined, wide = false, awake: number | undefined;
+  /** キーを使えるか。登録していない間は undefined、登録できなければ false */
+  let key: boolean | undefined;
+  /** 登録している間は、ほかのアプリでそのキーを使えない。押して意味のある間だけにする */
+  const holdKey = (s: PanelState) => {
+    const wanted = (s.phase === 'running' || s.phase === 'preparing') && !(s.record || s.records || s.removing || s.draft || s.asking);
+    if (wanted && key === undefined) key = globalShortcut.register(PLAY_KEY, () => panel.webContents.send('playKey'));
+    else if (!wanted && key !== undefined) { if (key) globalShortcut.unregister(PLAY_KEY); key = undefined; }
+  };
   process.on('message', (m: any) => {
     if (panel.isDestroyed()) return; // 実行中に閉じると、片付けが済むまで、状態や枠が届き続ける
     if (m.type === 'close') { panel.close(); return; }
     if (m.type === 'state') {
-      latest = m.state as PanelState;
-      panel.webContents.send('state', latest);
+      latest = m.state as PanelState; holdKey(latest);
+      panel.webContents.send('state', latest, key);
       // 眺めている間は手が動かないので、画面が消えないようにする
       const watching = latest.mode !== 'pause' && (latest.phase === 'running' || latest.phase === 'preparing');
       if (watching && awake === undefined) awake = powerSaveBlocker.start('prevent-display-sleep');
@@ -52,8 +62,8 @@ async function start() {
     }
   });
   ipcMain.on('command', (_e, command) => toRunner({ type: 'command', command }));
-  ipcMain.on('loaded', () => { if (latest) panel.webContents.send('state', latest); });
-  panel.on('closed', () => { toRunner({ type: 'command', command: { type: 'quit' } }); frame.destroy(); });
+  ipcMain.on('loaded', () => { if (latest) panel.webContents.send('state', latest, key); });
+  panel.on('closed', () => { globalShortcut.unregisterAll(); toRunner({ type: 'command', command: { type: 'quit' } }); frame.destroy(); });
   app.on('window-all-closed', () => app.quit());
 
   await Promise.all([panel.loadFile(asset('panel.html')), frame.loadFile(asset('frame.html'))]);

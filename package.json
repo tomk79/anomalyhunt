@@ -54,7 +54,7 @@
     "test:browser": "npm run build && node --test --test-timeout=120000 \"test/browser/*.test.mjs\"",
     "test:ios": "npm run build && node --test --test-timeout=180000 \"test/ios/*.test.mjs\"",
     "test:ui": "npm run build && node --test --test-timeout=120000 \"test/ui/*.test.mjs\"",
-    "test:desktop": "npm run build && node --test --test-timeout=300000 \"test/native/desktop.test.mjs\"",
+    "test:desktop": "npm run build && node --test --test-timeout=600000 \"test/native/desktop.test.mjs\"",
     "test:mobile": "npm run build && node --test --test-timeout=600000 \"test/native/mobile.test.mjs\"",
     "test:all": "npm test && npm run test:ui && npm run test:browser && npm run test:ios && npm run test:mobile && npm run test:desktop",
     "sample": "npm run build && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs --view mobile && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs --view ios && node dist/cli.js all --exit --config sample/electron/anomalyhunt.config.mjs",

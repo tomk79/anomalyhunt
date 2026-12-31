@@ -1,29 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { access, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright-core';
-import { freePort, SAMPLE } from '../helper.mjs';
-
-const CLI = path.join(import.meta.dirname, '..', '..', 'dist', 'cli.js');
-const SHOTS = process.env.SHOTS; // 見た目の確認用に、パネルの画像を残すフォルダ
-/** 本物のコマンドと本物のパネルを起動し、パネルのボタンを押せるようにします。 */
-export async function openPanel(t, args, config = 'anomalyhunt.config.mjs') {
-  const port = await freePort(); const kept = await mkdtemp(path.join(tmpdir(), 'anomalyhunt-panel-')), file = path.join(kept, 'errors.txt'); t.after(() => rm(kept, { recursive: true, force: true }));
-  const hook = `./${path.relative(process.cwd(), path.join(import.meta.dirname, 'errors.cjs'))}`;
-  const cli = spawn(process.execPath, [CLI, ...args, '--config', path.join(SAMPLE, config)], { env: { ...process.env, ANOMALYHUNT_TEST_ERRORS: file, ANOMALYHUNT_UI_ARGS: `--remote-debugging-port=${port} -r ${hook}` }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; for (const s of [cli.stdout, cli.stderr]) s.on('data', (d) => { log += d; });
-  const exited = new Promise((r) => cli.once('exit', r));
-  let browser; for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch (e) { if (i > 80) throw new Error(`${e.message}\n${log}`); await new Promise((r) => setTimeout(r, 200)); } }
-  let panel; for (let i = 0; i < 50 && !panel; i++) { panel = browser.contexts()[0].pages().find((p) => p.url().endsWith('panel.html')); if (!panel) await new Promise((r) => setTimeout(r, 100)); }
-  await panel.waitForSelector('#catalog .pick');
-  t.after(async () => { await browser.close().catch(() => {}); cli.kill('SIGTERM'); await exited; });
-  const phase = (p, timeout = 60_000) => panel.waitForFunction((x) => document.body.dataset.phase === x, p, { timeout });
-  const shot = async (name) => { if (SHOTS) await panel.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
-  return { panel, phase, shot, exited, kill: (signal) => cli.kill(signal), errors: () => readFile(file, 'utf8').catch(() => ''), log: () => log, text: (id) => panel.textContent(`#${id}`) };
-}
+import { SAMPLE } from '../helper.mjs';
+import { openPanel } from './open.mjs';
 
 test('パネルで選んだ行から最後まで動き、速度・再生と一時停止・コマ送りが動き、実行中に別の行へ切り替えられる', async (t) => {
   const { panel, phase, shot, text } = await openPanel(t, []);
@@ -48,8 +28,8 @@ test('パネルで選んだ行から最後まで動き、速度・再生と一�
   await panel.click('#play'); await phase('running'); assert.match(await text('progress'), /^1 \/ ([2-9]|\d\d+) 項目$/, '終わった後の「再生」は全件を始める');
 });
 test('失敗するとパネルに理由を出し、「異変！」から送る前の確認画面まで進む', async (t) => {
-  const { panel, phase, shot, text } = await openPanel(t, ['1-1', '--speed', '4'], 'broken.config.mjs');
-  await phase('failed'); assert.match(await text('problem'), /期待した結果になりませんでした/); assert.equal(await text('itemId'), '1-1'); assert.match(await text('expect'), /一覧の先頭/); await shot('4-failed');
+  const { panel, phase, shot, text, keys } = await openPanel(t, ['1-1', '--speed', '4'], 'broken.config.mjs');
+  await phase('failed'); assert.match(await keys(), /-Alt\+Space\n$/, '失敗で止まっている間は、キーを返す'); assert.match(await text('problem'), /期待した結果になりませんでした/); assert.equal(await text('itemId'), '1-1'); assert.match(await text('expect'), /一覧の先頭/); await shot('4-failed');
   await panel.click('#anomaly'); await panel.waitForSelector('#record:not([hidden])'); await panel.fill('#memo', '追加を押しても増えない'); await shot('5-record');
   assert.ok(await panel.evaluate(() => document.getElementById('shot').naturalWidth > 0), '画面の画像が表示される');
   await panel.click('#toIssue'); await panel.waitForSelector('#draft:not([hidden])');
@@ -91,8 +71,8 @@ test('人に操作を頼むステップを目立たせ、できたら進む。�
 });
 test('終わる前にパネルを閉じても、エラーを出さずに片付けて終わる', async (t) => {
   for (const at of ['preparing', 'running']) {
-    const { panel, phase, exited, errors } = await openPanel(t, ['1']); await phase(at); if (at === 'running') await panel.waitForFunction(() => document.getElementById('operation').textContent);
-    await panel.close(); assert.equal(await exited, 0, at); assert.equal(await errors(), '', at);
+    const { panel, phase, exited, errors, keys } = await openPanel(t, ['1']); await phase(at); if (at === 'running') await panel.waitForFunction(() => document.getElementById('operation').textContent);
+    await panel.close(); assert.equal(await exited, 0, at); assert.equal(await errors(), '', at); assert.equal(await keys(), '+Alt+Space\n-*\n', `${at}: 準備中から使え、閉じるときに解く`);
   }
 });
 test('メモを打ってすぐ、パネルを閉じても、コマンドを止めても、最後まで保存する', async (t) => {
@@ -102,4 +82,20 @@ test('メモを打ってすぐ、パネルを閉じても、コマンドを止�
     await panel.evaluate((title) => { const memo = document.getElementById('memo'); memo.value = '閉じる直前'; memo.dispatchEvent(new Event('input')); document.title = title; }, `test:${how}`); if (how !== 'close') kill(how);
     assert.equal(await exited, 0, how); assert.equal(await errors(), '', how); assert.equal(JSON.parse(await readFile(path.join(SAMPLE, dir, 'record.json'), 'utf8')).memo, '閉じる直前', how);
   }
+});
+test('一時停止のキーは、実行中だけ登録し、記録などを開いている間は、ほかのアプリに返す', async (t) => {
+  const { panel, phase, shot, keys, pressKey } = await openPanel(t, ['--speed', '0.5']); await phase('idle'); assert.equal(await keys(), ''); assert.ok(await panel.isHidden('#playKey'));
+  const mode = (m) => panel.waitForFunction((x) => document.body.dataset.mode === x, m);
+  await panel.click('#play'); await phase('running'); assert.equal(await keys(), '+Alt+Space\n'); await shot('12-key'); assert.equal(await panel.textContent('#playKey'), '⌥Space');
+  await pressKey(); await mode('pause'); await pressKey(); await mode('run');
+  await panel.click('#openSettings'); await pressKey(); await new Promise((r) => setTimeout(r, 300)); assert.equal(await panel.evaluate(() => document.body.dataset.mode), 'run', '条件を変えている間は効かない'); await panel.click('#cancelSettings');
+  await panel.click('#openRecords'); await panel.waitForSelector('#records:not([hidden])'); assert.equal(await keys(), '+Alt+Space\n-Alt+Space\n');
+  await panel.click('[data-cmd="closeRecords"]'); await panel.waitForSelector('#sheet', { state: 'hidden' }); assert.equal(await keys(), '+Alt+Space\n-Alt+Space\n+Alt+Space\n'); await pressKey(); await mode('run');
+  const last = async () => (await keys()).trimEnd().split('\n').at(-1); await panel.click('#anomaly'); await panel.waitForSelector('#record:not([hidden])'); const dir = (await panel.textContent('#saved')).split(': ')[1]; t.after(() => rm(path.join(SAMPLE, dir), { recursive: true, force: true })); assert.equal(await last(), '-Alt+Space', 'メモを書く間は返す');
+  await panel.click('[data-close]'); await panel.waitForSelector('#sheet', { state: 'hidden' }); assert.equal(await last(), '+Alt+Space'); await pressKey(); await mode('run');
+  await panel.click('[data-speed="4"]'); await panel.click('[data-pick="3"]'); await panel.waitForFunction(() => document.getElementById('itemId').textContent === '3-1'); await phase('finished'); assert.match(await keys(), /-Alt\+Space\n$/); assert.ok(await panel.isHidden('#playKey'));
+});
+test('一時停止のキーを登録できなくても、知らせて、そのまま進む', async (t) => {
+  const { panel, phase, shot } = await openPanel(t, ['1-1', '--speed', '0.5'], undefined, { ANOMALYHUNT_TEST_KEY: 'taken' }); await phase('running');
+  assert.equal(await panel.textContent('#playKey'), '⌥Space 使用不可'); assert.match(await panel.getAttribute('#play', 'title'), /登録できませんでした/); await shot('13-key-taken'); await panel.click('[data-speed="4"]'); await phase('finished');
 });

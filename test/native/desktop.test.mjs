@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { loadConfig } from '../../dist/core/load.js';
 import { destination } from '../../dist/core/targets.js';
-import { tempDir } from '../helper.mjs';
+import { SAMPLE as WEB_SAMPLE, tempDir } from '../helper.mjs';
+import { openPanel } from '../ui/open.mjs';
 import { hunt, TMP } from './cli.mjs';
 import { configFor } from './dirs.mjs';
 
@@ -48,6 +49,16 @@ test('Electron: OS のメニューを選び、人の操作を待つ。項番を�
 });
 test('macOS: 入力・保存・ダイアログ・選択・スクロールが、モバイルと同じシナリオで通る', async (t) => {
   const { code, out } = await hunt(t, await configFor('mac')); assert.equal(code, 0, out);
+});
+test('macOS: アプリが手前にあるままで、⌥Space で一時停止と再生を切り替えられる。アプリには空白が入らない', async (t) => {
+  const { panel, phase, text } = await openPanel(t, ['1-1', '--speed', '1'], path.relative(WEB_SAMPLE, await configFor('mac')), { ANOMALYHUNT_TEST_KEY: 'real' });
+  // 人が押すのと同じ、OS のいちばん手前の入口へ送る。ほかのアプリが ⌥Space を使っている Mac では、そちらが反応して失敗することがある
+  const press = () => run('osascript', ['-l', 'JavaScript', '-e', "ObjC.import('CoreGraphics'); for (const down of [true, false]) { const e = $.CGEventCreateKeyboardEvent(null, 49, down); $.CGEventSetFlags(e, $.kCGEventFlagMaskAlternate); $.CGEventPost($.kCGHIDEventTap, e); delay(0.05); }"]);
+  const front = async () => (await run('lsappinfo', ['info', '-only', 'name', (await run('lsappinfo', ['front'])).stdout.trim()])).stdout; const mode = (m) => panel.waitForFunction((x) => document.body.dataset.mode === x, m, { timeout: 5000 });
+  // 文字を打ち始めてから押す。空白が入れば、続く値の判定で失敗する
+  await phase('running', 120_000); await panel.waitForFunction(() => document.getElementById('detail').textContent.includes('牛乳'), null, { timeout: 60_000 }); assert.equal(await text('playKey'), '⌥Space'); assert.match(await front(), /Fixture/);
+  await press(); await mode('pause'); const at = await text('detail'); await new Promise((r) => setTimeout(r, 1500)); assert.equal(await text('detail'), at); assert.match(await front(), /Fixture/, 'アプリを背面に回さない');
+  await press(); await mode('run'); await phase('finished', 120_000); assert.match(await text('outcome'), /成功 1/);
 });
 const macApp = path.join(TMP, 'native', 'macos', 'Fixture.app'); const native = { from: path.join(import.meta.dirname, 'anomalyhunt.config.mjs'), scenarios: path.join(import.meta.dirname, 'scenarios') };
 test('macOS: 画面を読めないときは、伏せる値が映っているとみなす', async (t) => {

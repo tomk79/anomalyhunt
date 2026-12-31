@@ -19,6 +19,8 @@ document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('cli
 /** 音楽プレイヤーと同じく、1つのボタンで始める・一時停止・続きから再生を切り替える */
 const playing = (s) => s.phase === 'running' || s.phase === 'preparing';
 $('play').addEventListener('click', () => !playing(state) ? start(['all']) : cmd(state.mode === 'pause' ? 'resume' : 'pause'));
+// どのアプリが手前でも届くキー。条件を変えている間など、ボタンを押せないときは何もしない
+api.onPlayKey(() => { if (state && playing(state) && !opened.length) $('play').click(); });
 $('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', ...memoNow() }));
 $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', ...memoNow() }));
 document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', memoNow()));
@@ -94,7 +96,8 @@ function buildRecords(list) {
   }));
 }
 let lastCatalog = '';
-api.onState((s) => {
+/** playKey は、一時停止のキーを使えるか。効かない間は undefined、登録できなかったときは false */
+api.onState((s, playKey) => {
   state = s; picked ??= s.options; const active = playing(s);
   const c = s.phase === 'finished' ? undefined : s.current; // 終わったら、最後の項目を「いま」として見せない
   document.body.dataset.phase = s.phase; document.body.dataset.mode = s.mode;
@@ -123,6 +126,9 @@ api.onState((s) => {
   const pausable = active && s.mode !== 'pause'; // コマ送りの間も、押せば止まる
   $('play').dataset.action = pausable ? 'pause' : 'play'; $('playLabel').textContent = pausable ? '一時停止' : '再生';
   $('play').title = pausable ? 'いまの操作の後で止める' : active ? '止めたところから続ける' : '全件を始める';
+  $('playKey').hidden = playKey === undefined; $('playKey').textContent = playKey === false ? '⌥Space 使用不可' : '⌥Space';
+  if (playKey) $('play').setAttribute('aria-keyshortcuts', 'Alt+Space'); else $('play').removeAttribute('aria-keyshortcuts');
+  if (playKey === false) $('play').title += '（⌥Space は、ほかのアプリが使っているなどの理由で、登録できませんでした）';
   // 答える前に止めると、作った後も止まったままになる。失敗で止まっている間は、「やり直す」「次へ」で進める
   $('play').disabled = !!s.asking || s.phase === 'failed'; $('step').disabled = !active || !!s.asking;
   $('anomaly').disabled = !s.current || /* 最後の画面は残っているので、終わった後も、その項目の異変として残せる */ !!s.record || s.phase === 'aborted' || !!s.asking;

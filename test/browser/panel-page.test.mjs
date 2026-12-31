@@ -11,8 +11,8 @@ const current = { id: '1-2', title: '触る', stepIndex: 1, operation: '画面�
 /** パネルのページだけを開き、状態を渡して、見え方と送る命令を確かめる */
 async function open(t) {
   const browser = await chromium.launch({ channel: 'chrome' }); t.after(() => browser.close()); const p = await browser.newPage({ viewport: { width: 420, height: 900 } });
-  await p.addInitScript(() => { window.sent = []; window.anomalyhunt = { send: (x) => window.sent.push(x), onState: (f) => { window.show = f; } }; }); await p.goto(url);
-  return { p, show: async (s, name) => { await p.evaluate((x) => window.show(x), { ...base, ...s }); if (SHOTS && name) await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); } };
+  await p.addInitScript(() => { window.sent = []; window.anomalyhunt = { send: (x) => window.sent.push(x), onState: (f) => { window.show = f; }, onPlayKey: (f) => { window.pressKey = f; } }; }); await p.goto(url);
+  return { p, show: async (s, name, key) => { await p.evaluate(([x, k]) => window.show(x, k), [{ ...base, ...s }, key]); if (SHOTS && name) await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); } };
 }
 test('終わったら、結果・理由・閉じてよいことを出し、実行中は出さない', async (t) => {
   const { p, show } = await open(t); const box = p.locator('#outcome'); const outcome = (text, none = false, notes = []) => ({ phase: 'finished', current, outcome: { text, none, notes } });
@@ -52,6 +52,19 @@ test('中身の量や状態が変わっても、ボタンと区画の位置が�
   assert.ok(await p.isVisible('#failButtons')); await p.click('[data-cmd="retry"]'); assert.equal(await p.evaluate(() => window.sent.at(-1).type), 'retry');
   const [a, b, play] = await Promise.all(['#anomaly', '#openRecords', '#play'].map((q) => p.locator(q).boundingBox())); assert.deepEqual([a.width, a.height, a.y], [b.width, b.height, b.y], '「異変！」は「記録の一覧」と同じ大きさ'); assert.ok(play.height > a.height);
   assert.equal(await p.getAttribute('#step', 'aria-label'), 'コマ送り');
+});
+test('一時停止のキーの表示が変わっても、ボタンの位置が動かず、はみ出さない。押せないときはキーも効かない', async (t) => {
+  const { p, show } = await open(t); const box = () => p.evaluate(() => ['play', 'step'].map((id) => { const { x, y, width, height } = document.getElementById(id).getBoundingClientRect(); return [x, y, width, height]; }));
+  const press = () => p.evaluate(() => { window.sent = []; window.pressKey(); return window.sent; }); const running = { phase: 'running', current };
+  for (const width of [380, 320]) {
+    await p.setViewportSize({ width, height: 700 }); await show({}); const first = await box(); assert.ok(await p.isHidden('#playKey')); assert.deepEqual(await press(), [], '始めるのには使わない');
+    for (const [key, mode] of [[true, 'run'], [true, 'pause'], [false, 'run'], [false, 'pause']]) {
+      await show({ ...running, mode }, `key-${key}-${mode}-${width}`, key); assert.deepEqual(await box(), first); assert.ok(await p.isVisible('#playKey')); assert.equal(await p.getAttribute('#play', 'aria-keyshortcuts'), key ? 'Alt+Space' : null);
+      assert.ok(await p.evaluate(() => { const b = document.getElementById('play'), a = b.getBoundingClientRect(); return [...b.querySelectorAll('svg, .label')].every((e) => { const r = e.getBoundingClientRect(); return r.left >= a.left && r.right <= a.right && r.top >= a.top && r.bottom <= a.bottom; }); }), 'ボタンからはみ出さない');
+    }
+  }
+  await show(running, undefined, true); assert.deepEqual(await press(), [{ type: 'pause' }]); await show({ ...running, mode: 'pause' }, undefined, true); assert.deepEqual(await press(), [{ type: 'resume' }]);
+  await show({ ...running, asking: { id: 1, title: '作りますか', message: '', yes: 'はい', no: 'いいえ' } }, undefined, true); assert.deepEqual(await press(), []);
 });
 test('動いている行を見える位置に出す。一覧にポインターがある間は動かさない', async (t) => {
   const { p, show } = await open(t); const at = (id) => ({ ...crowded, phase: 'running', current: { ...current, id } }); const top = () => p.evaluate(() => document.getElementById('catalog').scrollTop);
