@@ -7,7 +7,9 @@ import type { Rect } from '../types.js';
 import { AbortError, BusyError, CheckError, MissingDeviceError, StopError, delay, isAlive, messageOf } from '../core/errors.js';
 import { claim } from '../platform/claim.js';
 import { DeviceWindow } from '../platform/device-window.js';
-import { canCaptureScreen, permissionHints, run, userTemp, type MacWindow } from '../platform/mac.js';
+import type { DesktopWindow } from '../platform/desktop.js';
+import { canCaptureScreen, permissionHints } from '../platform/mac.js';
+import { run, userTemp } from '../platform/os.js';
 import { sourceOf } from './chromium.js';
 import { lifted, offsetIn, pick, split } from './frames.js';
 import { inPage } from './in-page.js';
@@ -83,7 +85,7 @@ export async function showSimulator(udid: string) {
   if (await exists(hub)) await run('open', [`devices://device/open?id=${udid}`]);
   else await run('open', ['-a', path.join(dev, 'Applications', 'Simulator.app'), '--args', '-CurrentDeviceUDID', udid]);
 }
-export const simulatorWindow = (dir: string) => new DeviceWindow((w: MacWindow) => SIMULATOR_APPS.includes(w.owner) && w.title.includes(DEVICE_NAME), 'シミュレーター', dir,
+export const simulatorWindow = (dir: string) => new DeviceWindow((w: DesktopWindow) => SIMULATOR_APPS.includes(w.owner) && w.title.includes(DEVICE_NAME), 'シミュレーター', dir,
   ['ウィンドウに「Connecting display...」と出たまま変わらないときは、Device Hub を強制終了してから、もう一度実行してください']);
 
 /** ダイアログが開いていて、命令を受け付けなかった */

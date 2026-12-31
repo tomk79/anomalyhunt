@@ -1,7 +1,10 @@
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright-core';
 import type { BrowserOptions, Rect, WindowBounds } from '../types.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
+import { canPoint, float } from '../platform/desktop.js';
+import { OS } from '../platform/os.js';
 import { PlaywrightSurface } from './playwright-surface.js';
+import { linuxBrowserArgs, SANDBOX_HINTS } from './linux-browser.js';
 import type { AppStart } from './surface.js';
 
 const MOBILE = { width: 390, height: 844 };
@@ -14,6 +17,7 @@ export function sourceOf(fn: Function): string {
   const text = String(fn); const fits = [text, text.replace(/^(async\s+)?/, '$1function ')].find((s) => { try { new Function(`return (${s})`); return true; } catch { return false; } });
   if (!fits) throw new AbortError('書かれた関数を、ページの中で動かせません', ['() => { … } の形で、関数をその場に書いてください']); return fits;
 }
+let browsers = 0;
 /** Chrome の PC 表示とモバイル表示。毎回、使い捨ての一時プロファイルで起動します。 */
 export class ChromiumSurface extends PlaywrightSurface {
   private browser?: Browser;
@@ -37,21 +41,22 @@ export class ChromiumSurface extends PlaywrightSurface {
     const errors: string[] = [];
     for (const channel of ['chrome', 'msedge', undefined]) {
       try { return await chromium.launch({ ...extra, chromiumSandbox: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, ...(channel ? { channel } : {}), ignoreDefaultArgs: ['--enable-automation'] }); }
-      catch (e) { errors.push(`${channel ?? 'chromium'}: ${messageOf(e).split('\n')[0]}`); }
+      catch (e) { const all = messageOf(e); errors.push(`${channel ?? 'chromium'}: ${all.split('\n')[0]}${/No usable sandbox/i.test(all) ? '（サンドボックスを使えません: No usable sandbox）' : ''}`); }
     }
-    throw new AbortError('使えるブラウザが見つかりません', ['Google Chrome をインストールしてください', ...errors], 'preflight');
+    throw new AbortError('使えるブラウザが見つかりません', ['Google Chrome をインストールしてください', ...(errors.some((e) => /sandbox/i.test(e)) ? SANDBOX_HINTS : []), ...errors], 'preflight');
   }
 
   async preflight() { await (await this.start({ headless: true })).close(); }
 
   async launch({ url, area, headless = false }: Pick<AppStart, 'url' | 'area' | 'headless'>) {
-    this.appUrl = url; this.area = area;
-    this.browser = await this.start({ headless, args: [`--window-position=${area.x},${area.y}`, `--window-size=${Math.min(1280, area.width)},${area.height}`, '--disable-save-password-bubble', '--disable-features=Translate'] });
+    this.appUrl = url; this.area = area; this.headless = headless; this.adrift = !headless && !await canPoint().catch(() => true);
+    this.browser = await this.start({ headless, args: [`--window-position=${area.x},${area.y}`, `--window-size=${Math.min(1280, area.width)},${area.height}`, '--disable-save-password-bubble', '--disable-features=Translate', ...(OS === 'linux' && !headless ? [...linuxBrowserArgs(!this.adrift), `--class=${this.mark}`] : [])] });
     this.context = await this.browser.newContext({ viewport: null, locale: 'ja-JP', ...(this.touch ? { hasTouch: true, userAgent: MOBILE_UA } : {}) });
     this.tab = await this.context.newPage();
     this.cdp = await this.session(this.tab);
     await this.cdp.send('Page.enable'); // 有効にしておかないと、ページを開く前の処理が動かない
     ({ windowId: this.windowId } = await this.cdp.send('Browser.getWindowForTarget'));
+    if (!headless) await float({ owner: this.mark });
     // 表示の大きさを差し替える前に、ツールバーの高さを測る
     let last = '';
     for (let i = 0; i < 20; i++) {
@@ -74,7 +79,14 @@ export class ChromiumSurface extends PlaywrightSurface {
     const width = Math.min(area.width, Math.max(MIN_WINDOW_WIDTH, view.width + inset.x * 2)), height = Math.min(area.height, view.height + inset.y);
     const left = area.x + Math.max(0, Math.round((area.width - width) / 2));
     await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left, top: area.y, width, height } });
+    await this.pinned([left, area.y, width, height]);
     await this.emulate(touch || !!want ? view : undefined);
+  }
+  /** ウィンドウを並べて表示する画面（sway・i3）では、管理役に頼まないと動かせない。大きさは、遅れて届く */
+  private async pinned(to: number[]) {
+    if (this.headless || !await float({ owner: this.mark, to }) || to.length < 4) return;
+    for (const until = Date.now() + 2000; Date.now() < until; await delay(50)) { const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId }); if (Math.abs((b.width ?? 0) - to[2]) < 8 && Math.abs((b.height ?? 0) - to[3]) < 8) break; }
+    await delay(150);
   }
   private async emulate(view?: { width: number; height: number }) {
     if (view) await this.cdp.send('Emulation.setDeviceMetricsOverride', { ...view, deviceScaleFactor: 0, mobile: this.touch }); else if (this.sized) await this.cdp.send('Emulation.clearDeviceMetricsOverride');
@@ -105,7 +117,7 @@ export class ChromiumSurface extends PlaywrightSurface {
   }
   async setColorScheme(colorScheme: 'light' | 'dark') { this.guard(); await this.tab.emulateMedia({ colorScheme }); }
   /** シナリオの途中で、ウィンドウを動かしたか */
-  private moved = false;
+  private moved = false; private headless = false; /** 同時に動く、ほかの実行のブラウザと見分けるための目印 */ private readonly mark = `anomalyhunt-${process.pid}-${++browsers}-browser`;
   async bounds(): Promise<WindowBounds> {
     const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });
     const [width, height] = await this.tab.evaluate(() => [innerWidth, innerHeight]); return { x: b.left ?? 0, y: b.top ?? 0, width, height };
@@ -114,6 +126,7 @@ export class ChromiumSurface extends PlaywrightSurface {
     this.guard(); this.moved = true; const now = await this.bounds(); const view = { width: want.width ?? now.width, height: want.height ?? now.height };
     const size = want.width !== undefined || want.height !== undefined;
     await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left: want.x ?? now.x, top: want.y ?? now.y, ...(size ? { width: Math.max(MIN_WINDOW_WIDTH, view.width + this.inset.x * 2), height: view.height + this.inset.y } : {}) } });
+    await this.pinned([want.x ?? now.x, want.y ?? now.y, ...(size ? [Math.max(MIN_WINDOW_WIDTH, view.width + this.inset.x * 2), view.height + this.inset.y] : [])]);
     if (size) await this.emulate(view);
   }
   /** 内側を公開しない部品は、ページの中からは見つけられない。ブラウザの側から探し、あれば見えているとみなす */
@@ -134,9 +147,11 @@ export class ChromiumSurface extends PlaywrightSurface {
   async key(key: string, modifiers: string[]) { this.guard(); await this.tab.keyboard.press([...modifiers, key].join('+')); }
   screenshot() { return this.tab.screenshot(); }
   async toScreen(rect: Rect) {
+    if (this.adrift) return null;
     const { bounds } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });
     if (bounds.windowState === 'minimized' || bounds.left === undefined || bounds.top === undefined) return null;
-    return { x: bounds.left + this.inset.x + rect.x, y: bounds.top + this.inset.y + rect.y, width: rect.width, height: rect.height };
+    // Windows と、縁を付ける Linux の画面では、左右と同じ太さの縁が、下にも付く
+    return { x: bounds.left + this.inset.x + rect.x, y: bounds.top + this.inset.y - this.inset.x + rect.y, width: rect.width, height: rect.height };
   }
   override async clearOwnData() {
     // 前の項目で起きたことや、差し替えた通信を、次の項目へ持ち越さない

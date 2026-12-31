@@ -48,14 +48,14 @@ test('doctor は、設定がなければ全部の表示方法を、あれば使�
     const code = await runDoctor(configPath, { cwd: dir, preflight: async ({ name: v }) => { seen.push(v); if (failing.includes(v)) throw new Error('だめ'); }, log: (l) => out.push(l), problem: (_e, p) => bad.push(p) });
     return { code, seen, out: out.join('\n'), bad };
   };
-  const all = ['pc', 'mobile', 'ios'];
-  const some = await run(['ios']); assert.deepEqual(some.seen, all); assert.equal(some.code, 0, '使わない表示方法が動かなくてもよい'); assert.equal(some.bad.length, 1); assert.match(some.out, /次にすること: npx anomalyhunt guide/);
+  const all = ['pc', 'mobile', ...(process.platform === 'darwin' ? ['ios'] : [])];
+  const some = await run([all.at(-1)]); assert.deepEqual(some.seen, all); assert.equal(some.code, 0, '使わない表示方法が動かなくてもよい'); assert.equal(some.bad.length, 1); assert.match(some.out, /次にすること: npx anomalyhunt guide/);
   assert.equal((await run(all)).code, 1); await assert.rejects(run([], 'nothing.mjs'), /設定ファイルがありません/);
   // シナリオを書く前でも、設定に書いた表示方法を確かめられる
   await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), CONFIG);
   const ok = await run(['ios']); assert.deepEqual(ok.seen, ['pc', 'mobile']); assert.equal(ok.code, 0); assert.doesNotMatch(ok.out, /次にすること/); assert.equal((await run(['mobile'])).code, 1);
 });
-test('doctor は、アクセシビリティの権限がないとき、シミュレーターを使う実行先にだけ注意を出し、失敗にはしない', async (t) => {
+test('doctor は、アクセシビリティの権限がないとき、シミュレーターを使う実行先にだけ注意を出し、失敗にはしない', { skip: process.platform === 'darwin' ? false : 'macOS だけの権限です' }, async (t) => {
   let dir = await tempDir(t); await writeFile(path.join(dir, 'anomalyhunt.config.mjs'), CONFIG);
   const run = async (trusted, failing = []) => { const out = []; let asked = 0; const code = await runDoctor(undefined, { cwd: dir, preflight: async ({ name }) => { if (failing.includes(name)) throw new Error('だめ'); }, log: (l) => out.push(l), problem: () => {}, canControl: async () => { asked++; return trusted; } }); return { code, out: out.join('\n'), asked }; };
   const no = await run(false); assert.equal(no.code, 0); assert.doesNotMatch(no.out, /アクセシビリティ/, 'pc と mobile には要らない');

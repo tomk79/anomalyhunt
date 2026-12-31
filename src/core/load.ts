@@ -3,7 +3,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Category, Config, Item } from '../types.js';
 import { AbortError, messageOf } from './errors.js';
-import { checkTargets } from './targets.js';
+import { OS_NAMES } from '../platform/os.js';
+import { checkTargets, KINDS, VIEWS } from './targets.js';
 
 export interface Project { dir: string; config: Config; categories: Category[] }
 
@@ -88,8 +89,8 @@ export function checkFeatures({ config, categories }: Project): { errors: string
     for (const id of f.items ?? []) { used.add(id); if (!ids.has(id)) errors.push(`「${f.feature}」が指す項目 ${id} がありません`); }
   }
   for (const id of ids) if (!used.has(id)) errors.push(`項目 ${id} が、対応表のどの機能にも載っていません`);
-  const names = config.targets ? [...Object.keys(config.targets), 'pc', 'mobile', 'ios', 'electron', 'mac-app', 'ios-app', 'android-app'] : ['pc', 'mobile', 'ios'];
-  for (const c of categories) for (const i of c.items) for (const s of i.skipOn) if (!names.includes(s)) errors.push(`項目 ${i.id} の skipOn にある「${s}」は、実行先にも表示方法にもありません`);
+  const names = config.targets ? [...Object.keys(config.targets), ...Object.keys(VIEWS), ...Object.keys(KINDS), ...OS_NAMES] : [...Object.keys(VIEWS), ...OS_NAMES];
+  for (const c of categories) for (const i of c.items) for (const s of i.skipOn) if (!names.includes(s)) errors.push(`項目 ${i.id} の skipOn にある「${s}」は、実行先にも表示方法にも OS にもありません`);
   for (const c of categories) for (const i of c.items) if (/\bcss\s*:/.test(i.run.toString())) warnings.push(`項目 ${i.id} は css で対象を指しています。ウェブ以外では動きません`);
   for (const c of categories) for (const i of c.items) { const [name] = /\.evaluate(Main)?\s*\(/.exec(i.run.toString()) ?? []; if (name) warnings.push(`項目 ${i.id} は t${name.replace(/\s*\($/, '')} で処理を直接動かしています。画面の操作で同じことができないかを確かめてください`); }
   return { errors, warnings };

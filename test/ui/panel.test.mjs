@@ -12,7 +12,7 @@ test('パネルで選んだ行から最後まで動き、速度・再生と一�
   assert.deepEqual(await panel.evaluate((c) => ['1', '1-2', '2', '3-1', '4', '4-1'].map((id) => fromHere(c, id)), catalog),
     [['1-1', '3-2'], ['1-2', '3-2'], ['3-2'], ['3-1', '3-2'], ['4-1'], ['4-1']], '押した行から最後まで。後ろの manual と空のカテゴリは飛ばし、すべて manual のカテゴリは、その行を押したときだけ動かす');
   assert.match(await text('conditionList'), /表示: PC 表示/); await panel.click('#openSettings');
-  assert.deepEqual(await panel.locator('#opt-view option').allTextContents(), ['PC 表示', 'モバイル表示', 'iOS シミュレーター']);
+  assert.deepEqual(await panel.locator('#opt-view option').allTextContents(), ['PC 表示', 'モバイル表示', ...(process.platform === 'darwin' ? ['iOS シミュレーター'] : [])]);
   await panel.selectOption('#opt-view', 'mobile'); await panel.selectOption('#opt-app', 'built'); await shot('1-settings'); await panel.click('#applySettings'); assert.match(await text('conditionList'), /表示: モバイル表示.*アプリ: ビルド済み/); await panel.click('[data-speed="4"]');
   await panel.click('[data-pick="1-3"]'); await phase('running'); assert.equal(await text('itemId'), '1-3'); assert.equal(await text('progress'), '1 / 4 項目', '選んだ行から最後まで'); assert.equal(await text('playLabel'), '一時停止');
   await panel.click('#play'); await panel.waitForFunction(() => document.body.dataset.mode === 'pause'); assert.equal(await text('playLabel'), '再生', '止めると「再生」に戻る');
@@ -86,7 +86,7 @@ test('メモを打ってすぐ、パネルを閉じても、コマンドを止�
 test('一時停止のキーは、実行中だけ登録し、記録などを開いている間は、ほかのアプリに返す', async (t) => {
   const { panel, phase, shot, keys, pressKey } = await openPanel(t, ['--speed', '0.5']); await phase('idle'); assert.equal(await keys(), ''); assert.ok(await panel.isHidden('#playKey'));
   const mode = (m) => panel.waitForFunction((x) => document.body.dataset.mode === x, m);
-  await panel.click('#play'); await phase('running'); assert.equal(await keys(), '+Alt+Space\n'); await shot('12-key'); assert.equal(await panel.textContent('#playKey'), '⌥Space');
+  await panel.click('#play'); await phase('running'); assert.equal(await keys(), '+Alt+Space\n'); await shot('12-key'); assert.equal(await panel.textContent('#playKey'), process.platform === 'darwin' ? '⌥Space' : 'Ctrl+Alt+Space');
   await pressKey(); await mode('pause'); await pressKey(); await mode('run');
   await panel.click('#openSettings'); await pressKey(); await new Promise((r) => setTimeout(r, 300)); assert.equal(await panel.evaluate(() => document.body.dataset.mode), 'run', '条件を変えている間は効かない'); await panel.click('#cancelSettings');
   await panel.click('#openRecords'); await panel.waitForSelector('#records:not([hidden])'); assert.equal(await keys(), '+Alt+Space\n-Alt+Space\n');

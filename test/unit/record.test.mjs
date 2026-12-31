@@ -4,8 +4,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { item } from '../../dist/index.js';
 import { FakeSurface, fine, push, session, tempDir, wait } from '../helper.mjs';
+/** sh のコマンドや、macOS のフォルダの形を使うテスト */
+const POSIX = process.platform === 'win32' && 'Windows では使えないコマンドか、フォルダの形を使うテストです';
 
-test('「異変！」で記録し、確認画面で見た内容だけを送る', async (t) => {
+test('「異変！」で記録し、確認画面で見た内容だけを送る', { skip: POSIX }, async (t) => {
   const bin = await tempDir(t); const gh = path.join(bin, 'fake-gh');
   await writeFile(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > "${bin}/args"\ncat > "${bin}/body"\necho https://example.invalid/1\n`); await chmod(gh, 0o755);
   let copied; const { s, ui, dir } = await session(t, [fine], { config: { issue: { repo: 'o/r', labels: ['ui-bug'] } }, deps: { gh, copy: async (x) => { copied = x; } }, port: 4894 });
@@ -44,7 +46,7 @@ test('記録を閉じるとメモが残り、画面は閉じたままになる',
   await s.handle({ type: 'anomaly' }); const { record } = ui.last; void s.handle({ type: 'saveMemo', memo: 'a' }); await s.handle({ type: 'closeRecord', memo: 'b' });
   assert.equal(ui.last.record, undefined); assert.equal(JSON.parse(await readFile(path.join(dir, record.dir, 'record.json'), 'utf8')).memo, 'b');
 });
-test('エージェントのコマンドには、確認した依頼文だけが渡る', async (t) => {
+test('エージェントのコマンドには、確認した依頼文だけが渡る', { skip: POSIX }, async (t) => {
   const { s, ui, dir } = await session(t, [fine], { config: { agent: { command: 'cat > got.txt' } }, port: 4886 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
   await s.handle({ type: 'anomaly' }); await s.handle({ type: 'draft', kind: 'agent', memo: 'm' }); await assert.rejects(readFile(path.join(dir, 'got.txt')));
   await s.handle({ type: 'send', title: '', body: '直した依頼' }); const got = () => readFile(path.join(dir, 'got.txt'), 'utf8').catch(() => ''); for (let i = 0; i < 50 && !await got(); i++) await new Promise((r) => setTimeout(r, 100)); assert.equal(await got(), '直した依頼');
@@ -198,7 +200,7 @@ test('開いた後にフォルダがリンクへ差し替えられたら、リ�
   await s.handle({ type: 'openRecord', id }); await rename(folder, path.join(dir, 'moved')); await symlink(outside, folder); await s.handle({ type: 'closeRecord', memo: 'n' }); assert.match(ui.last.notice, /メモを保存できません/);
   for (const f of ['record.json', 'report.md']) assert.equal(await readFile(path.join(outside, f), 'utf8'), 'keep');
 });
-test('エージェントの出力を、リンク先へ書かない', async (t) => {
+test('エージェントの出力を、リンク先へ書かない', { skip: POSIX }, async (t) => {
   const { s, ui, dir } = await session(t, [fine], { config: { agent: { command: 'echo out; echo ran > ran.txt' } }, port: 4852 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
   const id = await leave(s, ui, 'm'); const log = path.join(dir, '.anomalyhunt', 'records', id, 'agent.log'), outside = path.join(dir, 'outside'); await writeFile(outside, 'keep'); await symlink(outside, log);
   const send = async () => { await s.handle({ type: 'draft', kind: 'agent', memo: 'm' }); await s.handle({ type: 'send', title: '', body: 'x' }); await wait(500); };

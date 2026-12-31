@@ -111,6 +111,8 @@ export interface Surface {
   screenshot(): Promise<Buffer>;
   /** 表示領域の中の位置を、OS の画面上の位置に直します。分からなければ null */
   toScreen(rect: Rect, found?: Found): Promise<Rect | null>;
+  /** ウィンドウの位置が分からず、画面に枠を重ねられないときに、代わりに画面の中へ描きます。null で消します */
+  highlight?(rect: Rect | null, found?: Found): Promise<void>;
   /** 項目の終わりに、予想外のもの（ダイアログ・新しいタブ）が残っていれば CheckError を投げ、片付けます */
   settle(): Promise<void>;
   /** 項目の始めに、位置の求め方を整え直します */

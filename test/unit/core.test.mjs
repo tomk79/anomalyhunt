@@ -11,7 +11,7 @@ import { Gate } from '../../dist/core/gate.js';
 import { checkFeatures, loadProject, selectItems } from '../../dist/core/load.js';
 import { createDraft, repoFromRemote } from '../../dist/core/records.js';
 import { lockProject } from '../../dist/core/storage.js';
-import { findMarker, pixelRatio } from '../../dist/platform/mac.js';
+import { findMarker, pixelRatio } from '../../dist/platform/bitmap.js';
 import { SAMPLE, tempDir } from '../helper.mjs';
 
 const none = async () => {};

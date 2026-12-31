@@ -1,5 +1,5 @@
 import type { BrowserContext, CDPSession, Dialog, ElementHandle, Frame, Page, Route as Request } from 'playwright-core';
-import type { Route } from '../types.js';
+import type { Rect, Route } from '../types.js';
 import { BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
 import { lifted, offsetIn, pick, split } from './frames.js';
 import { inPage } from './in-page.js';
@@ -25,6 +25,17 @@ export abstract class PlaywrightSurface extends WebSurface {
   private answers: (boolean | string)[] = [];
   dialogTexts: string[] = [];
   private sessions = new WeakMap<Page, Promise<CDPSession>>();
+
+  /** ウィンドウの位置が分からない画面（XWayland のない Wayland）か */
+  protected adrift = false; private marked?: Page;
+  /** 画面に枠を重ねられないので、ページの上に描く。ページの中身は変えず、ブラウザの開発者向けの機能を使う */
+  async highlight(r: Rect | null) {
+    if (!this.adrift && !this.marked) return;
+    const page = r ? await this.page() : this.marked; if (!page || page.isClosed()) { this.marked = undefined; return; } const cdp = await this.session(page);
+    if (!r) { this.marked = undefined; await cdp.send('Overlay.hideHighlight'); await cdp.send('Overlay.disable'); return; }
+    if (this.marked !== page) { await cdp.send('DOM.enable'); await cdp.send('Overlay.enable'); this.marked = page; }
+    const pad = 6; await cdp.send('Overlay.highlightRect', { x: Math.max(0, Math.round(r.x) - pad), y: Math.max(0, Math.round(r.y) - pad), width: Math.round(r.width) + pad * 2, height: Math.round(r.height) + pad * 2, color: { r: 255, g: 212, b: 0, a: 0.12 }, outlineColor: { r: 200, g: 120, b: 0, a: 1 } });
+  }
 
   protected session(page: Page) { let s = this.sessions.get(page); if (!s) this.sessions.set(page, s = page.context().newCDPSession(page)); return s; }
   protected guard() { if (this.unsupported) { const m = this.unsupported; this.unsupported = undefined; throw new CheckError(m); } }

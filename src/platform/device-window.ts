@@ -1,24 +1,25 @@
 import type { Rect } from '../types.js';
 import { fitInto, within } from '../core/area.js';
 import { AbortError, delay, messageOf } from '../core/errors.js';
-import { MacHelper } from './mac-helper.js';
-import { captureWindow, findMarker, listWindows, lockedError, pixelRatio, screenLocked, screenRects, WindowTracker, type MacWindow } from './mac.js';
+import { findMarker, pixelRatio } from './bitmap.js';
+import { captureWindow, inPixels, listWindows, lockedError, nativeArea, openHelper, screenLocked, screenRects, track, type Area, type DesktopWindow, type Tracker } from './desktop.js';
 
 const fits = (m: { x: number; y: number; scale: number; width: number; height: number }, [w, h]: number[]) => m.x > -3 && m.y > -3 && m.x + w * m.scale < m.width + 3 && m.y + h * m.scale < m.height + 3;
-/** シミュレーターやエミュレーターを映すウィンドウ。目印を撮影して、端末の中の位置を Mac の画面の位置に直します。 */
+/** シミュレーターやエミュレーターを映すウィンドウ。目印を撮影して、端末の中の位置を、パソコンの画面の位置に直します。 */
 export class DeviceWindow {
-  private tracker?: WindowTracker;
+  private tracker?: Tracker;
   /** ウィンドウの左上を基準にした、端末の画面の位置と縮尺 */
   private map?: { x: number; y: number; scale: number; width: number; height: number };
   /** dir は、ウィンドウを動かす操作役を置くプロジェクトのフォルダ */
-  constructor(private mine: (w: MacWindow) => boolean, private name: string, private dir: string, private hints: string[] = []) {}
+  constructor(private mine: (w: DesktopWindow) => boolean, private name: string, private dir: string, private hints: string[] = []) {}
 
   get ready() { const b = this.tracker?.bounds, m = this.map; return !!b && !!m && b.width === m.width && b.height === m.height; }
   /**
    * 出ている目印の大きさと、端末の画面の左上からの位置を受け取ります。撮るたびに読み直します。
    * ウィンドウが作業領域（area）からはみ出していれば、中へ動かします。撮影は画面の外の部分も写すので、確かめないと、見えないまま進んでしまうためです。
    */
-  async calibrate(marker: () => Promise<Rect & { /** 端末の画面全体の大きさ */ screen?: number[] }>, area?: Rect) {
+  async calibrate(marker: () => Promise<Rect & { /** 端末の画面全体の大きさ */ screen?: number[] }>, wanted?: Area) {
+    const area = wanted && nativeArea(wanted);
     for (let i = 0; i < 30; i++) {
       await delay(300);
       const mark = await marker();
@@ -41,7 +42,7 @@ export class DeviceWindow {
         // 動かす準備の間に、大きさが変わった。求めた縮尺は使えないので、撮り直す
         if (moved.width !== map.width || moved.height !== map.height) break;
         this.map = map;
-        if (this.tracker?.window.id !== w.id) { this.tracker?.stop(); this.tracker = new WindowTracker(w); }
+        if (this.tracker?.window.id !== w.id) { this.tracker?.stop(); this.tracker = track(w); }
         this.tracker.bounds = moved;
         return;
       }
@@ -50,7 +51,8 @@ export class DeviceWindow {
     throw new AbortError(`${this.name}のウィンドウの位置を求められませんでした`, ['ウィンドウが、最小化されずに画面に出ているかを確かめてください', ...this.hints], 'preflight');
   }
   /** 位置合わせの済んだウィンドウが、項目の間に動かされて、作業領域からはみ出していないかを確かめます。はみ出していれば、calibrate と同じく動かします。動かす間に大きさが変わると ready でなくなるので、呼んだ側で calibrate し直します */
-  async keepIn(area?: Rect) {
+  async keepIn(wanted?: Area) {
+    const area = wanted && nativeArea(wanted);
     const t = this.tracker; if (!t || !this.ready) return;
     // 追っている位置は、少し前のもの。始める直前に動かされたかもしれないので、読み直す
     const b = (await listWindows()).find((x) => x.id === t.window.id)?.bounds ?? null; t.bounds = b; if (!b) return; // 見えなくなっていれば ready でなくなり、呼んだ側が calibrate し直す
@@ -60,7 +62,7 @@ export class DeviceWindow {
    * 作業領域からはみ出していれば、大きさを変えずに、いちばん近い収まる位置へ動かします。動かせなければ、理由と直し方を伝えて中止します。
    * 操作パネルのない画面（副画面）に全部見えているときは、動かしません。作業領域より大きいときは、動かしても見えないので、小さくするように伝えて中止します。
    */
-  private async bringInto(w: Pick<MacWindow, 'id'>, now: Rect, area?: Rect): Promise<Rect> {
+  private async bringInto(w: Pick<DesktopWindow, 'id'>, now: Rect, area?: Rect): Promise<Rect> {
     if (!area || within(now, area)) return now;
     const screens = await screenRects().catch(() => []), mid = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
     const others = screens.filter((s) => !within({ ...mid, width: 0, height: 0 }, s));
@@ -70,7 +72,7 @@ export class DeviceWindow {
     const tooBig = (b: Rect) => new AbortError(`${this.name}のウィンドウが大きく、画面の見える範囲（操作パネルの左側）に収まりません`, [`ウィンドウを小さくしてから（全画面表示なら戻してから）、もう一度始めてください。いまは ${Math.round(b.width)}×${Math.round(b.height)}、収まるのは ${Math.floor(area.width)}×${Math.floor(area.height)} までです`, ...this.hints], 'preflight');
     if (!fitsIn(now)) throw tooBig(now);
     const stuck = (hints: string[]) => new AbortError(`${this.name}のウィンドウが、画面の見える範囲（操作パネルの左側）からはみ出しています`, ['ウィンドウを手で、操作パネルの左側に収まる位置へ動かしてから、もう一度始めてください', ...hints, ...this.hints], 'preflight');
-    const helper = await MacHelper.open(this.dir, `${this.name}のウィンドウを、見える位置へ動かすため`).catch((e) => { throw stuck(e instanceof AbortError ? [e.message, ...e.hints] : [messageOf(e)]); });
+    const helper = await openHelper(this.dir, `${this.name}のウィンドウを、見える位置へ動かすため`).catch((e) => { throw stuck(e instanceof AbortError ? [e.message, ...e.hints] : [messageOf(e)]); });
     const find = async () => (await listWindows()).find((x) => x.id === w.id), read = async () => (await find())?.bounds;
     try {
       // 操作役を初めてビルドする間に、ウィンドウが動いたり、題名が変わったりしたかもしれない。いまの位置と題名で探す
@@ -88,7 +90,7 @@ export class DeviceWindow {
     // 大きさが変わると縮尺が分からない。誤った場所を指すより、出さない
     if (!this.ready) return null;
     const b = this.tracker!.bounds!, m = this.map!;
-    return { x: b.x + m.x + r.x * m.scale, y: b.y + m.y + r.y * m.scale, width: r.width * m.scale, height: r.height * m.scale };
+    return inPixels({ x: b.x + m.x + r.x * m.scale, y: b.y + m.y + r.y * m.scale, width: r.width * m.scale, height: r.height * m.scale });
   }
   stop() { this.tracker?.stop(); }
 }

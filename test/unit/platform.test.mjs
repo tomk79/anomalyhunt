@@ -6,11 +6,13 @@ import { test } from 'node:test';
 import { Adb, pickImage } from '../../dist/platform/android.js';
 import { AndroidAppSurface } from '../../dist/surfaces/android-app.js';
 import { assertNoBuild, runBuild } from '../../dist/core/app.js';
-import { userTemp } from '../../dist/platform/mac.js';
+import { userTemp } from '../../dist/platform/os.js';
 import { claim } from '../../dist/platform/claim.js';
 import { changed, snapshot } from '../../dist/platform/snapshot.js';
 import { fitInto, within } from '../../dist/core/area.js';
 import { tempDir } from '../helper.mjs';
+/** sh のコマンドや、macOS のフォルダの形を使うテスト */
+const POSIX = process.platform === 'win32' && 'Windows では使えないコマンドか、フォルダの形を使うテストです';
 
 test('普段のデータの変化に、上書き・追加・削除のどれでも気づく', async (t) => {
   const dir = await tempDir(t); const place = path.join(dir, 'app'); const deep = path.join(place, 'a', 'b'); await mkdir(deep, { recursive: true });
@@ -24,7 +26,7 @@ test('普段のデータの変化に、上書き・追加・削除のどれで�
   now = await snapshot(places); await rm(file); assert.equal(changed(now, await snapshot(places)), file);
   now = await snapshot(places); await mkdir(places[1]); assert.equal(changed(now, await snapshot(places)), places[1]);
 });
-test('普段のデータの場所にあるリンクの先の変化にも気づく', async (t) => {
+test('普段のデータの場所にあるリンクの先の変化にも気づく', { skip: POSIX }, async (t) => {
   const dir = await tempDir(t); const place = path.join(dir, 'app'), moved = path.join(dir, 'moved'); await mkdir(place); await mkdir(moved); await writeFile(path.join(moved, 'data.db'), '大事');
   await symlink(moved, path.join(place, 'data')); await symlink(place, path.join(moved, 'back')); await symlink(path.join(dir, 'gone'), path.join(place, 'broken'));
   const before = await snapshot([place]); assert.equal(changed(before, await snapshot([place])), undefined);
@@ -47,9 +49,9 @@ test('ビルドの控えを書けなければ、始めたビルドを止める',
   await assert.rejects(runBuild('sleep 1; touch made', dir, {}, () => false), /控えを書けなかった/); await new Promise((r) => setTimeout(r, 1500)); assert.ok(!(await readdir(dir)).includes('made'));
 });
 test('環境変数 TMPDIR が違う実行どうしでも、排他の印を同じ場所に置く', async (t) => {
-  const was = process.env.TMPDIR; t.after(() => { process.env.TMPDIR = was; }); const a = await userTemp(); process.env.TMPDIR = await tempDir(t); assert.equal(await userTemp(), a); assert.ok(path.isAbsolute(a));
+  const was = process.env.TMPDIR; t.after(() => { if (was === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = was; }); const a = await userTemp(); process.env.TMPDIR = await tempDir(t); assert.equal(await userTemp(), a); assert.ok(path.isAbsolute(a));
 });
-test('強制終了で残ったビルドが動いている間は、次のビルドを始めない', async (t) => {
+test('強制終了で残ったビルドが動いている間は、次のビルドを始めない', { skip: POSIX }, async (t) => {
   const dir = await tempDir(t); const left = spawn('sleep 30', { shell: true, detached: true, stdio: 'ignore' }); const gone = new Promise((r) => left.once('exit', r)); t.after(() => { try { process.kill(-left.pid, 'SIGKILL'); } catch {} });
   await mkdir(path.join(dir, '.anomalyhunt')); const note = path.join(dir, '.anomalyhunt', 'build.pid'); await writeFile(note, String(left.pid));
   await assert.rejects(runBuild('touch made', dir, {}, () => false), (e) => e.kind === 'safety' && e.hints.join().includes(note)); assert.ok(!(await readdir(dir)).includes('made'));
@@ -78,7 +80,7 @@ test('残った印を同時に見つけても、使えるのは1つだけ', asyn
     for (const r of won) await r.value(); await rm(path.join(dir, 'anomalyhunt-simulator.pid'), { force: true });
   }
 });
-test('端末へ送る値は、コマンドの引数にも、失敗したときの文にも出ない', async (t) => {
+test('端末へ送る値は、コマンドの引数にも、失敗したときの文にも出ない', { skip: POSIX }, async (t) => {
   const dir = await tempDir(t); const bin = path.join(dir, 'adb'); await writeFile(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\ncat > "${dir}/stdin"\nexit 1\n`); await chmod(bin, 0o755);
   const e = await new Adb(bin, 'emulator-1').shell('am', 'start', '--es', 'KEY', "ひみつ'の値").then(() => null, (x) => x);
   assert.ok(e); assert.doesNotMatch(`${e.message}${e.cmd}${e.stack}`, /ひみつ/); assert.doesNotMatch(await readFile(path.join(dir, 'args'), 'utf8'), /ひみつ/);

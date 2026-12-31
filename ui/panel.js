@@ -4,6 +4,8 @@ const cmd = (type, more = {}) => api.send({ type, ...more });
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
 const RESULT = { passed: '○ 済み', failed: '× 失敗', skipped: '－ 対象外', stopped: '途中で終了' };
 const when = (at) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
+/** 一時停止と再生のキーの、表示と、読み上げに伝える名前。登録するのは main.ts */
+const PLAY_KEY = /Mac/.test(navigator.platform) ? ['⌥Space', 'Alt+Space'] : ['Ctrl+Alt+Space', 'Control+Alt+Space'];
 let state, picked, shownStatus, followed, recordDir, draftKey, recordsKey, removingId, askingKey;
 
 /** メモは、打つ手が止まったら自動で保存する。メモを添える命令を送るときは、その命令が保存するので、待っている分を取り消す */
@@ -24,7 +26,7 @@ api.onPlayKey(() => { if (state && playing(state) && !opened.length) $('play').c
 $('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', ...memoNow() }));
 $('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', ...memoNow() }));
 document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', memoNow()));
-$('removeRecord').addEventListener('click', () => { $('recordMenu').hidePopover(); saveNow(); cmd('askRemove', { id: state.record.dir.split('/').pop() }); });
+$('removeRecord').addEventListener('click', () => { $('recordMenu').hidePopover(); saveNow(); cmd('askRemove', { id: state.record.dir.split(/[\\/]/).pop() }); });
 $('recordMenu').addEventListener('keydown', (e) => { if (e.key === 'Tab') $('recordMenu').hidePopover(); }); // 開いたボタンに戻してから、その前後へ移る
 $('remove').addEventListener('click', () => { $('remove').disabled = true; }); // 二度押しで、済んだ削除を失敗に見せない
 for (const [id, yes] of [['answerYes', true], ['answerNo', false]]) $(id).addEventListener('click', () => { $('answerYes').disabled = $('answerNo').disabled = true; cmd('answer', { id: state.asking.id, yes }); }); // 二度押しで、次の質問に答えない
@@ -126,9 +128,9 @@ api.onState((s, playKey) => {
   const pausable = active && s.mode !== 'pause'; // コマ送りの間も、押せば止まる
   $('play').dataset.action = pausable ? 'pause' : 'play'; $('playLabel').textContent = pausable ? '一時停止' : '再生';
   $('play').title = pausable ? 'いまの操作の後で止める' : active ? '止めたところから続ける' : '全件を始める';
-  $('playKey').hidden = playKey === undefined; $('playKey').textContent = playKey === false ? '⌥Space 使用不可' : '⌥Space';
-  if (playKey) $('play').setAttribute('aria-keyshortcuts', 'Alt+Space'); else $('play').removeAttribute('aria-keyshortcuts');
-  if (playKey === false) $('play').title += '（⌥Space は、ほかのアプリが使っているなどの理由で、登録できませんでした）';
+  $('playKey').hidden = playKey === undefined; $('playKey').textContent = playKey === false ? `${PLAY_KEY[0]} 使用不可` : PLAY_KEY[0];
+  if (playKey) $('play').setAttribute('aria-keyshortcuts', PLAY_KEY[1]); else $('play').removeAttribute('aria-keyshortcuts');
+  if (playKey === false) $('play').title += `（${PLAY_KEY[0]} は、ほかのアプリが使っているなどの理由で、登録できませんでした）`;
   // 答える前に止めると、作った後も止まったままになる。失敗で止まっている間は、「やり直す」「次へ」で進める
   $('play').disabled = !!s.asking || s.phase === 'failed'; $('step').disabled = !active || !!s.asking;
   $('anomaly').disabled = !s.current || /* 最後の画面は残っているので、終わった後も、その項目の異変として残せる */ !!s.record || s.phase === 'aborted' || !!s.asking;

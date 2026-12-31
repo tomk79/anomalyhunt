@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { ChromiumSurface } from '../../dist/surfaces/chromium.js';
-import { brokenRun, checkFrame, sampleRuns, unsafeRun } from '../surface-checks.mjs';
+import { brokenRun, checkFrame, checkInPageFrame, sampleRuns, unsafeRun } from '../surface-checks.mjs';
 
-const OWNERS = ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Google Chrome for Testing'];
-for (const view of ['pc', 'mobile']) test(`${view}: 枠が対象とずれない`, () => checkFrame(new ChromiumSurface(view), OWNERS, 'anomalyhunt-frame-test'));
+const OWNERS = ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Google Chrome for Testing', 'chrome', 'chromium', 'chromium-browse', 'msedge', 'msedge.exe'];
+for (const view of ['pc', 'mobile']) test(`${view}: 枠が対象とずれない`, { skip: process.platform === 'linux' && !process.env.DISPLAY && 'ウィンドウの位置が分からない画面では、枠をページの中に描くので、画面の座標では比べられません' }, () => checkFrame(new ChromiumSurface(view), OWNERS, 'anomalyhunt-frame-test'));
+test('pc: ページの中に描く枠が、対象とずれない', { skip: (process.platform !== 'linux' || process.env.DISPLAY || !process.env.SWAYSOCK) && 'XWayland のない sway だけの確かめ方です' }, () => checkInPageFrame(new ChromiumSurface('pc'), 'Chrome', 'anomalyhunt-frame-test'));
 sampleRuns('pc', 'dev'); sampleRuns('mobile', 'built'); brokenRun('pc'); unsafeRun('pc');
 test('pc: ダイアログと新しいタブは失敗として知らせ、次へ持ち越さない', async (t) => {
   const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end('<meta charset=utf-8><button onclick="alert(1)">警告</button><a href="/other" target="_blank">別タブ</a>'); });

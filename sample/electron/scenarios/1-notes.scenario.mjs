@@ -32,8 +32,8 @@ export default category('1', 'メモの基本操作', [
     });
   }),
   item('1-3', 'メニューとショートカットを使える', async (t) => {
-    await t.step('Command + N を押す', '一覧の下に「新しいメモを書けます」と表示され、入力欄にカーソルが移る', async () => {
-      await t.key('Meta+N');
+    await t.step('「新しいメモ」のショートカット（Command か Ctrl と N）を押す', '一覧の下に「新しいメモを書けます」と表示され、入力欄にカーソルが移る', async () => {
+      await t.key('ControlOrMeta+N');
       await t.see({ text: '新しいメモを書けます' });
     });
     await t.step('メニューの「メモ」から「すべて消す」を選ぶ', '一覧が空になり、「0 件」と表示される', async () => {

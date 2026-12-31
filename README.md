@@ -5,7 +5,7 @@
 機能の正しさは自動で判定します。人は、進んでいく画面を眺めて、表示崩れ・ちらつき・不自然な動きを見つけます。
 スクリーンショットの差分を比べるテストではありません。
 
-- 操作パネルに、項番・いまの操作・期待する結果を表示します。1つのボタンで再生と一時停止を切り替えられ、速度の変更、コマ送りもできます。実行中は、どのアプリが手前にあっても、`⌥Space`（option＋スペース）で一時停止と再生を切り替えられます。
+- 操作パネルに、項番・いまの操作・期待する結果を表示します。1つのボタンで再生と一時停止を切り替えられ、速度の変更、コマ送りもできます。実行中は、どのアプリが手前にあっても、`⌥Space`（option＋スペース。Windows と Linux では `Ctrl+Alt+Space`）で一時停止と再生を切り替えられます。
 - 次に押す場所を、製品の画面の上に枠で示します。製品のコードには何も入れません。
 - 自動の判定で失敗したら、その画面で止まります。画面を出さずに最後まで進めることもできます（`--headless --keep-going`）。
 - おかしいと思ったら「異変！」を押すと、画面と状況を手元に記録します。確認してから、Issue や修正の依頼につなげられます。
@@ -14,17 +14,22 @@
 
 ## 動く環境
 
-macOS、Node.js 22.18 以上。動かすアプリの種類によって、次のものが要ります。
+macOS・Windows・Linux と、Node.js 22.18 以上。動かすアプリの種類によって、次のものが要ります。
 
-| 動かせるもの | 動かし方 | 要るもの |
-|---|---|---|
-| ウェブアプリ | Chrome の PC 表示・モバイル表示、iOS シミュレーターの Safari | Google Chrome（Safari は Xcode） |
-| Electron | ソースから起動、または配布と同じ形の `.app` | Xcode のコマンドラインツール |
-| Tauri などの macOS アプリ | `.app` を起動 | Xcode のコマンドラインツール |
-| Capacitor・React Native・ネイティブの iOS アプリ | 専用のシミュレーター | Xcode |
-| Capacitor・React Native・ネイティブの Android アプリ | 専用のエミュレーター | Android SDK と JDK |
+| 動かせるもの | 動かし方 | macOS | Windows | Linux |
+|---|---|---|---|---|
+| ウェブアプリ | Chrome の PC 表示・モバイル表示 | Google Chrome | Google Chrome | Google Chrome |
+| ウェブアプリ | iOS シミュレーターの Safari | Xcode | － | － |
+| Electron | ソースから起動、または配布と同じ形のもの | Xcode のコマンドラインツール | .NET Framework 4（始めから入っている） | Python 3 と AT-SPI |
+| Tauri などの、その OS のアプリ | 実行ファイル（macOS は `.app`）を起動 | Xcode のコマンドラインツール | .NET Framework 4（始めから入っている） | Python 3 と AT-SPI |
+| iOS のアプリ（Capacitor・React Native・ネイティブ） | 専用のシミュレーター | Xcode | － | － |
+| Android のアプリ（同上） | 専用のエミュレーター | Android SDK と JDK | Android SDK と JDK | Android SDK と JDK |
 
-Windows と Linux のアプリ、実機（手元の iPhone や Android 端末）には対応していません。
+- iOS は、macOS の上だけで動きます。シミュレーターが macOS にしかないためです。
+- Linux は、X11 と Wayland のどちらの画面でも動きます。Wayland では、XWayland（GNOME・KDE・sway などに普通は入っています）を使います。ないときに変わることは、[実行先の選び方](guide/targets.md#linux-の画面)にあります。
+- Windows の操作役は、まだ実機で確かめていません（コンパイルできることだけを確かめています）。
+- 実機（手元の iPhone や Android 端末）には対応していません。
+
 選び方と設定は、[実行先の選び方](guide/targets.md)にあります（`npx anomalyhunt guide targets` でも読めます）。
 
 ## 使い方
@@ -103,7 +108,9 @@ npm run sample:ios -- all --keep-going --speed max --exit   # 最後まで止ま
 
 - 設計: [docs/DESIGN.md](docs/DESIGN.md) ／ 判断の記録: [docs/QUESTIONS.md](docs/QUESTIONS.md)
 - `npm test`（画面を使わない）、`npm run test:ui`・`test:browser`・`test:ios`（実際の画面を使う）
-- `npm run test:mobile`（専用のシミュレーターとエミュレーターを使う）、`npm run test:desktop`（本物のマウスとキーボードの入力を送るので、終わるまで Mac を操作しない）
+- `npm run test:mobile`（専用のシミュレーターとエミュレーターを使う）、`npm run test:desktop`（macOS のアプリ。本物のマウスとキーボードの入力を送るので、終わるまで Mac を操作しない）
+- `npm run test:pc`（Windows か Linux の上で、PC アプリを動かす。同じく、終わるまで操作しない）、`npm run test:linux`（Docker の中の Linux で動かす。画面の種類は `test/linux/run.sh` で選べる）
+- `npm run test:windows-build`（Windows の操作役がコンパイルできるかを、Docker で確かめる）
 
 ## ライセンス
 

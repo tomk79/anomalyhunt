@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { AbortError, isAlive } from '../core/errors.js';
-import { userTemp } from './mac.js';
+import { userTemp } from './os.js';
 
-/** 専用の端末は Mac に1台なので、別のプロジェクトの実行とも取り合わないようにします。 */
+/** 専用の端末は、1台のコンピューターに1つなので、別のプロジェクトの実行とも取り合わないようにします。 */
 export async function claim(name: 'simulator' | 'emulator', title: string, folder?: string): Promise<() => Promise<void>> {
   folder ??= await userTemp();
   const file = path.join(folder, `anomalyhunt-${name}.pid`), mine = `${process.pid} ${randomUUID()}`, draft = `${file}.${randomUUID()}`;

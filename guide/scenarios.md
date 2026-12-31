@@ -43,7 +43,7 @@ export default category('4', 'メモの共有', [
 item('4-2', '共有を取り消せる', {
   start: '/notes/1',                 // 最初に開くページ。既定は '/'。モバイルのアプリでは 'myapp://notes/1' のような URL
   prepare: async ({ url, dir }) => { /* この項目だけのデータを用意する。60秒以内 */ },
-  skipOn: ['pc'],                    // 対象外の表示方法（'pc'・'mobile'・'ios'）か、targets に書いた実行先の名前
+  skipOn: ['pc'],                    // 対象外の表示方法（'pc'・'mobile'・'ios'）、targets に書いた実行先の名前、OS（'macos'・'windows'・'linux'）のどれか
   manual: true,                      // 項番を指定したときだけ動かす。全件の実行、ほかの項目と混ざったカテゴリの実行、パネルで前の行から続けて動かすときには含めない
   attended: true,                    // 画面を出しているときだけ動かす。--headless では、アプリを起動せずに対象外にする
   browser: { /* Chrome の条件 */ },  // 下の「項目ごとの条件」
@@ -132,7 +132,7 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 | `t.hover(対象)` `t.rightClick(対象)` | マウスを重ねる、右クリックする。開いたメニューは、続けて `t.tap` で押す。PC の画面だけ |
 | `t.fill(対象, 文字, { secret })` | 中身を消してから1文字ずつ入れる。`secret: true` とパスワード欄の値は表示も記録もしない。伏せた後は、その項目の `t.seeValue` の失敗の理由にも、実際の値を出さない。日付・時刻・色・つまみの欄（`<input type="date">` など）では、`'2026-12-28'` や `'09:30'` のような値を、押さずにまとめて入れる（`interval` は効かない）。受け付けない値は、元のままにして失敗にする |
 | `t.type(文字, { secret })` | 中身を消さずに、いまカーソルのある場所へ打つ。普通の入力欄だと確かめられなければ、値は伏せる。|
-| `t.paste(文字)` `t.paste({ files })` | いまカーソルのある場所に貼り付ける。Mac のクリップボードは使わない。ウェブと Electron だけ |
+| `t.paste(文字)` `t.paste({ files })` | いまカーソルのある場所に貼り付ける。OS のクリップボードは使わない。ウェブと Electron だけ |
 | `t.attach(対象, ファイル)` | ファイル選択欄か、それを開くボタンを押して、ファイルを渡す。ウェブと Electron だけ。iOS の Safari では、選択欄そのものか、そのラベルを指す |
 | `t.dropFiles(対象, ファイル)` | 対象の上にファイルを落とす。ウェブと Electron だけ |
 | `t.select(対象, 表示名)` | 選択欄から選ぶ。ウェブと Electron では、OS のメニューを開かずに値を変える |
@@ -142,8 +142,8 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 | `t.longPress(対象, 秒)` `t.drag(どこから, どこへ)` | 長押し、ドラッグ。ドラッグの2つの対象は、同時に画面に収まる必要がある |
 | `t.swipe(対象, 'left', 長さ)` | 対象の上から払う。向きは `up`・`down`・`left`・`right` |
 | `t.draw(対象, [[0.1, 0.9], [0.5, 0.1]])` | 対象の中に、押したまま線を描く。点は、左上を `[0, 0]`、右下を `[1, 1]` とする割合 |
-| `t.key('Meta+S')` | キーを押す。`Shift+F5` のようなファンクションキーも使える。iOS の Safari では使えない。iOS のアプリは `Enter` だけ、Android は `Enter`・`Tab`・`Escape`・`Backspace`・`Space` だけ |
-| `t.menu('ファイル', '保存')` | macOS のメニューバーから選ぶ。`electron` と `mac-app` だけ。Electron では、選んだことがアプリに届くまで待ち、届かなければ失敗にする（コピーなど、OS が処理する項目は確かめられない）。ソースから起動した Electron では、アプリ名のメニューも `'Electron'` になる |
+| `t.key('ControlOrMeta+S')` | キーを押す。`ControlOrMeta` は、macOS では Command、ほかの OS では Ctrl。`Shift+F5` のようなファンクションキーも使える。iOS の Safari では使えない。iOS のアプリは `Enter` だけ、Android は `Enter`・`Tab`・`Escape`・`Backspace`・`Space` だけ |
+| `t.menu('ファイル', '保存')` | メニューバーから選ぶ。`electron` と `mac-app`・`windows-app`・`linux-app` だけ。名前には、`(&F)` のような印や、割り当てたキーを書かない。Electron では、選んだことがアプリに届くまで待ち、届かなければ失敗にする（コピーなど、OS が処理する項目は確かめられない）。macOS では、ソースから起動した Electron の、アプリ名のメニューも `'Electron'` になる |
 | `t.window({ title, url, nth }, 呼び名)` | これから操作するウィンドウを選ぶ。`t.window()` で、手前のものに戻す。Electron だけ |
 | `t.setWindow({ x, y, width, height })` | ウィンドウの位置と大きさを変える。Chrome の幅と高さは、表示領域の大きさ。モバイルと iOS の Safari では使えない |
 | `t.answerDialog(答え)` | 次に開く `alert`・`confirm`・`prompt` への答えを、先に決める。`true`・`false` か、`prompt` への文字（Electron に `prompt` はない）。ウェブと Electron だけ |
@@ -273,7 +273,7 @@ await t.device.home(); await home.tap('今日のメモ');
 伏せる値を入力した項目では、その値が画面に見えているときと、中を確かめられないもの（別のサイトの iframe、内側を公開しない Web Components、アプリによってはダイアログの後ろやほかのアプリの画面など）が見えているときに、「異変！」を押しても画像を残しません。伏せる欄に元から入っていた値も、同じように扱います。
 伏せる値を入力していない項目では、確かめずに撮ります。また、画像・canvas・CSS の `content` に描かれた値は見つけられません。iOS では、内側を公開しない部品を見落とすこともあります。アプリそのものを動かすときは、`aria-hidden` や `inert` などで、読み上げの対象から外した部品も見つけられません。`t.step` の操作や期待する結果の文には、伏せたい値を書かないでください。
 
-`t.env` で、いまの条件（`view`・`app`・`services`・`url`）が分かります。操作と判定は、必ず `t.step` の中に書きます。
+`t.env` で、いまの条件（`view`・`os`・`app`・`services`・`url`）が分かります。操作と判定は、必ず `t.step` の中に書きます。
 
 `t.see` は「画面のどこかに描かれている」ことを確かめます。スクロールしないと見えない場所にあっても通ります。
 
@@ -289,7 +289,7 @@ await t.device.home(); await home.tap('今日のメモ');
   await t.tap({ role: 'button', within: { role: 'dialog' }, nth: 1 });    // 端末の言語で文字が変わるボタン（許可の確認など）
   ```
 
-  ボタンの文字と並び順は、OS ごとに違うことがあります。実行先ごとに画面を見て確かめ、違うときは `t.env.view` で分けます。
+  ボタンの文字と並び順は、OS ごとに違うことがあります。実行先ごとに画面を見て確かめ、違うときは `t.env.view` か `t.env.os`（`macos`・`windows`・`linux`）で分けます。ファイルの保存や選択のダイアログは、部品の名前も OS ごとに違います。ファイル名の欄は、macOS では `{ testId: 'saveAsNameTextField' }`、Windows では `{ testId: '1001' }`、Linux（GTK）では `{ label: 'Name' }`（OS の言語で変わる）です。
 - **`role` と `name` は、読み上げの情報から決まります。** 見つからないときは、製品に読み上げの名前が付いていない可能性があります。
   それ自体が使いにくさなので、利用者に伝えます。テストのためだけに製品を変えません。
 - React Native の行には `role: 'listitem'` が付きません。1行の中を指すときは、行の `testID` を使います：`within: { testId: 'note-1' }`
@@ -301,11 +301,13 @@ await t.device.home(); await home.tap('今日のメモ');
   | iOS のアプリ | `accessibilityIdentifier`（React Native の `testID`） |
   | Android のアプリ | リソース ID（`:id/` の後ろ）。WebView の中では HTML の `id` |
   | macOS のアプリ | `accessibilityIdentifier`。WebView の中では HTML の `id` |
+  | Windows のアプリ | `AutomationId`。WebView2 の中では HTML の `id` |
+  | Linux のアプリ | 部品の `id`（GTK 4 の `accessible-id` など）。WebKitGTK の中では HTML の `id` |
 
 - PC アプリの、ファイルの保存や選択のダイアログにも `t.fill` で入力できます。`t.key` は届かないので、ボタンを `t.tap` で押します。
 - `t.select` は、選択欄を本当に開いて選びます（Electron の画面の中を除く）。
 - `t.open` と `start` に書けるのは、Electron で開発サーバーを使うときのページと、モバイルのアプリが受け付ける URL だけです。
-- `t.back()` は、Android では「戻る」ボタンです。iOS と macOS のアプリでは使えません。画面の中の戻るボタンを `t.tap` で押します。
+- `t.back()` は、Android では「戻る」ボタンです。iOS と、PC の OS のアプリでは使えません。画面の中の戻るボタンを `t.tap` で押します。
 - `t.reload()` は、Electron だけで使えます。ほかのアプリでは `t.restart()` を使います。
 - 長い一覧で、まだ画面に現れていない行は `t.scrollTo` で探します。
 - Electron でウィンドウが複数あるときは、見えているもののうち、最後に開いたか、手前に来たものを動かします。決めた相手を動かすときは、`t.window` で選びます。
@@ -317,10 +319,10 @@ await t.device.home(); await home.tap('今日のメモ');
 ★ の付いたものは、[recipes.md](recipes.md) の手順で、自分のプロジェクトで補えます。
 
 - ウェブ：OS のメニューとダイアログ、新しいタブの操作。iOS の Safari では、項目ごとの条件（`browser`）★・`t.route` ★・`t.key` も使えません
-- アプリそのもの（`mac-app`・`ios-app`・`android-app`）：処理を動かすこと（`t.evaluate`）
+- アプリそのもの（`mac-app`・`windows-app`・`linux-app`・`ios-app`・`android-app`）：処理を動かすこと（`t.evaluate`）
 - 署名していない開発用の Electron での、macOS の通知（OS が通知を出さないことがあります）。署名したビルドを `path` に書いて確かめます
 - 2本指の操作、PC でのアプリの外（通知センター、メニューバーのアイコン、ほかのアプリ）の操作
-- アプリそのもの（`mac-app`・`ios-app`・`android-app`）への、`t.attach` ★・`t.dropFiles`・`t.paste` ★。OS のファイル選択の画面は、`t.tap` で操作できます
+- アプリそのもの（`mac-app`・`windows-app`・`linux-app`・`ios-app`・`android-app`）への、`t.attach` ★・`t.dropFiles`・`t.paste` ★。OS のファイル選択の画面は、`t.tap` で操作できます
 - Android で、設定やブラウザなど、ほかのアプリの画面へ移った後の、`t` での操作と判定（`t.device.app` を使います）。許可・共有・ファイル選択など、OS がアプリの上に出す画面は、`t` で操作できます
 - iOS のアプリの WebView（Capacitor など）で、ページの一部だけがスクロールする区画（CSS の `overflow`）に隠れているかどうかの判定。
   OS が区画の範囲を伝えないので、画面の中の位置にあれば、見えているとみなします。隠れている部品は、先に `t.drag` で区画を送ってから操作してください

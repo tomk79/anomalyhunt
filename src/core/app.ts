@@ -4,6 +4,7 @@ import { connect } from 'node:net';
 import path from 'node:path';
 import type { AppLaunch, ServiceMode } from '../types.js';
 import { AbortError, StopError, delay } from './errors.js';
+import { GROUPED, groupAlive, killGroup, OS, THIS_PC } from '../platform/os.js';
 import { workDir } from './storage.js';
 
 const listening = (host: string, port: number) => new Promise<boolean>((resolve) => {
@@ -20,12 +21,12 @@ export class AppProcess {
 
   async start() {
     const url = new URL(this.launchOptions.url);
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new AbortError(`アプリの URL は、この Mac のものだけを使えます: ${url.href}`, ['app.url を 127.0.0.1 か localhost にしてください'], 'safety');
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new AbortError(`アプリの URL は、${THIS_PC}のものだけを使えます: ${url.href}`, ['app.url を 127.0.0.1 か localhost にしてください'], 'safety');
     const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
     if (await listening('127.0.0.1', port) || await listening('::1', port)) {
-      throw new AbortError(`ポート ${port} がすでに使われているため、中止しました（普段の開発サーバーにつなぐのを防ぐため）`, ['普段の開発用とは別のポートを、テスト専用に割り当ててください', `使っているものの確認: lsof -nP -iTCP:${port} -sTCP:LISTEN`], 'safety');
+      throw new AbortError(`ポート ${port} がすでに使われているため、中止しました（普段の開発サーバーにつなぐのを防ぐため）`, ['普段の開発用とは別のポートを、テスト専用に割り当ててください', `使っているものの確認: ${OS === 'macos' ? `lsof -nP -iTCP:${port} -sTCP:LISTEN` : OS === 'linux' ? `ss -ltnp 'sport = :${port}'` : `Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object OwningProcess（PowerShell）`}`], 'safety');
     }
-    this.child = spawn(this.launchOptions.command, { shell: true, detached: true, cwd: this.cwd, env: { ...process.env, ...this.launchOptions.env, ...this.env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    this.child = spawn(this.launchOptions.command, { shell: true, ...GROUPED, cwd: this.cwd, env: { ...process.env, ...this.launchOptions.env, ...this.env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const s of [this.child.stdout!, this.child.stderr!]) s.on('data', (d) => { this.log = (this.log + d).slice(-4000); });
     let failed: Error | undefined; this.child.once('error', (e) => { failed = e; });
     const deadline = Date.now() + (this.launchOptions.timeout ?? 60_000);
@@ -41,10 +42,7 @@ export class AppProcess {
     const child = this.child; if (!child?.pid) return;
     this.child = undefined;
     // 起動時に分けたプロセスのまとまりごと止める（npm run の下のサーバーも含む）
-    const kill = (sig: NodeJS.Signals | 0) => { try { process.kill(-child.pid!, sig); return true; } catch { return false; } };
-    kill('SIGTERM');
-    for (let i = 0; i < 30 && kill(0); i++) await delay(100);
-    kill('SIGKILL');
+    await killGroup(child, 3000);
   }
 }
 
@@ -53,20 +51,22 @@ export async function assertNoBuild(dir: string) {
   const note = path.join(await workDir(dir), 'build.pid'); const text = await readFile(note, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
   if (text === null) return; const pid = Number(text);
   if (!Number.isInteger(pid) || pid < 2) throw new AbortError('前回のビルドが終わったかどうかを確かめられないため、中止しました', [`ビルドが動いていなければ、このファイルを削除してください: ${note}`], 'safety');
-  let on = true; try { process.kill(-pid, 0); } catch (e: any) { on = e.code === 'EPERM'; }
-  if (on) throw new AbortError('前回のビルドが、まだ動いています', ['終わるまで待ってから、もう一度実行してください', `止めるとき: kill -- -${pid}`, `ビルドが動いていなければ、このファイルを削除してください: ${note}`], 'safety');
+  if (await groupAlive(pid)) throw new AbortError('前回のビルドが、まだ動いています', ['終わるまで待ってから、もう一度実行してください', `止めるとき: ${OS === 'windows' ? `taskkill /T /F /PID ${pid}` : `kill -- -${pid}`}`, `ビルドが動いていなければ、このファイルを削除してください: ${note}`], 'safety');
   await rm(note, { force: true });
 }
+/** Windows の、控えを書いてからコマンドを動かす役。cmd には、自分の番号を知る方法がない */
+export const NOTE_AND_RUN = `const fs = require('node:fs'), [note, command] = process.argv.slice(1); try { fs.writeFileSync(note + '.new', String(process.pid)); fs.renameSync(note + '.new', note); } catch { process.exit(97); } require('node:child_process').spawn(command, { shell: true, stdio: 'inherit' }).on('error', (e) => { console.error(e.message); process.exit(1); }).on('exit', (code) => process.exit(code ?? 1));`;
 /** アプリをビルドします。止められたら、始めたビルドも止めます。 */
 export async function runBuild(command: string, cwd: string, env: Record<string, string>, stopping: () => boolean) {
   await assertNoBuild(cwd); const note = path.join(await workDir(cwd), 'build.pid');
   // 控えは、ビルドを始める前に、ビルドする側のプロセスが自分で書く。こちらがいつ強制終了しても、控えのないビルドは動かない
-  const child = spawn('/bin/sh', ['-c', 'printf %s $$ > "$1.new" && mv -f "$1.new" "$1" || exit 97; exec /bin/sh -c "$2"', 'sh', note, command], { detached: true, cwd, env: { ...process.env, ...env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const [shell, args] = OS === 'windows' ? [process.execPath, ['-e', NOTE_AND_RUN, note, command]] : ['/bin/sh', ['-c', 'printf %s $$ > "$1.new" && mv -f "$1.new" "$1" || exit 97; exec /bin/sh -c "$2"', 'sh', note, command]];
+  const child = spawn(shell, args, { ...GROUPED, cwd, env: { ...process.env, ...env, ANOMALYHUNT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '', failed = ''; for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log = (log + d).slice(-4000); }); child.once('error', (e) => { failed = e.message; });
-  const kill = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* 終わっている */ } };
+  const kill = () => killGroup(child);
   for (const until = Date.now() + 1_800_000; child.exitCode === null && child.signalCode === null && !failed; await delay(200)) {
-    if (stopping()) { kill(); await rm(note, { force: true }); throw new StopError(); }
-    if (Date.now() > until) { kill(); await rm(note, { force: true }); throw new AbortError('アプリのビルドが、30分以内に終わりませんでした', [`コマンド: ${command}`]); }
+    if (stopping()) { await kill(); await rm(note, { force: true }); throw new StopError(); }
+    if (Date.now() > until) { await kill(); await rm(note, { force: true }); throw new AbortError('アプリのビルドが、30分以内に終わりませんでした', [`コマンド: ${command}`]); }
   }
   if (child.exitCode === 97 && !await readFile(note).catch(() => null)) throw new AbortError('ビルドの控えを書けなかったため、中止しました', [note, log.trim()]);
   await rm(note, { force: true });

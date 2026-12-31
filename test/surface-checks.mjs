@@ -4,7 +4,9 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node
 import path from 'node:path';
 import { test } from 'node:test';
 import { loadProject } from '../dist/core/load.js';
-import { canCaptureScreen, captureWindow, findMarker, listWindows } from '../dist/platform/mac.js';
+import { ChromiumSurface } from '../dist/surfaces/chromium.js';
+import { findMarker } from '../dist/platform/bitmap.js';
+import { canCaptureScreen, captureWindow, listWindows } from '../dist/platform/desktop.js';
 import { fakeUi, makeSession, results, SAMPLE, freePort } from './helper.mjs';
 
 const PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>anomalyhunt-frame-test</title>
@@ -23,13 +25,13 @@ export async function checkFrame(surface, owner, titlePart) {
     await surface.open(url); await new Promise((r) => setTimeout(r, 800));
     const [f] = await surface.find({ testId: 'marker' }); const screen = await surface.toScreen(f.rect);
     let seen;
-    for (const w of (await listWindows()).filter((x) => owner.includes(x.owner) && x.title.includes(titlePart))) {
+    for (const w of (await listWindows()).filter((x) => owner.some((o) => x.owner.includes(o)) && x.title.includes(titlePart))) {
       const img = await captureWindow(w.id); const m = findMarker(img, 180 / 240); const px = img.width / w.bounds.width;
       if (m) { seen = { x: w.bounds.x + m.x / px, y: w.bounds.y + m.y / px, width: m.width / px, height: m.height / px }; break; }
     }
     assert.ok(seen, '撮影した画像の中に目印が見つからない');
     for (const k of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(screen[k] - seen[k]) <= 1.5, `${k} がずれています: 計算 ${JSON.stringify(screen)} 実際 ${JSON.stringify(seen)}`);
-    if (surface.view !== 'ios') { // ウィンドウを動かすと、枠の位置も同じだけ動く
+    if (surface.view !== 'ios' && !process.env.SWAYSOCK) { // sway では、ブラウザ自身には動かせない。 ウィンドウを動かすと、枠の位置も同じだけ動く
       const { bounds } = await surface.cdp.send('Browser.getWindowBounds', { windowId: surface.windowId });
       await surface.cdp.send('Browser.setWindowBounds', { windowId: surface.windowId, bounds: { left: bounds.left + 120, top: bounds.top + 40 } }); await new Promise((r) => setTimeout(r, 500));
       const moved = await surface.toScreen(f.rect); assert.deepEqual([Math.round(moved.x - screen.x), Math.round(moved.y - screen.y)], [120, 40]);
@@ -49,6 +51,26 @@ export async function checkFrame(surface, owner, titlePart) {
   } finally { await surface.close(); server.close(); server.closeAllConnections(); }
 }
 
+/** ページの中に描く枠の位置を、ウィンドウを撮影した画像の中の目印と比べます */
+export async function checkInPageFrame(surface, owner, titlePart) {
+  const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(PAGE); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`;
+  try {
+    await surface.preflight(); await surface.launch({ url, area: { x: 0, y: 30, width: 1500, height: 1000 } }); await surface.open(url); await new Promise((r) => setTimeout(r, 800));
+    const [f] = await surface.find({ testId: 'marker' }); assert.equal(await surface.toScreen(f.rect), null, '画面の座標が分かるなら、checkFrame で確かめる');
+    const w = (await listWindows()).find((x) => x.title.includes(titlePart)); assert.ok(w, `${owner} のウィンドウが見つかりません`);
+    /** 目印のすぐ外側の、左右上下の色。枠の線は、対象の 6px 外にある */
+    const around = async () => {
+      const image = await captureWindow(w.id), m = findMarker(image, 180 / 240), at = (x, y) => image.at(Math.round(x), Math.round(y));
+      assert.ok(m, '目印が写っていません'); const cx = m.x + m.width / 2, cy = m.y + m.height / 2; const line = (dx, dy) => [4, 5, 6, 7].map((d) => at(cx + dx * (m.width / 2 + d), cy + dy * (m.height / 2 + d)));
+      return [line(-1, 0), line(1, 0), line(0, -1), line(0, 1)];
+    };
+    const dark = (sides) => sides.map((l) => l.some(([r, g, b]) => b < 90 && r > 150 && g < 170));
+    assert.deepEqual(dark(await around()), [false, false, false, false]); await surface.highlight(f.rect); await new Promise((r) => setTimeout(r, 500));
+    const on = await around(); assert.deepEqual(dark(on), [true, true, true, true], JSON.stringify(on)); await surface.highlight(null); await new Promise((r) => setTimeout(r, 500)); assert.deepEqual(dark(await around()), [false, false, false, false], '枠を消せる');
+  } finally { await surface.close(); server.close(); server.closeAllConnections(); }
+}
+
 /** テストどうしがぶつからないように、サンプルを写し、空いているポートで動かします。 */
 export async function openSample(t, view, config = 'anomalyhunt.config.mjs', app) {
   const root = path.join(import.meta.dirname, '.tmp'); await mkdir(root, { recursive: true }); const dir = await mkdtemp(path.join(root, 'sample-'));
@@ -61,11 +83,13 @@ export async function openSample(t, view, config = 'anomalyhunt.config.mjs', app
 export function sampleRuns(view, app) {
   test(`${view}: 全件が最後まで動く（${app}）`, async (t) => {
     const { s, ui } = await openSample(t, view, undefined, app);
+    // ウィンドウの位置が分からない画面では、枠はページの中に描かれ、操作パネルには届かない
+    const inPage = process.platform === 'linux' && !process.env.DISPLAY && t.mock.method(ChromiumSurface.prototype, 'highlight');
     await s.handle({ type: 'start', selectors: ['all'] });
     const end = await ui.until((x) => ['finished', 'failed', 'aborted'].includes(x.phase), 110_000);
     assert.equal(end.phase, 'finished', `${end.current?.id} ${end.problem?.message} ${end.problem?.hints}`);
     assert.deepEqual(results(end), { '1-1': 'passed', '1-2': 'passed', '1-3': 'passed', '2-1': 'passed', '2-2': 'passed', '3-1': 'passed' });
-    const shown = ui.frames.filter(Boolean); assert.ok(shown.length > 10); assert.equal(ui.frames.at(-1), null);
+    const shown = inPage ? inPage.mock.calls.filter((c) => c.arguments[0] && !c.error) : ui.frames.filter(Boolean); assert.ok(shown.length > 10); assert.equal(ui.frames.at(-1), null);
     // 起動したままの画面で、カテゴリと項目だけの実行も確かめる
     await s.handle({ type: 'start', selectors: ['3'] }); await ui.until((x) => x.phase === 'finished' && x.progress.total === 1);
     await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.phase === 'finished' && x.current.id === '1-2');

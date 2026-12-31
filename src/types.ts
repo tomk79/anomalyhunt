@@ -3,7 +3,9 @@
 export type ViewKind = 'pc' | 'mobile' | 'ios';
 export type AppMode = 'dev' | 'built';
 /** 実行先の種類。chrome と safari-ios はウェブ、ほかはアプリそのものを動かします */
-export type TargetKind = 'chrome' | 'safari-ios' | 'electron' | 'mac-app' | 'ios-app' | 'android-app';
+export type TargetKind = 'chrome' | 'safari-ios' | 'electron' | 'mac-app' | 'windows-app' | 'linux-app' | 'ios-app' | 'android-app';
+/** 実行しているコンピューターの OS */
+export type OsName = 'macos' | 'windows' | 'linux';
 
 interface TargetCommon {
   /** パネルでの表示名 */
@@ -34,7 +36,7 @@ export interface ElectronTarget extends AppTarget {
   kind: 'electron';
   /** ソースから起動する場合の、アプリのフォルダかファイル。既定は '.' */
   entry?: string;
-  /** 配布と同じ形のアプリ（.app）。書くと、entry の代わりにこれを起動します */
+  /** 配布と同じ形のアプリ（macOS は .app、Windows は .exe、Linux は実行ファイルか AppImage）。書くと、entry の代わりにこれを起動します */
   path?: string;
   /** アプリの場所の後ろに付ける、起動の引数 */
   args?: string[];
@@ -59,11 +61,35 @@ export interface MacAppTarget extends AppTarget {
   /** 項目の始めの起動でも、ウィンドウを動かしません。並べるときも、縮めず、区画へ寄せません。既定は false（操作パネルとの境や画面の外にはみ出すときだけ、収まる位置まで動かし、そのほかはアプリが決めた位置のまま） */
   keepWindowPosition?: boolean;
 }
+/** Windows のアプリ（Tauri・WPF・WinForms など） */
+export interface WindowsAppTarget extends AppTarget {
+  kind: 'windows-app';
+  /** .exe の場所 */
+  path: string;
+  args?: string[];
+  /** 普段のデータの場所に付く名前（Tauri の identifier など）。実行ファイルの名前と違うときに書きます。普段のデータが書き換わっていないかを見張るのに使います */
+  identifier?: string | string[];
+  /** mac-app と同じです */
+  keepWindowPosition?: boolean;
+}
+/** Linux のアプリ（Tauri・GTK・Qt など） */
+export interface LinuxAppTarget extends AppTarget {
+  kind: 'linux-app';
+  /** 実行ファイルか AppImage の場所 */
+  path: string;
+  args?: string[];
+  /** 普段のデータの場所に付く名前（Tauri の identifier など）。実行ファイルの名前と違うときに書きます。普段のデータが書き換わっていないかを見張るのに使います */
+  identifier?: string | string[];
+  /** mac-app と同じです */
+  keepWindowPosition?: boolean;
+  /** XWayland を使わず、Wayland に直に出して動かします。押す・入力する・確かめるだけができ、枠・撮影・マウスを使う細かい操作はできません。既定は false（XWayland がなければ、自動でこの動かし方になります） */
+  wayland?: boolean;
+}
 /** 専用の iOS シミュレーターに入れるアプリ（Capacitor・React Native・ネイティブ） */
 export interface IosAppTarget extends AppTarget { kind: 'ios-app'; /** シミュレーター用にビルドした .app の場所 */ path: string; args?: string[] }
 /** 専用の Android エミュレーターに入れるアプリ */
 export interface AndroidAppTarget extends AppTarget { kind: 'android-app'; /** .apk の場所 */ path: string; /** 起動する画面。省くと、アプリの一覧から開く画面 */ activity?: string }
-export type TargetConfig = ChromeTarget | SafariIosTarget | ElectronTarget | MacAppTarget | IosAppTarget | AndroidAppTarget;
+export type TargetConfig = ChromeTarget | SafariIosTarget | ElectronTarget | MacAppTarget | WindowsAppTarget | LinuxAppTarget | IosAppTarget | AndroidAppTarget;
 
 /** ブラウザ（Chrome）の表示の条件と、ページを開く前の準備 */
 export interface BrowserOptions {
@@ -71,7 +97,7 @@ export interface BrowserOptions {
   viewport?: { width: number; height: number };
   /** 例：'America/New_York' */
   timezone?: string;
-  /** 配色（ダークモード）。既定は、Mac の設定のまま */
+  /** 配色（ダークモード）。既定は、OS の設定のまま */
   colorScheme?: 'light' | 'dark';
   /** ページのコードより先に、ページの中で動かす関数。ページを開くたびに動きます。外側の変数は使えないので、値は arg で渡します（JSON にできるもの） */
   init?: (() => void) | { run: (arg: any) => void; arg: unknown };
@@ -170,9 +196,9 @@ export interface AppContext {
   attach(target: Target, files: string | string[]): Promise<void>;
   /** 対象の上に、ファイルを落とします。 */
   dropFiles(target: Target, files: string | string[]): Promise<void>;
-  /** いまカーソルのある場所に貼り付けます。Mac のクリップボードは使いません。 */
+  /** いまカーソルのある場所に貼り付けます。パソコンのクリップボードは使いません。 */
   paste(content: string | { files: string | string[] }): Promise<void>;
-  /** キーを押します（例：'Enter'、'Meta+S'）。 */
+  /** キーを押します（例：'Enter'、'ControlOrMeta+S'）。ControlOrMeta は、macOS では command、ほかの OS では Ctrl です。 */
   key(keys: string): Promise<void>;
   /** PC のアプリのメニューバーから選びます（例：t.menu('ファイル', '保存')）。 */
   menu(...names: string[]): Promise<void>;
@@ -245,7 +271,7 @@ export interface TestContext extends AppContext {
   /** アプリの外の操作。ios-app と android-app だけで使えます。 */
   readonly device: DeviceContext;
   /** いま選ばれている実行条件 */
-  readonly env: { /** 実行先の名前。targets を書いていなければ view と同じ */ target: string; view: ViewKind | Exclude<TargetKind, 'chrome' | 'safari-ios'>; app?: AppMode; services: Record<string, string>; url: string };
+  readonly env: { /** 実行先の名前。targets を書いていなければ view と同じ */ target: string; view: ViewKind | Exclude<TargetKind, 'chrome' | 'safari-ios'>; /** 実行しているコンピューターの OS */ os: OsName; app?: AppMode; services: Record<string, string>; url: string };
 }
 
 export interface Item {
@@ -255,7 +281,7 @@ export interface Item {
   start: string;
   /** この項目だけの事前準備。リセットの後、ページを開く前に呼ばれます。 */
   prepare?: (ctx: PrepareContext) => Promise<void> | void;
-  /** この項目を実行しない表示方法か、実行先の名前 */
+  /** この項目を実行しない表示方法か、実行先の名前か、OS（'macos'・'windows'・'linux'） */
   skipOn: string[];
   /** この項目だけの、起動の条件。アプリそのものを動かす実行先で使います。ウェブの実行先では動かせないので、skipOn に書いてください */
   launch?: LaunchOptions;
@@ -272,7 +298,7 @@ export interface Item {
 export interface Category { id: string; title: string; items: Item[] }
 export interface PrepareContext {
   url: string; dir?: string; env: Record<string, string>;
-  /** アプリの保存場所にしている、テスト専用のフォルダ。Electron では userData、isolation: 'home' と macOS のアプリではホームフォルダ */
+  /** アプリの保存場所にしている、テスト専用のフォルダ。Electron では userData、isolation: 'home' と PC のアプリではホームフォルダ */
   appDir?: string;
   /** 項目の instances ごとの保存先 */
   instances: Record<string, { dir?: string; appDir?: string }>;
@@ -300,7 +326,7 @@ export interface StorageContext {
   marker: string;
   /** fileStorage の場合の、テスト専用フォルダ */
   dir: string;
-  /** アプリの保存場所にしている、テスト専用のフォルダ。Electron では userData、isolation: 'home' と macOS のアプリではホームフォルダ */
+  /** アプリの保存場所にしている、テスト専用のフォルダ。Electron では userData、isolation: 'home' と PC のアプリではホームフォルダ */
   appDir?: string;
   env: Record<string, string>;
   /** 項目の instances で一緒に動かす、2つ目からのアプリなら、その名前 */
@@ -361,12 +387,12 @@ export interface Config {
   targets?: Record<string, TargetConfig>;
   storage: Storage;
   services?: Record<string, Record<string, ServiceMode>>;
-  /** 使う表示方法。既定は ['pc', 'mobile', 'ios'] */
+  /** 使う表示方法。既定は ['pc', 'mobile', 'ios']。iOS は macOS だけで動くので、ほかの OS では ['pc', 'mobile'] */
   views?: ViewKind[];
   features?: Feature[];
   /** 自動判定の制限時間（ミリ秒）。既定は 8000 */
   timeout?: number;
-  /** 操作パネルと、entry で起動する Electron の本体の場所（.app か実行ファイル）。省くと、このプロジェクトの electron を使います */
+  /** 操作パネルと、entry で起動する Electron の本体の場所（macOS では .app も書けます）。省くと、このプロジェクトの electron を使います */
   electron?: string;
   issue?: { /** 'owner/name'。省略時は git の origin */ repo?: string; labels?: string[] };
   agent?: { /** 確認後、依頼文を標準入力で受け取るコマンド */ command?: string };

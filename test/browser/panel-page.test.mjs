@@ -10,7 +10,7 @@ const base = { project: '見本', phase: 'idle', preparing: '', mode: 'run', spe
 const current = { id: '1-2', title: '触る', stepIndex: 1, operation: '画面を触る', expect: '変わる', detail: '' };
 /** パネルのページだけを開き、状態を渡して、見え方と送る命令を確かめる */
 async function open(t) {
-  const browser = await chromium.launch({ channel: 'chrome' }); t.after(() => browser.close()); const p = await browser.newPage({ viewport: { width: 420, height: 900 } });
+  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch()); t.after(() => browser.close()); const p = await browser.newPage({ viewport: { width: 420, height: 900 } });
   await p.addInitScript(() => { window.sent = []; window.anomalyhunt = { send: (x) => window.sent.push(x), onState: (f) => { window.show = f; }, onPlayKey: (f) => { window.pressKey = f; } }; }); await p.goto(url);
   return { p, show: async (s, name, key) => { await p.evaluate(([x, k]) => window.show(x, k), [{ ...base, ...s }, key]); if (SHOTS && name) await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); } };
 }
@@ -59,7 +59,7 @@ test('一時停止のキーの表示が変わっても、ボタンの位置が�
   for (const width of [380, 320]) {
     await p.setViewportSize({ width, height: 700 }); await show({}); const first = await box(); assert.ok(await p.isHidden('#playKey')); assert.deepEqual(await press(), [], '始めるのには使わない');
     for (const [key, mode] of [[true, 'run'], [true, 'pause'], [false, 'run'], [false, 'pause']]) {
-      await show({ ...running, mode }, `key-${key}-${mode}-${width}`, key); assert.deepEqual(await box(), first); assert.ok(await p.isVisible('#playKey')); assert.equal(await p.getAttribute('#play', 'aria-keyshortcuts'), key ? 'Alt+Space' : null);
+      await show({ ...running, mode }, `key-${key}-${mode}-${width}`, key); assert.deepEqual(await box(), first); assert.ok(await p.isVisible('#playKey')); assert.equal(await p.getAttribute('#play', 'aria-keyshortcuts'), key ? process.platform === 'darwin' ? 'Alt+Space' : 'Control+Alt+Space' : null);
       assert.ok(await p.evaluate(() => { const b = document.getElementById('play'), a = b.getBoundingClientRect(); return [...b.querySelectorAll('svg, .label')].every((e) => { const r = e.getBoundingClientRect(); return r.left >= a.left && r.right <= a.right && r.top >= a.top && r.bottom <= a.bottom; }); }), 'ボタンからはみ出さない');
     }
   }

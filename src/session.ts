@@ -9,7 +9,8 @@ import { selectItems, type Project } from './core/load.js';
 import { copyText, createDraft, createRecord, findRecord, listRecords, readRecord, recordId, removeRecord, saveRecord, sendIssue, sendToAgent, type AnomalyRecord, type Draft, type RecordSummary } from './core/records.js';
 import { resetAll, Safety } from './core/safety.js';
 import { assertFinished, lockProject, markUnfinished } from './core/storage.js';
-import { assertRunnable, browserFor, destination, targetTitle, VIEWS, type Destination } from './core/targets.js';
+import { assertRunnable, browserFor, defaultViews, destination, runnableTargets, skips, targetTitle, VIEWS, type Destination } from './core/targets.js';
+import { OS } from './platform/os.js';
 import { countResults } from './core/summary.js';
 import type { Surface } from './surfaces/surface.js';
 
@@ -120,8 +121,9 @@ export class Session {
   constructor(private project: Project, private ui: UiPort, initial: Partial<RunOptions> = {}, private deps: SessionDeps = {}, private how: SessionMode = {}) {
     const { config, categories } = project;
     const services = config.services ?? {};
-    const targets = Object.entries(config.targets ?? {});
-    const views = targets.length ? [] : config.views ?? (['pc', 'mobile', 'ios'] as ViewKind[]);
+    // この OS で動くものだけを並べる。ほかの OS の分も書いた設定を、同じまま使えるようにするため
+    const targets = runnableTargets(config.targets ?? {}).map((name) => [name, config.targets![name]] as const);
+    const views = targets.length ? [] : config.views ? config.views.filter((v) => v !== 'ios' || OS === 'macos' || config.views!.length === 1) : defaultViews();
     const apps = targets.length ? [] : (['dev', 'built'] as const).filter((m) => config.app?.[m]);
     this.state = {
       project: config.name, phase: 'idle', preparing: '', mode: 'run', speed: 1, progress: { index: 0, total: 0 },
@@ -240,7 +242,7 @@ export class Session {
         this.recent = []; this.failure = undefined;
         this.changed({ progress: { index: i + 1, total: items.length }, problem: undefined, current: { id: it.id, title: it.title, stepIndex: 0, operation: '', expect: '', detail: '' } });
         const started = performance.now(); const done = (r: ItemResult, message?: string) => { this.reports.set(it.id, { id: it.id, result: r, ms: performance.now() - started, ...(message ? { message } : {}) }); if (r !== 'stopped') this.result(it.id, r); }; // 中止の印は一覧に付けない
-        if (it.skipOn.some((x) => x === this.to.name || x === this.to.view)) { done('skipped'); i++; continue; }
+        if (skips(it, this.to)) { done('skipped'); i++; continue; }
         if (it.attended && this.how.headless) { done('skipped', '画面を出さない実行（--headless）では動かさない項目です'); i++; continue; }
         try { this.ready = false; await this.runItem(it); done('passed'); i++; }
         catch (x) {
@@ -293,7 +295,7 @@ export class Session {
     const instances = Object.fromEntries([...env.others].map(([n, r]) => [n, { surface: r.surface, url: r.ctx.url, start: it.instances![n].start }]));
     const { t, guard, secretTexts, unreadable, active, end } = createContext({
       surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
-      env: { target: this.to.name, view: this.to.view, app: this.to.server, services: this.state.options.services, url: env.ctx.url }, start: it.start,
+      env: { target: this.to.name, view: this.to.view, os: OS, app: this.to.server, services: this.state.options.services, url: env.ctx.url }, start: it.start,
       instances, dir: this.project.dir, attended: !this.how.headless,
       hooks: {
         onStep: (operation, expect, stepIndex, byHand) => this.changed({ current: { id: it.id, title: it.title, stepIndex, operation, expect, detail: '', ...(byHand ? { byHand } : {}) } }),

@@ -1,14 +1,12 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { Rect } from '../types.js';
 import { AbortError } from '../core/errors.js';
+import { parseBmp, type Bitmap } from './bitmap.js';
+import { run } from './os.js';
 
-export const run = promisify(execFile);
-/** 利用者ごとの一時フォルダ。環境変数 TMPDIR は起動のしかたで変わるので、実行どうしで見せ合うものには使わない */
-export const userTemp = async () => (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'])).stdout.trim();
 const jxa = async (script: string, ...args: string[]) => (await run('osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeout: 15_000 })).stdout.trim();
 
 export interface MacWindow { id: number; /** 持ち主のアプリのプロセス */ pid: number; owner: string; title: string; bounds: Rect }
@@ -56,14 +54,6 @@ export class WindowTracker {
   stop() { this.child.kill(); }
 }
 
-export interface Bitmap { width: number; height: number; at(x: number, y: number): [number, number, number] }
-export function parseBmp(b: Buffer): Bitmap {
-  if (b.toString('latin1', 0, 2) !== 'BM') throw new Error('BMP ではありません');
-  const offset = b.readUInt32LE(10); const width = b.readInt32LE(18); const h = b.readInt32LE(22); const bpp = b.readUInt16LE(28) / 8;
-  if (bpp !== 3 && bpp !== 4) throw new Error(`未対応の BMP です（${bpp * 8}bit）`);
-  const height = Math.abs(h); const stride = Math.ceil((width * bpp) / 4) * 4;
-  return { width, height, at: (x, y) => { const i = offset + (h > 0 ? height - 1 - y : y) * stride + x * bpp; return [b[i + 2], b[i + 1], b[i]]; } };
-}
 export async function captureWindow(id: number): Promise<Bitmap> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
   try {
@@ -77,20 +67,4 @@ export async function captureWindowPng(id: number): Promise<Buffer> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-'));
   try { const file = path.join(dir, 'w.png'); await run('screencapture', ['-x', '-o', '-t', 'png', `-l${id}`, file], { timeout: 10_000 }); return await readFile(file); }
   finally { await rm(dir, { recursive: true, force: true }); }
-}
-
-/** 1ポイントが何ピクセルか。横に付いた小さなウィンドウ（エミュレーターの操作ボタンなど）も一緒に写り、画像の幅が広がるので、幅では求めない */
-export const pixelRatio = (img: { height: number }, bounds: Rect) => Math.max(1, Math.round(img.height / bounds.height));
-/** 目印の色（赤紫）だけでできた長方形を探します。画面の色の設定で少しずれるので、幅を持たせます。 */
-export function findMarker(img: Bitmap, aspect: number): Rect | null {
-  const cols = new Uint32Array(img.width), rows = new Uint32Array(img.height);
-  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
-    const [r, g, b] = img.at(x, y);
-    if (r > 180 && b > 180 && g < 110) { cols[x]++; rows[y]++; }
-  }
-  // 離れた場所にある似た色の点に引っ張られないように、最も多い行・列の半分以上ある範囲だけを見る
-  const span = (counts: Uint32Array) => { const max = counts.reduce((a, b) => Math.max(a, b), 0); const on = (n: number) => max > 0 && n >= max / 2; const start = counts.findIndex(on); return [start, counts.findLastIndex(on) - start + 1, max]; };
-  const [x, width, tall] = span(cols), [y, height, wide] = span(rows);
-  if (width < 20 || height < 20 || wide < width * 0.97 || tall < height * 0.97 || Math.abs(width / height / aspect - 1) > 0.03) return null;
-  return { x, y, width, height };
 }

@@ -2,12 +2,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type { UiNode } from '../surfaces/tree.js';
 import { AbortError, CheckError, delay } from '../core/errors.js';
-import { lockedError, permissionHints, run, screenLocked } from './mac.js';
+import type { Helper } from './helper.js';
+import { lockedError, permissionHints, screenLocked } from './mac.js';
+import { run } from './os.js';
 import { Rpc } from './rpc.js';
 import { buildTool } from './tools.js';
 
 /** macOS のアプリの、OS が描く部分（ダイアログ・メニュー・ウィンドウ）の操作役 */
-export class MacHelper {
+export class MacHelper implements Helper {
   private constructor(private child: ChildProcess, private rpc: Rpc) {}
   /** why は、権限がないときに伝える、要る理由です */
   static async open(projectDir: string, why = 'アプリのダイアログやメニューを読み、押すため'): Promise<MacHelper> {

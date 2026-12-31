@@ -5,10 +5,11 @@ import { connect, type Socket } from 'node:net';
 import path from 'node:path';
 import type { AndroidAppTarget, Rect } from '../types.js';
 import { AbortError, CheckError, MissingDeviceError, delay } from '../core/errors.js';
-import { AVD, avdmanager, avds, buildRunner, buildTools, checkBuildTools, connectEmulator, createEmulator, freePort, RUNNER, type Adb } from '../platform/android.js';
+import { AVD, avdmanager, avds, buildRunner, buildTools, checkBuildTools, connectEmulator, createEmulator, freePort, RUNNER, toolName, type Adb } from '../platform/android.js';
 import { claim } from '../platform/claim.js';
 import { DeviceWindow } from '../platform/device-window.js';
-import { canCaptureScreen, permissionHints, run } from '../platform/mac.js';
+import { canCaptureScreen, permissionHints } from '../platform/desktop.js';
+import { OS, run } from '../platform/os.js';
 import { Rpc } from '../platform/rpc.js';
 import { NativeSurface } from './native-surface.js';
 import type { AppStart, Found, Outside, Point, Surface } from './surface.js';
@@ -41,7 +42,7 @@ export class AndroidAppSurface extends NativeSurface {
   async preflight(headless = false) {
     // 作るかを聞くのは、ほかの条件がそろってから。作った直後に、別の理由で中止しないように
     await checkBuildTools();
-    if (!headless && !await canCaptureScreen()) throw new AbortError('「画面収録」の権限が必要です（押す場所の枠を、エミュレーターに重ねる位置を求めるため）', permissionHints('screen'), 'preflight');
+    if (!headless && !await canCaptureScreen(this.dir)) throw new AbortError(`${OS === 'macos' ? '「画面収録」の権限が必要です' : 'エミュレーターのウィンドウを撮影できません'}（押す場所の枠を、エミュレーターに重ねる位置を求めるため）`, permissionHints('screen'), 'preflight');
     if (!(await avds()).includes(AVD)) throw new MissingDeviceError(`専用のエミュレーター「${AVD}」がありません`, ['次のコマンドで作れます: npx anomalyhunt emulator create', '普段お使いのエミュレーターは使いません'], `専用のエミュレーター「${AVD}」`, 'npx anomalyhunt emulator create', {
       title: `専用のエミュレーター「${AVD}」を作りますか？`,
       message: `テストだけに使うエミュレーターがないため、まだ始めていません。作ると、エミュレーターの一覧に「${AVD}」が加わり、ディスクを使います。普段お使いのエミュレーターには触れません。\n消すときは: ${await avdmanager()} delete avd -n ${AVD}`,
@@ -50,7 +51,7 @@ export class AndroidAppSurface extends NativeSurface {
   }
   async launch(options: AppStart) {
     this.options = options; const apk = this.apk = path.resolve(this.dir, this.target.path);
-    const { stdout } = await run(path.join(await buildTools(), 'aapt2'), ['dump', 'badging', apk]).catch(() => { throw new AbortError(`APK を読めません: ${apk}`, ['targets の path と build を確かめてください']); });
+    const { stdout } = await run(path.join(await buildTools(), toolName('aapt2')), ['dump', 'badging', apk]).catch(() => { throw new AbortError(`APK を読めません: ${apk}`, ['targets の path と build を確かめてください']); });
     this.id = stdout.match(/^package: name='([^']+)'/m)?.[1] ?? ''; this.activity = this.target.activity ?? stdout.match(/^launchable-activity: name='([^']+)'/m)?.[1] ?? '';
     if (!this.id || !this.activity) throw new AbortError('APK から、起動する画面を読み取れませんでした', ['targets の activity に、起動する画面の名前を書いてください']);
     this.release = await claim('emulator', '専用エミュレーター');
@@ -62,7 +63,7 @@ export class AndroidAppSurface extends NativeSurface {
     await adb.install(runner, RUNNER); await this.startRunner();
     await this.calibrate();
     await adb.install(apk, this.id);
-    // 端末の中の 127.0.0.1 を、この Mac の開発サーバーへつなぐ
+    // 端末の中の 127.0.0.1 を、パソコンの開発サーバーへつなぐ
     if (options.url) { const { port, protocol } = new URL(options.url); const p = port || (protocol === 'https:' ? '443' : '80'); await adb.run('reverse', `tcp:${p}`, `tcp:${p}`); this.ports.push(['reverse', '--remove', `tcp:${p}`]); }
     await this.begin('/', options.launch);
   }

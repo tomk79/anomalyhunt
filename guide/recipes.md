@@ -10,16 +10,16 @@
 | モバイルのアプリへファイルを渡す | [OS の選択画面から選ぶ](#モバイルのアプリにファイルを渡す) |
 | Android で、ほかのアプリから共有されたときの形で開く | [専用のエミュレーターにコマンドを送る](#android-で共有されたときの形で開く) |
 | モバイルのアプリの言語だけを変える | [起動の引数かコマンドで決める](#モバイルのアプリの言語だけを変える) |
-| macOS のアプリへの貼り付け | [Mac のクリップボードを使う](#macos-のアプリに貼り付ける) |
+| PC の OS のアプリへの貼り付け | [OS のクリップボードを使う](#pc-の-os-のアプリに貼り付ける) |
 | iOS の写真に入れた画像を消す | [専用のシミュレーターを初期化する](#ios-の写真に入れた画像を消す) |
-| `mac-app` を、使っている画面を占有せずに動かす | [別の Mac か仮想マシンで動かす](#mac-app-を使っている画面の外で動かす) |
+| `mac-app`・`windows-app`・`linux-app` を、使っている画面を占有せずに動かす | [別の画面で動かす](#os-のアプリを使っている画面の外で動かす) |
 
 次のものは補えません。対応表に理由を書いて「テストしない」とするか、右の方法で確かめます。
 
 | 補えないこと | 代わりの確かめ方 |
 |---|---|
 | iOS の Safari だけ、別のタイムゾーンにする（シミュレーターは Mac の設定に従う） | `chrome` の `browser.timezone` |
-| `mac-app`・`ios-app`・`android-app` の画面へ、ファイルを落とす | ウェブの画面でもあるなら `chrome` の `t.dropFiles`。なければ、`t.byHand` で人に頼む |
+| `mac-app`・`windows-app`・`linux-app`・`ios-app`・`android-app` の画面へ、ファイルを落とす | ウェブの画面でもあるなら `chrome` の `t.dropFiles`。なければ、`t.byHand` で人に頼む |
 
 ## iOS の Safari で通信を差し替える
 
@@ -187,17 +187,19 @@ try { await t.step('アプリの言語をフランス語にする', 'ボタン�
 finally { speak(''); }
 ```
 
-## macOS のアプリに貼り付ける
+## PC の OS のアプリに貼り付ける
 
-`pbcopy` でクリップボードに入れ、`t.key('Meta+V')` で貼り付けます。**Mac で普段使っているクリップボードを書き換えます。**
+OS のコマンドでクリップボードに入れ、`t.key('ControlOrMeta+V')` で貼り付けます。**普段使っているクリップボードを書き換えます。**
 眺める人に知らせたうえで、`manual: true` と `attended: true` の項目にしてください。
 
 ```js
 import { execFileSync } from 'node:child_process';
 await t.tap({ label: 'メモの内容' });
 execFileSync('pbcopy', { input: '貼る文字', env: { ...process.env, LANG: 'ja_JP.UTF-8' } });
-await t.key('Meta+V');
+await t.key('ControlOrMeta+V');
 ```
+
+これは macOS の例です。Windows では `powershell -NoProfile -Command Set-Clipboard '貼る文字'`、Linux では `xclip -selection clipboard`（XWayland でも同じ）を使います。
 
 元の中身を文字として控えて戻すことはできますが、画像や書式は失われます。この手順は、まだ試していません。
 
@@ -213,10 +215,18 @@ await t.key('Meta+V');
 
 初期化した後の最初の起動は、いつもより時間がかかります。実行の途中（`prepare` など）では使えません。
 
-## mac-app を、使っている画面の外で動かす
+## OS のアプリを、使っている画面の外で動かす
 
-`mac-app` は本物のマウスとキーボードで操作するので、`--headless` では動きません。
-手元の Mac を使いながら動かしたいときは、別の Mac か、macOS の仮想マシンで `npx anomalyhunt all --exit` を動かします。仮想マシンでは、まだ試していません。
+`mac-app`・`windows-app`・`linux-app` は本物のマウスとキーボードで操作するので、`--headless` では動きません。
+**Linux** では、見えない画面を作って、その中で動かせます。ウィンドウの管理役（openbox など）も一緒に動かします。
+
+```sh
+xvfb-run -s '-screen 0 1920x1200x24' dbus-run-session -- sh -c 'openbox & npx anomalyhunt all --exit'
+```
+
+**Windows** では、別のコンピューターか仮想マシンに、画面のあるユーザーでログインして動かします。リモートデスクトップの接続を切ると画面がロックされ、操作できなくなります。
+
+**macOS** で、手元の Mac を使いながら動かしたいときは、別の Mac か、macOS の仮想マシンで `npx anomalyhunt all --exit` を動かします。仮想マシンでは、まだ試していません。
 
 - その Mac にログインし、画面のロックとスリープを切っておきます。
 - コマンドを動かすアプリに、[権限](targets.md#3-準備)を付けます。

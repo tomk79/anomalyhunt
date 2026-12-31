@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { IosAppTarget, Rect } from '../types.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
 import { claim } from '../platform/claim.js';
-import { run, userTemp } from '../platform/mac.js';
+import { run, userTemp } from '../platform/os.js';
 import { Rpc } from '../platform/rpc.js';
 import { buildTool } from '../platform/tools.js';
 import type { DeviceWindow } from '../platform/device-window.js';

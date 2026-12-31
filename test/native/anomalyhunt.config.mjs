@@ -1,6 +1,6 @@
 import { appStorage, defineConfig } from '@tomk79/anomalyhunt';
 
-// 見た目と文言が同じ3つのアプリを、1つのシナリオで動かします
+// 見た目と文言が同じアプリを、1つのシナリオで動かします
 export default defineConfig({
   name: 'ネイティブアプリのテスト',
   targets: {
@@ -8,6 +8,8 @@ export default defineConfig({
     android: { kind: 'android-app', path: '../.tmp/native/android/app.apk', build: './build.sh android' },
     release: { kind: 'android-app', path: '../.tmp/native/android-release/app.apk', build: './build.sh android-release' },
     mac: { kind: 'mac-app', path: '../.tmp/native/macos/Fixture.app', build: './build.sh macos' },
+    linux: { kind: 'linux-app', path: '../.tmp/native/linux/Fixture', identifier: 'jp.tomk79.anomalyhunt.fixture', build: './build.sh linux' },
+    windows: { kind: 'windows-app', path: '../.tmp/native/windows/Fixture.exe', identifier: 'jp.tomk79.anomalyhunt.fixture', build: 'powershell -NoProfile -ExecutionPolicy Bypass -File windows/build.ps1' },
   },
   scenarios: './scenarios',
   storage: appStorage({ reason: '設定の保存場所か localStorage だけに保存する' }),

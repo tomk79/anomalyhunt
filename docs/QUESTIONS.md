@@ -142,7 +142,11 @@
 
 - [recipes.md](../guide/recipes.md) のうち、macOS のアプリへの貼り付け、別の機種でのシミュレーターの作り直し、仮想マシンでの `mac-app` の実行
 - iOS の App Group の中のファイルを読むこと
-- macOS 以外での `list` と `check`。OS の確認を後ろへ移しただけで、手元に環境がない
+- **Windows での動作のすべて。** 操作役とテスト用のアプリが、C# 5 としてコンパイルできることだけを、Docker の .NET SDK で確かめた（`test/windows/check.sh`）。実機で `test/native/pc.test.mjs` を動かすまで、動くとは言えない。
+  とくに、環境変数 `USERPROFILE` などを差し替えたときに、OS の `SHGetKnownFolderPath` の答えも変わるか。変わらなければ、`windows-app` は、安全のため必ず起動の前に中止する
+- Linux は、Docker の中の Ubuntu 24.04（arm64）で、openbox・sway・weston・mutter を使って確かめた。本物のデスクトップ（GNOME・KDE の普段の画面）、ほかの配布元、x64、拡大した表示では確かめていない
+- Windows と Linux の上での、Android のアプリ
+- GitHub Actions の設定（`.github/workflows/test.yml`）。まだ一度も動かしていない
 - 28 のような古い `electron` での操作パネル。確かめたのは 44 だけ
 - Retina、複数の画面
 - 専用のシミュレーターとエミュレーターの、横向きと、iPad・タブレットの大きさ

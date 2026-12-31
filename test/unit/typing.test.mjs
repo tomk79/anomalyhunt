@@ -49,7 +49,7 @@ test('メニューで選んだことが届かないときも、届いたかを�
   const menu = async (answer, click) => {
     const never = new Promise(() => {}), items = [{ label: '編集', submenu: { items: [{ label: '数える', click() {} }] } }], Menu = { getApplicationMenu: () => ({ items }), setApplicationMenu() {} };
     const app = { evaluate: async (f, arg) => { if (f === watchMenu) return f({ Menu }, arg); return /off/.test(String(f)) ? answer ?? never : f(); } };
-    const s = Object.assign(new ElectronSurface({}, 'x', '.'), { app, proc: { exitCode: null, signalCode: null }, options: {}, helper: { menu: async () => { if (click) items[0].submenu.items[0].click(); } }, dialogs: async () => [] });
+    const s = Object.assign(new ElectronSurface({}, 'x', '.'), { app, proc: { exitCode: null, signalCode: null }, options: {}, helper: { menu: async () => { if (click) items[0].submenu.items[0].click(); } }, dialogs: async () => [], hasMenuBar: async () => true });
     let over = false; const r = s.menu(['編集', '数える']).then(() => '届いた', (e) => e.message).finally(() => { over = true; });
     for (let i = 0; i < 1000 && !over; i++) { t.mock.timers.tick(50); await new Promise((x) => setImmediate(x)); } return r;
   };

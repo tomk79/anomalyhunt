@@ -20,5 +20,5 @@ export async function openPanel(t, args, config = 'anomalyhunt.config.mjs', more
   t.after(async () => { await browser.close().catch(() => {}); cli.kill('SIGTERM'); await exited; });
   const phase = (p, timeout = 60_000) => panel.waitForFunction((x) => document.body.dataset.phase === x, p, { timeout });
   const shot = async (name) => { if (SHOTS) await panel.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
-  return { panel, phase, shot, exited, kill: (signal) => cli.kill(signal), /** 一時停止のキーの、登録（+）と解除（-）の履歴 */ keys: () => readFile(keyFile, 'utf8').catch(() => ''), pressKey: () => panel.evaluate(() => { document.title = 'test:key'; document.title = ''; }), errors: () => readFile(file, 'utf8').catch(() => ''), log: () => log, text: (id) => panel.textContent(`#${id}`) };
+  return { panel, phase, shot, exited, kill: (signal) => cli.kill(signal), /** 一時停止のキーの、登録（+）と解除（-）の履歴。macOS のほかでは Ctrl も付くが、同じ形にそろえる */ keys: () => readFile(keyFile, 'utf8').then((k) => k.replaceAll('Control+Alt+Space', 'Alt+Space')).catch(() => ''), pressKey: () => panel.evaluate(() => { document.title = 'test:key'; document.title = ''; }), errors: () => readFile(file, 'utf8').catch(() => ''), log: () => log, text: (id) => panel.textContent(`#${id}`) };
 }

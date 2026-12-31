@@ -5,6 +5,7 @@ import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, Targe
 import { describeTarget, type Found, type Outside, type Pasted, type Point, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
 import { BusyError, CheckError, SkipError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
 import type { Gate } from './gate.js';
+import { OS } from '../platform/os.js';
 
 export interface ContextHooks {
   /** byHand は、人に操作してもらうステップ */
@@ -125,8 +126,8 @@ export function createContext(o: ContextOptions): RunningContext {
     async function point(target: SurfaceTarget, seen?: (f: Found) => void): Promise<Found> {
       const found = await actionable(target, false, seen);
       let on = true;
-      const follow = (async () => { while (on) { hooks.frame(await surface.toScreen(found.rect, found).catch(() => null)); await delay(120); } })().catch(() => {});
-      try { await gate.sleep(FRAME_MS); } finally { on = false; await follow; hooks.frame(null); }
+      const follow = (async () => { while (on) { const at = await surface.toScreen(found.rect, found).catch(() => null); hooks.frame(at); if (!at) await surface.highlight?.(found.rect, found); await delay(120); } })().catch(() => {});
+      try { await gate.sleep(FRAME_MS); } finally { on = false; await follow; hooks.frame(null); await surface.highlight?.(null).catch(() => {}); }
       // 待っている間に画面が変わることがあるので、位置を取り直す
       return actionable(target, false, seen);
     }
@@ -208,8 +209,8 @@ export function createContext(o: ContextOptions): RunningContext {
       if (ends.length !== 1 || ends[0].offscreen) throw new CheckError(`${describeTarget(a)}と${describeTarget(b)}が、同時に画面に収まりません`);
       await go(center(start), center(ends[0])); }); },
     key: (keys) => op(`${keys} キーを押す`, async () => {
-      const go = able('key', 'キーの操作'); const parts = keys.split('+').map((k) => k.trim()); const key = parts.pop()!; const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', meta: 'Meta', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', shift: 'Shift' };
-      const modifiers = parts.map((m) => { const n = names[m.toLowerCase()]; if (!n) throw new Error(`t.key の「${m}」は使えません。Meta・Control・Alt・Shift のどれかを書いてください`); return n; }); if (!key) throw new Error('t.key に、押すキーを書いてください');
+      const go = able('key', 'キーの操作'); const parts = keys.split('+').map((k) => k.trim()); const key = parts.pop()!; const names: Record<string, string> = { controlormeta: OS === 'macos' ? 'Meta' : 'Control', commandorcontrol: OS === 'macos' ? 'Meta' : 'Control', cmdorctrl: OS === 'macos' ? 'Meta' : 'Control', cmd: 'Meta', command: 'Meta', meta: 'Meta', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', shift: 'Shift' };
+      const modifiers = parts.map((m) => { const n = names[m.toLowerCase()]; if (!n) throw new Error(`t.key の「${m}」は使えません。ControlOrMeta・Meta・Control・Alt・Shift のどれかを書いてください`); return n; }); if (!key) throw new Error('t.key に、押すキーを書いてください');
       if (key === 'Tab') onSecret = true; // どの欄へ移ったかは分からない
       await go(key, modifiers);
     }),

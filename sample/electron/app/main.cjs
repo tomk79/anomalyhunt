@@ -16,8 +16,8 @@ ipcMain.handle('remove', async (_e, text) => {
   if (response === 0) write(read().filter((n) => n !== text));
 });
 app.whenReady().then(() => {
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { label: 'メモ', submenu: [
-    { label: '新しいメモ', accelerator: 'Command+N', click: () => main.webContents.send('focus') }, { label: 'すべて消す', click: () => write([]) }] }]));
+  Menu.setApplicationMenu(Menu.buildFromTemplate([...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []), { role: 'editMenu' }, { label: 'メモ', submenu: [
+    { label: '新しいメモ', accelerator: 'CommandOrControl+N', click: () => main.webContents.send('focus') }, { label: 'すべて消す', click: () => write([]) }] }]));
   main = open('index.html', { width: 640, height: 480 });
 });
 app.on('window-all-closed', () => app.quit());

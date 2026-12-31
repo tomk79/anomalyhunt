@@ -1,5 +1,5 @@
 #!/bin/bash
-# テスト用の小さなアプリを、Xcode のプロジェクトも Gradle も使わずにビルドします。使い方: build.sh ios|android|android-release|macos
+# テスト用の小さなアプリを、Xcode のプロジェクトも Gradle も使わずにビルドします。使い方: build.sh ios|android|android-release|macos|linux
 set -euo pipefail
 cd "$(dirname "$0")"; out="../.tmp/native/$1"; rm -rf "$out"; mkdir -p "$out"; out="$(cd "$out" && pwd)"
 case "$1" in
@@ -10,6 +10,9 @@ case "$1" in
     codesign -s - "$ext"; codesign -s - "$app" ;;
   macos) app="$out/Fixture.app/Contents"; mkdir -p "$app/MacOS"; cp macos/Info.plist "$app/"
     xcrun swiftc macos/main.swift -o "$app/MacOS/Fixture"; codesign -s - "$out/Fixture.app" ;;
+  linux) cp linux/app.py "$out/Fixture"; chmod +x "$out/Fixture"
+    # 画面は macOS のものと共通。Swift の文字列から取り出し、逆斜線を1つに戻す
+    python3 -c 'import sys; sys.stdout.write(open("macos/main.swift", encoding="utf-8").read().split("\"\"\"")[1].replace("\\\\", "\\"))' > "$out/page.html" ;;
   android|android-release) sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"; bt="$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)"; jar="$(ls -d "$sdk"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
     export JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -v 11+)}"; PATH="$JAVA_HOME/bin:$PATH"
     # android-release は、配布用と同じく、外から中を読めないもの

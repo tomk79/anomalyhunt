@@ -86,14 +86,14 @@ storage: browserStorage({ reason: 'サーバーは静的なファイルを配る
 storage: appStorage({ reason: 'userData の中だけに保存し、サーバーとは通信しない' }),
 ```
 
-初期データは `seed` で置けます。場所は `appDir` です（Electron と macOS のアプリ。モバイルでは使えません）。アプリ自身の保存場所を空にした後に呼ばれます。
+初期データは `seed` で置けます。場所は `appDir` です（PC のアプリ。モバイルでは使えません）。アプリ自身の保存場所を空にした後に呼ばれます。
 
 ```js
 storage: appStorage({ reason: '…', seed: async ({ appDir }) => { await writeFile(path.join(appDir, 'notes.json'), '[]'); } }),
 ```
 
 保存場所を分けることと、分けられたかの確認は、実行先ごとに自動で行います（[targets.md](targets.md#普段のデータを守るしくみ)）。
-**サーバー、データベース、macOS のキーチェーンにも保存するアプリには使えません。** 書類フォルダにも保存するアプリでは、`mac-app` か、`isolation: 'home'` の `electron` のときだけ使えます。それ以外では、`customStorage` でテスト専用の接続先に分けます。
+**サーバー、データベース、OS の鍵の保管場所（macOS のキーチェーンなど）にも保存するアプリには使えません。** 書類フォルダにも保存するアプリでは、`mac-app`・`linux-app` か、`isolation: 'home'` の `electron` のときだけ使えます。それ以外では、`customStorage` でテスト専用の接続先に分けます。
 
 ## サーバーに保存するアプリそのものを動かす場合
 
@@ -131,7 +131,7 @@ seenByApp: async ({ url, marker, screen }) => {
 ## どの場合でも
 
 - Cookie・localStorage・IndexedDB と、アプリ自身の保存場所は、リセットのたびに自動で消えます。
-- 項目の `prepare` と `seed` には、アプリの保存場所が `appDir` で渡ります（Electron と macOS のアプリ）。
+- 項目の `prepare` と `seed` には、アプリの保存場所が `appDir` で渡ります（PC のアプリ）。
 - 項目の `instances` で一緒に動かすアプリにも `seed` が呼ばれ、`instance` に名前が渡ります。
 - リセットは項目ごとに行われます。`seed` は短い時間で終わるようにします。
 - アプリがデータをメモリに持ち続ける場合は、リセット後に読み直す作りかを確かめます。

@@ -1,0 +1,39 @@
+# 画面を出すテストを、Linux（X11 と Wayland）と Windows で動かします。macOS の画面のテストは、権限の許可が要るので、手元で動かします
+name: test
+on:
+  push: { branches: [main, develop] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "test-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  unit:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest, ubuntu-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+  linux:
+    strategy: { fail-fast: false, matrix: { screen: [x11, sway, mutter, wayland-only] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs
+      - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - run: node --test --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs
+      - run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs

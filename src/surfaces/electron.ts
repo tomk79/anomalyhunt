@@ -1,24 +1,25 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { _electron, type Dialog, type ElectronApplication, type Page } from 'playwright-core';
+import { _electron, type Dialog, type ElectronApplication, type JSHandle, type Page } from 'playwright-core';
 import type { ElectronTarget, LaunchOptions, Rect, Route, WindowBounds } from '../types.js';
 import { fitInto } from '../core/area.js';
 import { AbortError, BusyError, CheckError, StopError, delay, messageOf, withTimeout } from '../core/errors.js';
 import { testFolder, type TestFolder } from '../core/storage.js';
-import { captureWindowPng } from '../platform/mac.js';
-import { MacHelper } from '../platform/mac-helper.js';
+import { appNames, assertExecutable, executableOf } from '../platform/bundle.js';
+import { areaOf, float, canPoint, captureWindowPng, inPixels, openHelper } from '../platform/desktop.js';
+import { furnishHome, homeEnv, linuxDisplayEnv } from '../platform/home.js';
+import { menuName, type Helper } from '../platform/helper.js';
+import { OS } from '../platform/os.js';
 import { inPage } from './in-page.js';
-import { appInfo, executableOf } from './mac-app.js';
+import { linuxBrowserArgs, SANDBOX_HINTS, sandboxWorks } from './linux-browser.js';
 import { UsualData } from '../platform/snapshot.js';
 import { PlaywrightSurface } from './playwright-surface.js';
 import type { AppStart, Found, Point, SurfaceTarget } from './surface.js';
 import { findInTree, showsInTree, solid, type TreeFound, type UiNode } from './tree.js';
 
-/** 差し替えたホームフォルダに、普段と同じように用意しておくフォルダ */
-const HOME_FOLDERS = ['Library/Application Support', 'Documents', 'Downloads', 'Desktop', 'Pictures', 'Music', 'Movies'];
 /** アプリに保存先を尋ねる場所の名前。temp は OS が決めるので、確かめない */
 const PLACES = ['home', 'appData', 'userData', 'sessionData', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos', 'logs', 'crashDumps'];
 /** まだないフォルダは、ある親までの本当の場所で比べる */
@@ -66,6 +67,11 @@ export function watchMenu({ Menu }: Pick<typeof Electron.CrossProcessExports, 'M
   (globalThis as any).anomalyhuntMenu = { heard, off: () => { stop(); return reached; } };
   return true;
 }
+/** Linux の OS のダイアログ。Electron は GTK で描くが、その部品を読み上げの仕組みに伝えない */
+interface Box { id: number; title: string; texts: string[]; buttons: string[] }
+/** アプリの中で動かし、開いているダイアログの中身を、ファイルに書き出させる仕掛け */
+const WINDOWS_PREPARE = fileURLToPath(new URL('../../ui/windows.cjs', import.meta.url));
+const LINUX_PREPARE = fileURLToPath(new URL('../../ui/linux.cjs', import.meta.url));
 /** OS が描いた部品か */
 const isNative = (found?: Found) => !!(found as TreeFound | undefined)?.node;
 /** 読み込みを待つ。起動の画面は、読み終わる前に閉じることがある */
@@ -75,11 +81,11 @@ export async function loaded(p: Pick<Page, 'waitForLoadState' | 'evaluate' | 'is
   const asked = (async () => { for (await delay(1000); !over && !p.isClosed(); await delay(500)) if (await ask()) return; return told; })();
   try { await Promise.race([told, asked]); } catch (e) { if (!p.isClosed()) throw e; } finally { over = true; }
 }
-/** Electron のアプリ。画面の中はウェブと同じように、OS のダイアログとメニューは macOS の操作役で扱います。 */
+/** Electron のアプリ。画面の中はウェブと同じように、OS のダイアログとメニューは OS ごとの操作役で扱います。 */
 export class ElectronSurface extends PlaywrightSurface {
   readonly view = 'electron';
-  private app?: ElectronApplication; private helper?: MacHelper; private folder!: TestFolder; private options!: AppStart; private pid = 0;
-  private inDialog = false; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page; /** 見える位置に収めたウィンドウ */ private placed?: Page;
+  private app?: ElectronApplication; private helper?: Helper; private folder!: TestFolder; private options!: AppStart; private pid = 0;
+  private inDialog = false; private field?: number[]; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page; /** 見える位置に収めたウィンドウ */ private placed?: Page;
   /** 終わったアプリの process() は読めないので、起動したときに控えておく */
   private proc?: ChildProcess;
   private kill = () => { this.proc?.kill('SIGKILL'); };
@@ -89,12 +95,20 @@ export class ElectronSurface extends PlaywrightSurface {
   get appDir() { return this.folder?.dir; }
   private get home() { return this.target.isolation === 'home'; }
 
-  async preflight() { (await MacHelper.open(this.dir)).close(); }
+  async preflight() {
+    (await openHelper(this.dir)).close();
+    if (OS !== 'linux' || this.unsandboxed) return;
+    const binary = this.target.path ? path.resolve(this.dir, this.target.path) : await electronBinary(this.dir, this.binary); if (await sandboxWorks(binary)) return;
+    const helper = path.join(path.dirname(binary), 'chrome-sandbox');
+    // 安全の仕組みなので、黙って外さない
+    throw new AbortError('この OS の設定では、Electron のアプリをサンドボックス付きで起動できません', [`次のコマンドで、Electron の補助のプログラムに権限を付けると、使えるようになります: sudo chown root ${JSON.stringify(helper)} && sudo chmod 4755 ${JSON.stringify(helper)}`, "サンドボックスなしで動かしてよければ、実行先に electronArgs: ['--no-sandbox']（path で起動するときは args）を書いてください"], 'preflight');
+  }
+  private get unsandboxed() { return [...this.target.electronArgs ?? [], ...this.target.args ?? []].includes('--no-sandbox'); }
   async launch(options: AppStart) {
     this.options = options; this.appUrl = options.url;
     this.folder = await testFolder(this.dir, `${this.home ? 'home' : 'app'}-${this.name}`);
     if (this.home) { this.usual = new UsualData(await this.names()); await this.furnish(); }
-    this.helper = await MacHelper.open(this.dir);
+    this.helper = await openHelper(this.dir); this.adrift = !options.headless && !await canPoint(this.dir);
     await this.begin('/', options.launch);
   }
   protected contextOf() { return this.app!.context(); }
@@ -102,10 +116,10 @@ export class ElectronSurface extends PlaywrightSurface {
   override async route(url: Route['url'], answer: Route['answer']) { this.routes.push([url, answer]); await super.route(url, answer); }
   async setArea(area: Rect, shared: boolean) { this.options = { ...this.options, area, shared }; }
   override async front() { if (!this.options.headless) await (await this.app!.browserWindow(await this.page())).evaluate((w) => { w.show(); w.focus(); }); }
-  private async furnish() { if (this.home) for (const f of HOME_FOLDERS) await mkdir(path.join(this.folder.dir, f), { recursive: true }); }
+  private async furnish() { if (this.home) await furnishHome(this.folder.dir); }
   /** 普段のデータの場所に付く、アプリの名前。ソースからの起動では、本体の識別子はどのアプリも同じなので使わない */
   private async names(): Promise<string[]> {
-    if (this.target.path) { const { id, name } = await appInfo(path.resolve(this.dir, this.target.path)); return [id, name]; }
+    if (this.target.path) return appNames(path.resolve(this.dir, this.target.path));
     for (let at = path.resolve(this.dir, this.target.entry ?? '.'), up = path.dirname(at); ; at = up, up = path.dirname(at)) {
       const p = await readFile(path.join(at, 'package.json'), 'utf8').then((t) => JSON.parse(t), () => null); const names = [p?.productName, p?.name].filter((n) => typeof n === 'string' && n); if (names.length) return names;
       if (at === this.dir || at === up) break;
@@ -118,16 +132,22 @@ export class ElectronSurface extends PlaywrightSurface {
     const { entry, path: packaged } = this.target; const args = launch?.args ?? this.target.args ?? [], first = launch?.electronArgs ?? this.target.electronArgs ?? [];
     if (packaged && first.length) throw new AbortError('electronArgs は、entry で起動するときだけ使えます（配布と同じ形のアプリは、Node の先読みなどの引数を受け取りません）', ['項目の launch か、実行先の electronArgs を見直してください']);
     const executablePath = packaged ? await executableOf(path.resolve(this.dir, packaged)) : await electronBinary(this.dir, this.binary);
-    const home = this.folder.dir, { headless } = this.options;
-    const env = Object.fromEntries(Object.entries({ ...process.env, ...this.options.env, ...this.target.env, ...launch?.env, ...(this.home ? { HOME: home, CFFIXED_USER_HOME: home } : {}), ANOMALYHUNT: '1', ELECTRON_RUN_AS_NODE: undefined }).filter(([, v]) => v !== undefined)) as Record<string, string>;
+    if (packaged) await assertExecutable(executablePath);
+    const home = this.folder.dir, { headless } = this.options, x11 = OS === 'linux' && !this.adrift;
+    const env = Object.fromEntries(Object.entries({ ...process.env, ...this.options.env, ...this.target.env, ...launch?.env, ...(this.home ? await homeEnv(home) : {}), ...(OS === 'linux' ? linuxDisplayEnv(x11) : {}), ANOMALYHUNT: '1', ELECTRON_RUN_AS_NODE: undefined }).filter(([, v]) => v !== undefined)) as Record<string, string>;
+    const linux = OS === 'linux' ? { file: path.join(path.dirname(home), `${path.basename(home)}.dialogs.json`), keys: !!this.home, pick: this.adrift, tiler: headless || this.adrift ? '' : process.env.SWAYSOCK ? 'swaymsg' : process.env.I3SOCK ? 'i3-msg' : '' } : null;
+    if (linux) { this.places.clear(); await rm(this.boxFile = linux.file, { force: true }); if (!packaged) env.ANOMALYHUNT_LINUX = JSON.stringify(linux); }
+    const redirect = OS === 'windows' && !!this.home && !packaged; if (redirect) env.ANOMALYHUNT_HOME = home;
     await this.usual?.remember();
     try {
       this.app = await _electron.launch({ executablePath, args: [
         // ホームを差し替えると、OS のキーチェーンが見つからず、尋ねる画面が開いて止まる。普段のキーチェーンにも触れさせない
-        ...(this.home ? ['--use-mock-keychain'] : [`--user-data-dir=${home}`]),
-        ...(headless && !packaged ? ['-r', fileURLToPath(new URL('../../ui/hidden.cjs', import.meta.url))] : []), ...first,
-        ...(packaged ? [] : [path.resolve(this.dir, entry ?? '.')]), ...args], cwd: this.dir, env, chromiumSandbox: true, colorScheme: null, timeout: 60_000 });
+        ...(this.home ? OS === 'macos' ? ['--use-mock-keychain'] : OS === 'linux' ? ['--password-store=basic'] : [] : [`--user-data-dir=${home}`]),
+        ...(OS === 'linux' ? linuxBrowserArgs(x11) : []),
+        ...(linux && !packaged ? ['-r', LINUX_PREPARE] : []), ...(redirect ? ['-r', WINDOWS_PREPARE] : []), ...(headless && !packaged ? ['-r', fileURLToPath(new URL('../../ui/hidden.cjs', import.meta.url))] : []), ...first,
+        ...(packaged ? [] : [path.resolve(this.dir, entry ?? '.')]), ...args], cwd: this.dir, env, chromiumSandbox: !this.unsandboxed, colorScheme: null, timeout: 60_000 });
       this.proc = this.app.process(); process.once('exit', this.kill);
+      if (linux && packaged) await this.app.evaluate(createRequire(import.meta.url)(LINUX_PREPARE), linux); // 配布と同じ形のアプリには、先に読み込ませられない
       this.pid = await this.app.evaluate(() => process.pid);
       for (const r of this.routes) await super.route(...r); // 開き直しても、差し替えは続ける
       this.app.on('window', (p) => this.watchDialogs(p)); this.app.windows().forEach((p) => this.watchDialogs(p));
@@ -136,7 +156,7 @@ export class ElectronSurface extends PlaywrightSurface {
       for (const until = Date.now() + 10_000; !(await this.visible()).length; await delay(100)) if (Date.now() > until) { if (shown.isClosed()) throw new Error('最初のウィンドウが閉じたまま、次のウィンドウが出ません'); await (await this.app.browserWindow(shown)).evaluate((w) => w.show()); break; }
     } catch (e) {
       await this.stop();
-      throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
+      throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), ...(/sandbox/i.test(messageOf(e)) && OS === 'linux' ? SANDBOX_HINTS : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
     }
     // 起動の画面（スプラッシュ）が、ここで閉じることがある。次のウィンドウでやり直す
     for (const until = Date.now() + 10_000; ;) {
@@ -152,10 +172,13 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** アプリが中央に置いたり、前の位置に戻したりした結果を残す。操作パネルの下や画面の外にはみ出すときだけ寄せる */
   private async fit(page: Page) {
-    const win = await this.app!.browserWindow(page), { area, shared } = this.options;
+    const win = await this.app!.browserWindow(page), { area, shared } = this.options; await this.pinned(win);
     if (shared) await win.evaluate((w: any, fit) => { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }, { width: Math.floor(area.width), height: Math.floor(area.height) });
-    const to = fitInto(await win.evaluate((w: any) => w.getBounds()), area); if (to) await win.evaluate((w: any, p) => w.setPosition(p.x, p.y), to);
+    const to = fitInto(await win.evaluate((w: any) => w.getBounds()), area); if (to) { await win.evaluate((w: any, p) => w.setPosition(p.x, p.y), to); await this.pinned(win, [to.x, to.y]); }
   }
+  /** ウィンドウを並べて表示する画面（sway・i3）では、浮かせて、管理役に頼まないと、動かせない */
+  /** to があれば、そこへ置く。アプリの決めた位置に直す処理（ui/linux.cjs）が動いていれば、やめさせる */
+  private async pinned(win: JSHandle<Electron.BrowserWindow>, to?: number[]) { if (OS === 'linux' && !this.options.headless && (process.env.SWAYSOCK || process.env.I3SOCK) && !this.adrift) await float({ xid: await win.evaluate((w, to) => { if (to) (w as any).anomalyhuntWant = null; return w.getNativeWindowHandle().readUInt32LE(); }, to), to }); }
   /** 見えているウィンドウと、手前に来た順番 */
   private async visible(): Promise<{ page: Page; order: number; id: number; title: string }[]> {
     const app = this.live();
@@ -191,22 +214,24 @@ export class ElectronSurface extends PlaywrightSurface {
     this.chosen = picked[0]; await (await this.app!.browserWindow(picked[0])).evaluate((w) => { w.show(); w.focus(); }); return 1;
   }
   async bounds(): Promise<WindowBounds> { return (await this.app!.browserWindow(await this.page())).evaluate((w) => w.getBounds()); }
-  async setBounds(want: Partial<WindowBounds>) { this.placed = undefined; /* 決めた位置を、後から動かさない */ await (await this.app!.browserWindow(await this.page())).evaluate((w, b) => { w.setBounds({ ...w.getBounds(), ...b }); }, want); }
+  async setBounds(want: Partial<WindowBounds>) { this.placed = undefined; /* 決めた位置を、後から動かさない */ const win = await this.app!.browserWindow(await this.page()), b = await win.evaluate((w, b) => { const to = { ...w.getBounds(), ...b }; w.setBounds(to); return to; }, want); await this.pinned(win, [b.x, b.y, b.width, b.height]); }
   async evaluateMain(fn: Function, arg: unknown) { return this.live().evaluate(fn as any, arg).catch((e) => { this.live(); throw e; }); }
   /** ウィンドウが開いた順と、手前に来た順を、アプリの側で数えます */
   private order() {
     return this.app!.evaluate(({ app, BrowserWindow }, { area, tile, hide }) => {
       const at = new Map<number, number>(); let n = 0; (globalThis as any).anomalyhuntOrder = at; const up = (w: { id: number }) => { at.set(w.id, ++n); };
-      if (hide) { const off = (w: Electron.BrowserWindow) => { w.setOpacity(0); w.setIgnoreMouseEvents(true); }; BrowserWindow.getAllWindows().forEach(off); app.on('browser-window-created', (_e, w) => off(w)); }
+      if (hide) { const off = (w: Electron.BrowserWindow) => { if (process.platform === 'linux') { w.setSkipTaskbar(true); w.setShape([{ x: 0, y: 0, width: 1, height: 1 }]); } else w.setOpacity(0); w.setIgnoreMouseEvents(true); }; BrowserWindow.getAllWindows().forEach(off); app.on('browser-window-created', (_e, w) => off(w)); }
       type Box = { x: number; y: number; width: number; height: number }; const apart = (a: Box, b: Box) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
       /** ほかと重なっていれば、右隣か下の、空いている場所へ動かす。なければ、少しずらす */
       const settle = (w: Electron.BrowserWindow) => {
         if (w.isDestroyed() || w.isModal() || w.getParentWindow()) return; const me = w.getBounds(), others = BrowserWindow.getAllWindows().filter((o) => o !== w && o.isVisible()).map((o) => o.getBounds()); if (others.every((o) => apart(me, o))) return;
         const spots = others.flatMap((o) => [{ x: o.x + o.width, y: o.y }, { x: o.x, y: o.y + o.height }, { x: o.x - me.width, y: o.y }]); const last = others.at(-1)!;
         const free = spots.find((p) => { const b = { ...me, ...p }; return b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height && others.every((o) => apart(b, o)); }); const to = free ?? { x: last.x + 40, y: last.y + 40 };
-        w.setPosition(Math.round(to.x), Math.round(to.y));
+        w.setPosition(Math.round(to.x), Math.round(to.y)); (globalThis as any).anomalyhuntPin?.(w, { ...me, x: Math.round(to.x), y: Math.round(to.y) });
       };
-      if (tile) app.on('browser-window-created', (_e, w) => { setImmediate(() => { if (w.isDestroyed()) return; if (w.isVisible()) settle(w); else w.once('show', () => settle(w)); }); });
+      /** 並べて表示する画面では、浮かせて、元の大きさに戻ってから決める */
+      const later = (w: Electron.BrowserWindow) => { if ((globalThis as any).anomalyhuntPin) setTimeout(() => settle(w), 600); else settle(w); };
+      if (tile) app.on('browser-window-created', (_e, w) => { setImmediate(() => { if (w.isDestroyed()) return; if (w.isVisible()) later(w); else w.once('show', () => later(w)); }); });
       for (const w of BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id)) { up(w); w.on('show', () => up(w)); }
       const f = BrowserWindow.getFocusedWindow(); if (f) up(f);
       app.on('browser-window-created', (_e, w) => { up(w); w.on('show', () => up(w)); }); app.on('browser-window-focus', (_e, w) => up(w));
@@ -221,12 +246,12 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** アプリが使う場所が、すべてテスト専用のホームの中にあるか。普段の保存場所が書き換わっていないか */
   private async verifyHome() {
-    const used = await this.app!.evaluate(({ app }, places) => [...places.flatMap((k) => { try { return [[k, app.getPath(k as 'home')]]; } catch { return []; } }), ['os.homedir()', process.env.HOME ?? '']], PLACES).catch(() => [] as string[][]);
+    const used = await this.app!.evaluate(({ app }, places) => [...places.flatMap((k) => { try { return [[k, app.getPath(k as 'home')]]; } catch { return []; } }), ['os.homedir()', process.env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] ?? '']], PLACES).catch(() => [] as string[][]);
     if (!['home', 'userData', 'sessionData'].every((k) => used.some(([n]) => n === k))) throw this.refuse('アプリが使う場所を確かめられません');
-    for (const [k, p] of used) { const at = await real(p); if (at !== this.folder.dir && !at.startsWith(`${this.folder.dir}/`)) throw this.refuse(`${k} が、テスト専用のフォルダの外（${p}）を指しています`); }
+    for (const [k, p] of used) { const at = await real(p); if (at !== this.folder.dir && !at.startsWith(this.folder.dir + path.sep)) throw this.refuse(`${k} が、テスト専用のフォルダの外（${p}）を指しています`); }
     await this.untouched();
     // アプリが自分で名前を付け替えることもある。「Electron」は、開発中のほかのアプリと共通なので見張らない
-    const own = await this.app!.evaluate(({ app }) => [app.getName(), app.getPath('userData').split('/').pop() ?? '']).catch(() => []);
+    const own = await this.app!.evaluate(({ app }) => [app.getName(), app.getPath('userData').split(/[\\/]/).pop() ?? '']).catch(() => []);
     await this.usual!.add(own.filter((n) => n !== 'Electron')).catch((e) => { throw this.refuse(messageOf(e)); });
   }
   private refuse(why: string) { return new AbortError(`アプリが、テスト専用のホームフォルダだけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を絶対パスで決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください'], 'safety'); }
@@ -236,9 +261,11 @@ export class ElectronSurface extends PlaywrightSurface {
   /** 終わるときに書かれた分も、何かを消す前に確かめる */
   async halt() { await this.stop(); await this.untouched(); }
   private async stop() {
+    // 控えたダイアログの文に、伏せたい値が入っていることがある。残さない
     process.off('exit', this.kill); const app = this.app; this.app = undefined; if (!app) return;
     const p = this.proc!; await Promise.race([app.close().catch(() => {}), delay(4000)]);
     if (p.exitCode === null && p.signalCode === null) { p.kill('SIGKILL'); await Promise.race([new Promise((r) => p.once('exit', r)), delay(3000)]); }
+    if (this.boxFile) await rm(this.boxFile, { force: true });
   }
   override async clearOwnData() { await this.folder.clear(); await this.furnish(); }
   protected async clearCookies() {}
@@ -247,15 +274,33 @@ export class ElectronSurface extends PlaywrightSurface {
   /** OS が描いたダイアログと、開いているメニュー。開いている間は、画面の中を押せない */
   private async dialogs(complete = false): Promise<UiNode[]> {
     this.live(); const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog' || (n.role === 'menu' && solid(n))) out.push(n); else n.children.forEach(go); };
-    (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete })).filter((r) => r.role !== 'menubar').forEach(go); return out;
+    (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete, ...(OS === 'macos' || this.options.headless ? {} : { area: areaOf(this.options.area) }) })).filter((r) => r.role !== 'menubar').forEach(go); return OS === 'linux' ? [...out, ...await this.boxes()] : out;
+  }
+  private boxFile = ''; /** 求め終えたボタンの場所。求めるたびに、カーソルが動く */ private places = new Map<string, UiNode['rect'][]>();
+  /** Linux の、部品として読めないダイアログ。中身はアプリから、場所はウィンドウから分かる */
+  private async boxes(): Promise<UiNode[]> {
+    const open: Box[] = await readFile(this.boxFile, 'utf8').then((t) => JSON.parse(t), () => []); if (!open.length) return [];
+    if (this.adrift) {
+      // 場所は分からないので、見分けるためだけの位置を付ける。押すときは、アプリの中で答える
+      const box = open.at(-1)!, line = (role: string, name: string, i: number, more = {}): UiNode => ({ role, name, id: '', rect: [0, i * 30, 300, 30], enabled: true, children: [], ...more });
+      return [{ ...line('dialog', box.title || box.texts[0] || '', 0), rect: [0, 0, 300, 30 * (box.texts.length + box.buttons.length)], children: [...box.texts.map((t, i) => line('text', t, i)), ...box.buttons.map((b, i) => line('button', menuName(b), box.texts.length + i, { pick: [box.id, i] }))] }];
+    }
+    const windows = (await this.helper!.call<{ id: number; rect: UiNode['rect']; dialog: boolean }[]>('windows', { pid: this.pid })).filter((w) => w.dialog), box = open.at(-1)!, w = windows[0]; if (!w) return [];
+    const key = JSON.stringify([w.id, w.rect, box.id]); let at = this.places.get(key);
+    if (!at) { at = await this.helper!.call<UiNode['rect'][]>('buttons', { pid: this.pid, window: w.id, count: box.buttons.length }); this.places.set(key, at); }
+    const [x, y, width] = w.rect, top = Math.min(...at.map((r) => r[1])), tall = Math.max(10, (top - y) / Math.max(1, box.texts.length));
+    return [{ role: 'dialog', name: box.title || box.texts[0] || '', id: '', rect: w.rect, enabled: true, children: [
+      ...box.texts.map((name, i): UiNode => ({ role: 'text', name, id: '', rect: [x, y + tall * i, width, tall], enabled: true, children: [] })),
+      ...box.buttons.map((name, i): UiNode => ({ role: 'button', name: menuName(name), id: '', rect: at[i], enabled: true, children: [] })),
+    ] }];
   }
   /** Electron は、ページの alert と confirm を OS のダイアログで出す。Playwright から答えるだけでは画面に残り、後の操作をふさぐので、そのボタンを押して答える */
   protected override async closeDialog(d: Dialog, answer: boolean | string) {
     const within = (n: UiNode): UiNode[] => [n, ...n.children.flatMap(within)]; const message = d.message().trim().split('\n')[0];
-    const find = async () => (await this.dialogs().catch(() => [])).map(within).find((all) => all.some((n) => n.role === 'button' && n.name === 'OK') && (!message || all.some((n) => `${n.name ?? ''}${n.value ?? ''}`.includes(message))));
+    const find = async () => (await this.dialogs().catch(() => [])).map(within).find((all) => all.some((n) => n.role === 'button' && menuName(n.name) === 'OK') && (!message || all.some((n) => `${n.name ?? ''}${n.value ?? ''}`.includes(message))));
     for (let i = 0, pressed = false; i < 30; i++) {
       const all = await find(); if (pressed && !all) return;
-      const button = all && (all.find((n) => n.role === 'button' && n.name === (answer === false ? 'Cancel' : 'OK')) ?? all.find((n) => n.role === 'button')); if (button?.path) { await this.helper!.call('action', { pid: this.pid, path: button.path }).catch(() => {}); pressed = true; }
+      const button = all && (all.find((n) => n.role === 'button' && (answer === false ? ['Cancel', 'キャンセル'] : ['OK']).includes(menuName(n.name))) ?? all.find((n) => n.role === 'button')); if (button) { const [x, y, w, h] = button.rect, { pick } = button as UiNode & { pick?: [number, number] }; await (pick ? this.pick(pick) : button.path ? this.helper!.call('action', { pid: this.pid, path: button.path }) : this.helper!.call('tap', { pid: this.pid, x: x + w / 2, y: y + h / 2 })).catch(() => {}); pressed = true; }
       await delay(100);
     }
     await super.closeDialog(d, answer);
@@ -272,31 +317,58 @@ export class ElectronSurface extends PlaywrightSurface {
   override async tap({ x, y }: Point, signal?: AbortSignal, found?: Found) {
     this.placed = undefined; // 操作を始めたら、ウィンドウが替わっても、アプリの決めた位置のままにする
     if (!isNative(found)) return super.tap({ x, y }, signal);
-    if (signal?.aborted) throw new StopError(); await this.helper!.call('tap', { pid: this.pid, x, y });
+    if (signal?.aborted) throw new StopError(); const { pick, path: at } = (found as TreeFound).node as UiNode & { pick?: [number, number] };
+    if (pick) return this.pick(pick);
+    if (this.adrift && at) { await this.helper!.call('action', { pid: this.pid, path: at }); return; }
+    await this.helper!.call('tap', { pid: this.pid, x, y });
     // メニューで選んだことは、少し遅れて届く。その間にアプリへ尋ねない
     if ((found as TreeFound).node.role === 'menuitem') await delay(MENU_GAP_MS);
   }
+  /** 本物のマウスが届かない画面で、開いているダイアログに答える */
+  private async pick(at: [number, number]) {
+    const ok = await withTimeout(this.live().evaluate((_e, [id, i]) => (globalThis as any).anomalyhuntPick(id, i) as boolean, at), MENU_BUSY_MS, '').catch(() => false);
+    if (!ok) throw new CheckError('この画面では、閉じるまで止まるダイアログ（showMessageBoxSync など）のボタンを押せません（XWayland が動いていないため）。X11 か、XWayland のある画面で実行してください');
+  }
+  /** 本物のキーボードが届かない画面で、キーを押す。ページが受け取らなければ、メニューのショートカットとして扱う */
+  private async pressInside(key: string, modifiers: string[]) {
+    const page = await this.page(), all = modifiers.map((m) => m === 'ControlOrMeta' ? 'Control' : m), id = this.ids.get(page) ?? 0;
+    await page.evaluate(() => { (window as any).anomalyhuntKey = true; addEventListener('keydown', (e) => { if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) setTimeout(() => { (window as any).anomalyhuntKey = !e.defaultPrevented; }, 0); }); }).catch(() => {});
+    await page.keyboard.press([...all, key].join('+')); await delay(50); if (!all.length || !await page.evaluate(() => (window as any).anomalyhuntKey).catch(() => false)) return;
+    await this.live().evaluate(({ Menu, BrowserWindow }, { want, id }) => {
+      const plain = (s: string) => s.split('+').map((k) => k.toLowerCase()).map((k) => /^(commandorcontrol|cmdorctrl|ctrl)$/.test(k) ? 'control' : k === 'option' ? 'alt' : /^(super|command|cmd)$/.test(k) ? 'meta' : k).sort().join('+');
+      // コピーや貼り付けなど、役割の決まった項目は、ページがもう済ませている
+      const find = (items?: Electron.MenuItem[]): Electron.MenuItem | undefined => { for (const i of items ?? []) { if (i.accelerator && !i.role && i.enabled && plain(String(i.accelerator)) === plain(want)) return i; const h = find(i.submenu?.items); if (h) return h; } };
+      const hit = find(Menu.getApplicationMenu()?.items), w = BrowserWindow.fromId(id) ?? undefined; if (hit) setTimeout(() => (hit as any).click({ triggeredByAccelerator: true }, w, w?.webContents), 0);
+    }, { want: [...all, key].join('+'), id });
+  }
   override async doubleTap(p: Point, found?: Found) { if (isNative(found)) await this.helper!.call('tap', { pid: this.pid, ...p, clicks: 2 }); else await super.doubleTap(p); }
+  /** 画面の拡大を含まない位置を、操作役の使う、本当の画素の位置に直す */
+  private async toPixels(p: Point): Promise<Point> {
+    if (OS === 'macos') return p;
+    return this.live().evaluate(({ screen }, { x, y }) => { const at = { x: Math.round(x), y: Math.round(y) }; if (process.platform === 'win32') return screen.dipToScreenPoint(at); const k = screen.getPrimaryDisplay().scaleFactor; return { x: at.x * k, y: at.y * k }; }, { x: p.x, y: p.y });
+  }
   /** OS のメニューは、本物のカーソルの位置に開く。開くまでの間だけ、押す場所へ移しておく */
   override async rightClick(p: Point) {
-    const at = this.options.headless ? null : await this.toScreen({ ...p, width: 0, height: 0 }); const was = at && await this.helper!.call<[number, number]>('cursor', { pid: this.pid, x: at.x, y: at.y });
+    const seen = this.options.headless || this.adrift ? null : await this.toScreen({ ...p, width: 0, height: 0 }), at = seen && await this.toPixels(seen); const was = at && await this.helper!.call<[number, number]>('cursor', { pid: this.pid, x: at.x, y: at.y });
     try { await super.rightClick(p); await delay(400); } finally { if (was) await this.helper!.call('cursor', { pid: this.pid, x: was[0], y: was[1] }).catch(() => {}); }
   }
   /** OS のダイアログの入力欄には、画面の中のキー入力は届かない */
   override async clearFocused(found?: Found) {
-    this.inDialog = isNative(found); if (!this.inDialog) return super.clearFocused();
-    if (found?.secret || found?.value) await this.helper!.call('clear', { pid: this.pid });
+    this.inDialog = isNative(found); this.field = this.inDialog ? (found as TreeFound).node.path : undefined; if (!this.inDialog) return super.clearFocused();
+    if (found?.secret || found?.value) await this.helper!.call('clear', { pid: this.pid, path: this.field });
   }
   /** OS のダイアログの欄にカーソルがあるかは、ページからは分からない */
   override async focused() { this.inDialog = (await this.dialogs()).some((d) => d.role === 'dialog'); return this.inDialog ? null : super.focused(); }
-  async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text }); else await (await this.page()).keyboard.type(text); }
+  async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text, path: this.field }); else await (await this.page()).keyboard.type(text); }
   async key(key: string, modifiers: string[]) {
     this.live(); this.placed = undefined;
+    if (this.adrift) return this.pressInside(key, modifiers);
     // アプリのメニューに割り当てたショートカットは、OS からのキー入力でないと届かない
     if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else await (await this.page()).keyboard.press(key);
   }
   async menu(names: string[]) {
     const app = this.live(); this.placed = undefined;
+    if (OS !== 'macos' && (this.options.headless || this.adrift || !await withTimeout(this.hasMenuBar(), MENU_BUSY_MS, 'アプリが答えないため、メニューを選べません。閉じるまで止まるダイアログが開いていないかを確かめてください').catch((e) => { throw new CheckError(messageOf(e)); }))) return this.chooseInside(names);
     // 画面を出さない実行では、作業のじゃまをしないように、メニューバーを持たないアプリとして動かしている。選ぶ間だけ、ふつうのアプリに戻す（setActivationPolicy では、1回目にメニューが並ばない）
     const bar = (on: boolean) => this.options.headless && !this.target.path ? app.evaluate(async ({ app }, on) => { if (on) await app.dock?.show(); else app.dock?.hide(); }, on) : undefined;
     // 閉じるまで止まるダイアログが開いていると、アプリは答えない
@@ -315,11 +387,25 @@ export class ElectronSurface extends PlaywrightSurface {
       }
     } finally { /* 閉じるまで止まるダイアログが開いていると、すぐには答えない */ void bar(false)?.catch(() => {}); }
   }
+  /** 手前のウィンドウに、メニューバーが出ているか。Windows と Linux では、隠しているアプリがある */
+  private async hasMenuBar() { return (await this.app!.browserWindow(await this.page())).evaluate((w: Electron.BrowserWindow) => w.isMenuBarVisible() && !w.isFullScreen()).catch(() => false) as Promise<boolean>; }
+  /** 見えるメニューバーがないときは、アプリの中から、その項目を選んだことにする */
+  private async chooseInside(names: string[]) {
+    const id = this.ids.get(await this.page()) ?? 0;
+    const why = await withTimeout(this.live().evaluate(({ Menu, BrowserWindow }, { names, id }) => {
+      const plain = (s?: string) => (s ?? '').replace(/[（(]&?[A-Za-z0-9][)）]/, '').replace(/&(.)/g, '$1').replace(/[….]+$/, '').trim(); let list = Menu.getApplicationMenu()?.items, hit: any;
+      for (const n of names) { hit = list?.find((i) => i.visible !== false && plain(i.label) === plain(n)); if (!hit) return 'が見つかりません'; if (!hit.enabled) return 'は、いまは選べません'; list = hit.submenu?.items; }
+      // 選んだ中で、閉じるまで止まるダイアログを開くことがある。答えを待たせない
+      const w = BrowserWindow.fromId(id) ?? undefined; setTimeout(() => hit.click({ triggeredByAccelerator: false }, w, w?.webContents), 0); return '';
+    }, { names, id }), MENU_BUSY_MS, 'アプリが答えないため、メニューを選べません');
+    if (why) throw new CheckError(`メニュー「${names.join(' > ')}」${why}`); await delay(MENU_GAP_MS);
+  }
   async open(url: string) { if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('この実行先は開発サーバーを使わないので、start と t.open でページを指定できません。画面の操作で進んでください'); await (await this.page()).goto(url, { waitUntil: 'load', timeout: 30_000 }); }
   async back() { await (await this.page()).goBack({ waitUntil: 'load' }); }
   async reload() { await (await this.page()).reload({ waitUntil: 'load' }); }
   async toScreen(rect: Rect, found?: Found) {
-    if (isNative(found)) return rect;
+    if (this.adrift) return null;
+    if (isNative(found)) return inPixels(rect);
     const b = await (await this.app!.browserWindow(await this.page())).evaluate((w: any) => w.isMinimized() ? null : w.getContentBounds()) as Rect | null;
     return b && { x: b.x + rect.x, y: b.y + rect.y, width: rect.width, height: rect.height };
   }

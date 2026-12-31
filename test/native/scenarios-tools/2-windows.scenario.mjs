@@ -7,8 +7,8 @@ export default category('02', 'ウィンドウと操作', [
   item('02-1', 'ウィンドウを選んで操作し、位置を変える', async (t) => {
     await t.step('付箋を2枚開く', '重ならずに並ぶ', async () => {
       await t.tap('付箋を開く'); await t.see('1 枚目'); await t.window({ title: '道具' }); await t.tap('付箋を開く'); await t.window({ title: '付箋 2' }, '2枚目の付箋'); await t.see('2 枚目');
-      const all = await t.evaluateMain('置き場所を調べる', ({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getBounds())); assert.equal(all.length, 3);
-      for (const a of all) for (const b of all) if (a !== b) assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, JSON.stringify(all));
+      // 並べて表示する画面では、少し遅れて動く
+      await t.check('どれも重ならない', async () => { const all = await t.evaluateMain('置き場所を調べる', ({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getBounds())); assert.equal(all.length, 3); return all.every((a) => all.every((b) => a === b || a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y)); });
     });
     await t.step('1枚目だけに貼る', '2枚目は変わらない', async () => { await t.window({ url: 'n=1' }); await t.tap('貼る'); await t.see('貼りました'); await t.window({ title: '付箋 2' }); await t.see('貼る'); await t.notSee('貼りました'); });
     await t.step('選んだ付箋を閉じる', '手前のウィンドウに戻る', async () => { await t.tap('閉じる'); await t.window(); await t.notSee('2 枚目'); });

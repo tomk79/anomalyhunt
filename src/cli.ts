@@ -8,6 +8,7 @@ import { runDoctor } from './core/doctor.js';
 import { printAll, readGuide } from './core/guide.js';
 import { checkFeatures, loadProject, selectItems } from './core/load.js';
 import { createEmulator } from './platform/android.js';
+import { OS } from './platform/os.js';
 import { createDedicatedDevice } from './surfaces/ios-simulator.js';
 import { summarize } from './core/summary.js';
 import { Session } from './session.js';
@@ -38,7 +39,7 @@ const HELP = `使い方: anomalyhunt [対象] [オプション]
   --config ファイル            設定ファイル
   --exit                      すべて終わるか、失敗・中止したら閉じる
   --keep-going                失敗しても次の項目へ進み、終わったら結果の数と時間を出す
-  --headless                  画面と操作パネルを出さずに実行し、終わったら閉じる（mac-app では使えない）
+  --headless                  画面と操作パネルを出さずに実行し、終わったら閉じる（PC のアプリ（mac-app など）では使えない）
   --no-build                  実行先の build を動かさず、いまある成果物を使う`;
 
 async function main(): Promise<number> {
@@ -48,10 +49,9 @@ async function main(): Promise<number> {
   if (values.help) { console.log(HELP); return 0; }
   if (values.version) { console.log(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version); return 0; }
   const [name, sub] = positionals;
-  if (name === 'guide') { await printAll(await readGuide(sub)); return 0; } // 書くだけなら、macOS でなくてもできる
-  const needMac = () => { if (process.platform !== 'darwin') throw new AbortError('画面を動かす実行は、この版では macOS だけでできます', ['guide・list・check は、ほかの OS でも使えます']); };
-  if (name === 'simulator' || name === 'emulator' || name === 'doctor') needMac();
+  if (name === 'guide') { await printAll(await readGuide(sub)); return 0; }
   if (name === 'simulator') {
+    if (OS !== 'macos') throw new AbortError('iOS のシミュレーターは、macOS だけで使えます', ['Apple の開発ツール（Xcode）が、ほかの OS にはないためです']);
     if (sub !== 'create') throw new AbortError('使い方: anomalyhunt simulator create');
     console.log(await createDedicatedDevice()); return 0;
   }
@@ -73,7 +73,6 @@ async function main(): Promise<number> {
     return errors.length ? 1 : 0;
   }
 
-  needMac();
   const { headless = false } = values, keepGoing = values['keep-going'] ?? false, exit = values.exit || headless;
   if (headless && !positionals.length) throw new AbortError('--headless には、実行する対象を書いてください', ['例: npx anomalyhunt all --headless --keep-going --speed max']);
   const speed = values.speed === undefined ? undefined : values.speed === 'max' ? MAX_SPEED : Number(values.speed);

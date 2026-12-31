@@ -1,15 +1,23 @@
 import { execFile, spawn } from 'node:child_process';
-import { access, readdir } from 'node:fs/promises';
+import { access, readdir, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { AbortError, delay } from '../core/errors.js';
 import { freePort } from '../surfaces/ios-simulator.js';
-import { run } from './mac.js';
+import { OS, run as exec, type OsName } from './os.js';
 import { buildTool } from './tools.js';
 
 /** この名前のエミュレーターだけを使います。ほかのものには触れません。 */
 export const AVD = 'Anomaly_Hunt';
 export const RUNNER = 'jp.tomk79.anomalyhunt.runner';
+/** SDK の道具の、実行ファイルの名前。Windows では、道具によって拡張子が違う */
+export const toolName = (name: string, os: OsName = OS) => os !== 'windows' ? name : `${name}${/^(avdmanager|d8|apksigner)$/.test(name) ? '.bat' : '.exe'}`;
+/** Windows のバッチファイルは、そのままでは起動できない。cmd に渡し、引数の記号を命令と受け取られないように囲む */
+export function commandFor(file: string, args: string[], os: OsName = OS): [string, string[], { windowsVerbatimArguments?: boolean }] {
+  if (os !== 'windows' || !/\.bat$/i.test(file)) return [file, args, {}];
+  return ['cmd.exe', ['/d', '/s', '/v:off', '/c', `"${[file, ...args].map((a) => `"${a.replaceAll('"', '""')}"`).join(' ')}"`], { windowsVerbatimArguments: true }];
+}
+const run = (file: string, args: string[], options: Parameters<typeof exec>[2] = {}) => { const [command, all, more] = commandFor(file, args); return exec(command, all, { ...options, ...more, encoding: 'utf8', windowsHide: true }); };
 const exists = (p: string) => access(p).then(() => true, () => false);
 /** 同じ版の中では、Google Play のないものを先にする。Google Play のあるものは管理者の権限を使えず、配布用のアプリが保存したファイルを読めない */
 const KINDS = ['google_apis', 'default', 'google_apis_playstore'];
@@ -19,17 +27,26 @@ export function pickImage(images: string[]): string | undefined {
 }
 const newest = (names: string[]) => names.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1);
 
+/** Android Studio が SDK を置く、既定の場所 */
+export const defaultSdk = (from: OsName = OS, home = os.homedir(), env: NodeJS.ProcessEnv = process.env) => from === 'macos' ? path.join(home, 'Library', 'Android', 'sdk') : from === 'windows' ? path.join(env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'), 'Android', 'Sdk') : path.join(home, 'Android', 'Sdk');
 export async function sdk(): Promise<string> {
-  for (const d of [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, path.join(os.homedir(), 'Library', 'Android', 'sdk')]) if (d && await exists(path.join(d, 'platform-tools', 'adb')) && await exists(path.join(d, 'emulator', 'emulator'))) return d;
+  for (const d of [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, defaultSdk()]) if (d && await exists(path.join(d, 'platform-tools', toolName('adb'))) && await exists(path.join(d, 'emulator', toolName('emulator')))) return d;
   throw new AbortError('Android SDK が見つかりません', ['Android Studio を入れ、SDK Manager で Platform-Tools と Emulator を追加してください', '別の場所にあるときは、環境変数 ANDROID_HOME で指定してください'], 'preflight');
 }
 async function javaHome(): Promise<string> {
-  for (const f of [async () => process.env.JAVA_HOME ?? '', async () => (await run('/usr/libexec/java_home', ['-v', '11+'])).stdout.trim(), async () => '/Applications/Android Studio.app/Contents/jbr/Contents/Home']) { const d = await f().catch(() => ''); if (d && await exists(path.join(d, 'bin', 'javac'))) return d; }
+  const studio: Record<OsName, string[]> = {
+    macos: ['/Applications/Android Studio.app/Contents/jbr/Contents/Home'],
+    windows: [path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Android', 'Android Studio', 'jbr')],
+    linux: ['/opt/android-studio/jbr', '/usr/local/android-studio/jbr', path.join(os.homedir(), 'android-studio', 'jbr'), '/snap/android-studio/current/jbr'],
+  };
+  // PATH にある javac は、本体を指すリンクのことが多い
+  const onPath = async () => { for (const d of (process.env.PATH ?? '').split(path.delimiter)) { const at = d && await realpath(path.join(d, toolName('javac'))).catch(() => ''); if (at && await exists(path.join(path.dirname(at), toolName('keytool')))) return path.dirname(path.dirname(at)); } return ''; };
+  for (const f of [async () => process.env.JAVA_HOME ?? '', async () => OS === 'macos' ? (await run('/usr/libexec/java_home', ['-v', '11+'])).stdout.trim() : '', ...studio[OS].map((d) => async () => d), ...(OS === 'macos' ? [] : [onPath])]) { const d = await f().catch(() => ''); if (d && await exists(path.join(d, 'bin', toolName('javac')))) return d; }
   throw new AbortError('Java の開発キット（JDK 11 以上）が見つかりません', ['Android Studio か、JDK を入れてください'], 'preflight');
 }
 /** 専用のエミュレーターを作ったり消したりする道具の場所 */
-export const avdmanager = async () => path.join(await sdk(), 'cmdline-tools', 'latest', 'bin', 'avdmanager');
-export const avds = async () => (await run(path.join(await sdk(), 'emulator', 'emulator'), ['-list-avds'])).stdout.split('\n').map((l) => l.trim());
+export const avdmanager = async () => path.join(await sdk(), 'cmdline-tools', 'latest', 'bin', toolName('avdmanager'));
+export const avds = async () => (await run(path.join(await sdk(), 'emulator', toolName('emulator')), ['-list-avds'])).stdout.split('\n').map((l) => l.trim());
 
 /** 専用のエミュレーターを作ります。コマンドで明示したときと、ないと分かって人が認めたときだけ呼ばれます。 */
 export async function createEmulator(wanted?: string): Promise<string> {
@@ -65,15 +82,16 @@ export class Adb {
 }
 /** 専用のエミュレーターにつなぎます。動いていなければ起動します。 */
 export async function connectEmulator(headless = false): Promise<{ adb: Adb; /** ここで起動した場合だけ。終わったら止める */ stop?: () => void }> {
-  const root = await sdk(); const bin = path.join(root, 'platform-tools', 'adb');
+  const root = await sdk(); const bin = path.join(root, 'platform-tools', toolName('adb'));
   const running = (await run(bin, ['devices'])).stdout.split('\n').map((l) => l.split('\t')[0]).filter((s) => s.startsWith('emulator-'));
   for (const s of running) { const adb = new Adb(bin, s); if (await adb.isOurs()) return { adb }; }
   let port = 5600; for (; port < 5680 && running.includes(`emulator-${port}`); port += 2);
   const adb = new Adb(bin, `emulator-${port}`); let log = '';
-  const child = spawn(path.join(root, 'emulator', 'emulator'), ['-avd', AVD, '-port', String(port), '-no-audio', '-no-boot-anim', ...(headless ? ['-no-window'] : [])], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(path.join(root, 'emulator', toolName('emulator')), ['-avd', AVD, '-port', String(port), '-no-audio', '-no-boot-anim', ...(headless ? ['-no-window'] : [])], { detached: OS !== 'windows', env: { ...process.env, ...(OS === 'linux' && process.env.DISPLAY ? { QT_QPA_PLATFORM: 'xcb' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const s of [child.stdout, child.stderr]) { s.on('data', (d) => { log = (log + d).slice(-2000); }); (s as any).unref?.(); } child.unref();
   // 起動の途中で終わっても、エミュレーターを残さない
-  const stop = () => { if (child.exitCode === null) child.kill(); }; process.once('exit', stop);
+  // Windows の emulator.exe は、本体を別のプロセスで動かす。止めても残るので、本体に終わるように頼む
+  const stop = () => { if (child.exitCode === null) { if (OS === 'windows') spawn(bin, ['-s', adb.serial, 'emu', 'kill'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); else child.kill(); } }; process.once('exit', stop);
   for (const until = Date.now() + 300_000; ;) {
     if (child.exitCode !== null || Date.now() > until) { stop(); process.off('exit', stop); throw new AbortError('専用のエミュレーターを起動できませんでした', [log.trim().split('\n').slice(-3).join('\n')], 'preflight'); }
     if ((await adb.shell('getprop', 'sys.boot_completed').catch(() => '')).trim() === '1' && await adb.isOurs()) break;
@@ -93,21 +111,22 @@ async function platformName(): Promise<string> {
 export async function checkBuildTools() { await javaHome(); await buildTools(); await platformName(); }
 /** 操作役の APK を、Gradle を使わずにビルドします */
 export async function buildRunner(projectDir: string): Promise<string> {
-  const root = await sdk(), bt = await buildTools(), java = await javaHome(); const env = { ...process.env, JAVA_HOME: java, PATH: `${path.join(java, 'bin')}:${process.env.PATH}` };
+  const root = await sdk(), bt = await buildTools(), java = await javaHome(); const env = { ...process.env, JAVA_HOME: java, PATH: `${path.join(java, 'bin')}${path.delimiter}${process.env.PATH}` };
   const platform = await platformName();
   const jar = path.join(root, 'platforms', platform, 'android.jar');
   const dir = await buildTool(projectDir, 'android', `${bt} ${platform}`, async (src, out) => {
     const go = (cmd: string, ...args: string[]) => run(cmd, args, { cwd: out, env, timeout: 120_000 });
     const sources = (await readdir(src)).filter((f) => f.endsWith('.java')).map((f) => path.join(src, f));
-    await go(path.join(java, 'bin', 'javac'), '-encoding', 'UTF-8', '-nowarn', '-source', '11', '-target', '11', '-classpath', jar, '-d', 'classes', ...sources);
+    await go(path.join(java, 'bin', toolName('javac')), '-encoding', 'UTF-8', '-nowarn', '-source', '11', '-target', '11', '-classpath', jar, '-d', 'classes', ...sources);
     const classes = (await readdir(path.join(out, 'classes'), { recursive: true })).filter((f) => f.endsWith('.class')).map((f) => path.join('classes', f));
-    await go(path.join(bt, 'd8'), '--min-api', '26', '--lib', jar, '--output', '.', ...classes);
-    await go(path.join(bt, 'aapt2'), 'compile', '--dir', path.join(src, 'res'), '-o', 'res.zip');
-    await go(path.join(bt, 'aapt2'), 'link', '-I', jar, '--manifest', path.join(src, 'AndroidManifest.xml'), '-o', 'raw.apk', 'res.zip');
-    await go('/usr/bin/zip', '-q', 'raw.apk', 'classes.dex'); await go(path.join(bt, 'zipalign'), '-f', '4', 'raw.apk', 'runner.apk');
+    await go(path.join(bt, toolName('d8')), '--min-api', '26', '--lib', jar, '--output', '.', ...classes);
+    await go(path.join(bt, toolName('aapt2')), 'compile', '--dir', path.join(src, 'res'), '-o', 'res.zip');
+    await go(path.join(bt, toolName('aapt2')), 'link', '-I', jar, '--manifest', path.join(src, 'AndroidManifest.xml'), '-o', 'raw.apk', 'res.zip');
+    // zip のない OS もあるので、JDK の道具で足す
+    await go(path.join(java, 'bin', toolName('jar')), 'ufM', 'raw.apk', 'classes.dex'); await go(path.join(bt, toolName('zipalign')), '-f', '4', 'raw.apk', 'runner.apk');
     // エミュレーターに入れるためだけの、使い捨ての署名
-    await go(path.join(java, 'bin', 'keytool'), '-genkeypair', '-keystore', 'k.jks', '-storepass', 'anomalyhunt', '-alias', 'k', '-keyalg', 'RSA', '-validity', '10000', '-dname', 'CN=anomalyhunt');
-    await go(path.join(bt, 'apksigner'), 'sign', '--ks', 'k.jks', '--ks-pass', 'pass:anomalyhunt', 'runner.apk');
+    await go(path.join(java, 'bin', toolName('keytool')), '-genkeypair', '-keystore', 'k.jks', '-storepass', 'anomalyhunt', '-alias', 'k', '-keyalg', 'RSA', '-validity', '10000', '-dname', 'CN=anomalyhunt');
+    await go(path.join(bt, toolName('apksigner')), 'sign', '--ks', 'k.jks', '--ks-pass', 'pass:anomalyhunt', 'runner.apk');
   });
   return path.join(dir, 'runner.apk');
 }

@@ -98,11 +98,11 @@ test('実行先の条件に、項目の条件を重ね、動かせない項目�
   const route = (url) => ({ url, answer: 'abort' }); const config = { name: 'x', app: { dev: { command: 'x', url: 'http://127.0.0.1:1' } }, targets: { web: { kind: 'chrome', app: 'dev', browser: { timezone: 'UTC', colorScheme: 'dark', routes: [route('a')] } }, safari: { kind: 'safari-ios', app: 'dev' }, desk: { kind: 'electron' }, packed: { kind: 'electron', path: 'x.app' }, droid: { kind: 'android-app', path: 'x.apk' } } };
   const to = (target) => destination(config, { target }); const own = browserFor(to('web'), { timezone: 'Asia/Tokyo', routes: [route('b')] });
   assert.deepEqual(own, { timezone: 'Asia/Tokyo', colorScheme: 'dark', routes: [route('b'), route('a')] }); assert.equal(browserFor(to('desk')), undefined);
-  const no = (o, ...names) => { for (const n of names) assert.throws(() => assertRunnable([item('1-1', 'x', o, none)], to(n)), (e) => e.name === 'AbortError' && e.hints[0].includes('skipOn'), n); }, ok = (o, ...names) => { for (const n of names) assertRunnable([item('1-1', 'x', o, none)], to(n)); };
+  const no = (o, ...names) => { for (const n of names) assert.throws(() => assertRunnable([item('1-1', 'x', o, none)], to(n)), (e) => e.name === 'AbortError' && (e.hints[0].includes('skipOn') || (n === 'safari' && process.platform !== 'darwin' && /macOS だけ/.test(e.message))), n); }, ok = (o, ...names) => { for (const n of names) assertRunnable([item('1-1', 'x', o, none)], to(n)); };
   no({ launch: { env: {} } }, 'web', 'safari'); ok({ launch: { env: {} } }, 'desk', 'droid'); no({ browser: {} }, 'safari', 'desk'); ok({ browser: {} }, 'web'); no({ launch: { electronArgs: [] } }, 'packed', 'droid'); no({ launch: { args: [] } }, 'droid');
   no({ instances: { b: {} } }, 'safari', 'droid'); no({ instances: { b: { browser: {} } } }, 'desk'); ok({ instances: { b: {} } }, 'web', 'desk'); ok({ browser: {}, skipOn: ['desk'] }, 'desk');
   const late = [item('1-1', 'x', { browser: {}, attended: true }, none)]; assertRunnable(late, to('desk'), true); assert.throws(() => assertRunnable(late, to('desk')), /browser/);
-  assert.throws(() => assertRunnable([], { ...to('desk'), target: { kind: 'mac-app', path: 'x' } }, true), /headless/); for (const n of ['web', 'droid', 'safari']) assertRunnable([], to(n), true); assert.throws(() => item('1-1', 'x', { instances: { '../x': {} } }, none), /名前/);
+  assert.throws(() => assertRunnable([], { ...to('desk'), target: { kind: { linux: 'linux-app', win32: 'windows-app' }[process.platform] ?? 'mac-app', path: 'x' } }, true), /headless/); for (const n of ['web', 'droid', ...(process.platform === 'darwin' ? ['safari'] : [])]) assertRunnable([], to(n), true); assert.throws(() => item('1-1', 'x', { instances: { '../x': {} } }, none), /名前/);
   assert.throws(() => checkTargets({ ...config, targets: { a: { kind: 'electron', path: 'x.app', electronArgs: ['-r', 'x'] } } }), /electronArgs/); assert.throws(() => checkTargets({ ...config, targets: { a: { kind: 'electron', isolation: 'x' } } }), /isolation/);
 });
 test('失敗しても最後まで進み、結果の数・カテゴリごとの時間・失敗の理由を残す。安全の中止では必ず止まる', async (t) => {
@@ -138,8 +138,8 @@ test('ページを開く前に動かす関数は、短い書き方でも動く�
   assert.throws(() => sourceOf(o.init.bind(null)), { name: 'AbortError' });
 });
 test('起動して分かった名前の場所も、その時の状態と比べて見張る', async (t) => {
-  const dir = await tempDir(t), was = process.env.HOME; process.env.HOME = dir; t.after(() => { process.env.HOME = was; });
-  const at = (n) => path.join(dir, 'Library', 'Application Support', n); for (const n of ['あ', 'い']) { await mkdir(at(n), { recursive: true }); await writeFile(path.join(at(n), 'db'), '1'); }
+  const dir = await tempDir(t), [key, ...at0] = { darwin: ['HOME', 'Library', 'Application Support'], win32: ['APPDATA'] }[process.platform] ?? ['XDG_DATA_HOME'], was = process.env[key]; process.env[key] = dir; t.after(() => { if (was === undefined) delete process.env[key]; else process.env[key] = was; });
+  const at = (n) => path.join(dir, ...at0, n); for (const n of ['あ', 'い']) { await mkdir(at(n), { recursive: true }); await writeFile(path.join(at(n), 'db'), '1'); }
   const u = new UsualData(['あ']); await u.remember(); await writeFile(path.join(at('い'), 'db'), '起動の前'); await u.add(['あ', 'い']); assert.equal(await u.touched(), undefined);
   await writeFile(path.join(at('い'), 'db'), '書き換え!!'); assert.equal(await u.touched(), path.join(at('い'), 'db'));
 });

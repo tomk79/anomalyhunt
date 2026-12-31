@@ -1,8 +1,10 @@
 import { category, item } from '@tomk79/anomalyhunt';
 
-const field = { testId: 'saveAsNameTextField' };
+/** ファイル名の欄。OS ごとに、部品の名前が違う */
+const fields = { macos: { testId: 'saveAsNameTextField' }, linux: { label: 'Name' }, windows: { testId: '1001' } };
 export default category('1', 'OS のダイアログ', [
   item('1-1', '保存先のダイアログで、ファイル名を入れ直せる', async (t) => {
+    const field = fields[t.env.os];
     await t.step('「書き出す」を押し、名前を変えて決める', '画面に、入れ直した名前が出る', async () => {
       await t.tap({ role: 'button', name: '書き出す' });
       await t.see({ role: 'button', name: 'この名前にする' });

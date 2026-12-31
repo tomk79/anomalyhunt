@@ -8,11 +8,11 @@ export default category('2', '部品', [
   item('2-2', '遠くまでスクロールする', async (t) => {
     await t.step('「行 35」までスクロールする', '「行 35」が見える', async () => { await t.scrollTo({ text: '行 35' }); });
   }),
-  item('2-3', 'OS の許可のダイアログに答える', { skipOn: ['mac'] }, async (t) => {
+  item('2-3', 'OS の許可のダイアログに答える', { skipOn: ['mac', 'linux', 'windows'] }, async (t) => {
     await t.step('「許可を求める」を押す', 'OS が、通知を許可するかを尋ねる', async () => { await t.scrollTo('許可を求める'); await t.tap('許可を求める'); await t.see({ role: 'dialog' }); });
     await t.step('許可しない', '「許可の状態: 拒否」に変わる', async () => { await t.tap({ role: 'button', within: { role: 'dialog' }, nth: t.env.target === 'ios' ? 0 : 1 }); /* ボタンの文字は端末の言語で変わるので、並び順で指す */ await t.see({ text: '許可の状態: 拒否' }); });
   }),
-  item('2-4', 'URL で場所を指定して開く', { start: 'ahfixture://notes', skipOn: ['mac'] }, async (t) => {
+  item('2-4', 'URL で場所を指定して開く', { start: 'ahfixture://notes', skipOn: ['mac', 'linux', 'windows'] }, async (t) => {
     await t.step('開いた直後の画面を見る', '「場所: notes」と表示される', async () => { await t.see({ text: '場所: notes' }); });
     await t.step('別の場所を開く', '「場所: about」に変わり、入力の途中は残る', async () => {
       // アプリを開き直していれば、入れかけの文字は消える
@@ -54,7 +54,7 @@ export default category('2', '部品', [
     await t.step('片方だけに追加する', 'もう片方は変わらない', async () => { await t.fill(memo, 'こちら'); await other.fill(memo, 'あちら'); await t.tap('追加'); await t.see({ text: 'こちら' }); await other.notSee({ text: 'こちら' }); await other.seeValue(memo, 'あちら'); });
   }),
   // 利用者に勧めている手順（guide/recipes.md）。Mac のアプリでは、普段のクリップボードを書き換えるので動かさない
-  item('2-13', 'コピーして貼り付ける', { skipOn: ['mac'] }, async (t) => {
+  item('2-13', 'コピーして貼り付ける', { skipOn: ['mac', 'linux', 'windows'] }, async (t) => {
     const memo = { label: 'メモの内容' }, all = t.env.view === 'ios-app' ? 'Select All' : 'Select all';
     await t.step('入れた文字をすべて選んで、コピーする', '「コピー」を押せる', async () => { await t.fill(memo, '貼る文字'); await t.longPress(memo); await t.tap(all); await t.tap('Copy'); });
     await t.step('「追加」を押す', '一覧に増え、欄が空に戻る', async () => { await t.tap('追加'); await t.see({ text: '貼る文字' }); await t.seeValue(memo, ''); });
