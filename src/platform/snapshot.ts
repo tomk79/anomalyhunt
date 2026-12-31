@@ -14,6 +14,11 @@ export function dataRoots(from: OsName = OS, home = os.homedir(), env: NodeJS.Pr
   if (from === 'windows') { const local = env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'); return [env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), local, path.join(path.dirname(local), 'LocalLow')]; }
   return [env.XDG_CONFIG_HOME || path.join(home, '.config'), env.XDG_DATA_HOME || path.join(home, '.local', 'share'), env.XDG_STATE_HOME || path.join(home, '.local', 'state'), env.XDG_CACHE_HOME || path.join(home, '.cache')];
 }
+/** 環境変数からは分からず、OS に尋ねて分かった場所 */
+const told = new Set<string>();
+/** 見張る場所を足します。控えを取る前に呼びます */
+export const watchAlso = (root: string) => { told.add(root); };
+const allRoots = () => [...new Set([...dataRoots(), ...told])];
 /** その名前のアプリが、普段のデータを置きうる場所 */
 export function usualPlaces(names: string[], from: OsName = OS, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const all = [...new Set(from === 'macos' ? names.flatMap((n) => [n, `${n}.plist`, `${n}.binarycookies`, `${n}.savedState`]) : names.flatMap((n) => [n, n.toLowerCase()]))];
@@ -21,9 +26,9 @@ export function usualPlaces(names: string[], from: OsName = OS, home = os.homedi
 }
 /** いま普段のデータがある場所と、置きうる場所。会社名のフォルダの中に、製品名のフォルダを作るアプリもある */
 export async function placesOf(names: string[]): Promise<string[]> {
-  const places = usualPlaces(names); if (OS === 'macos') return places;
+  const places = [...new Set([...usualPlaces(names), ...[...told].flatMap((r) => names.flatMap((n) => [path.join(r, n), path.join(r, n.toLowerCase())]))])]; if (OS === 'macos') return places;
   const own = new Set(names.map((n) => n.toLowerCase()));
-  for (const r of dataRoots()) for (const e of await readdir(r, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !own.has(e.name.toLowerCase()))
+  for (const r of allRoots()) for (const e of await readdir(r, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !own.has(e.name.toLowerCase()))
     for (const n of await readdir(path.join(r, e.name)).catch(() => [])) if (own.has(n.toLowerCase())) places.push(path.join(r, e.name, n));
   return places;
 }
@@ -32,7 +37,7 @@ const SHARED = /^(Mozilla|mesa_shader_cache.*|fontconfig|dconf|ibus|fcitx5?|puls
 /** 見張る名前が合っているとは限らない。起動の後に増えたフォルダは、アプリが普段の場所に作ったものかもしれない */
 async function folders(): Promise<Set<string>> {
   const out = new Set<string>(); if (OS === 'macos') return out;
-  for (const r of dataRoots()) for (const e of await readdir(r, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !SHARED.test(e.name)) out.add(path.join(r, e.name));
+  for (const r of allRoots()) for (const e of await readdir(r, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !SHARED.test(e.name)) out.add(path.join(r, e.name));
   return out;
 }
 /** Windows のアプリが設定を書く、レジストリの中身 */

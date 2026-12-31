@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import time
+from pairs import pair, same
 from wayland import Failure, Sway, crossed
 
 
@@ -118,10 +119,6 @@ def extents(a, kind):
     if r is None or r.x < -100000 or r.y < -100000 or r.width < 0 or r.height < 0:
         return None
     return [r.x, r.y, r.width, r.height]
-
-
-def same(r, q):
-    return abs(r[2] - q[2]) <= 4 and abs(r[3] - q[3]) <= 4
 
 
 class Space:
@@ -867,7 +864,12 @@ class App:
         if x11:
             self.others = [w for w in x11.windows() if w['title'] != OURS]
             mine = {w['xid'] for w in self.others if w['pid'] in self.pids}
-            self.windows = [w for w in self.others if w['pid'] in self.pids or (mine and x11.belongs(w, mine, lambda: portals(self.pids)))]
+            # 保存先のダイアログに、上書きの確認が付くなど、ダイアログにさらにダイアログが付くことがある
+            more = bool(mine)
+            while more:
+                more = {w['xid'] for w in self.others if w['xid'] not in mine and x11.belongs(w, mine, lambda: portals(self.pids))}
+                mine |= more
+            self.windows = [w for w in self.others if w['pid'] in self.pids or w['xid'] in mine]
 
     def gather(self, area):
         """操作パネルの下や画面の外にはみ出したダイアログを、1度だけ、見える範囲に寄せる"""
@@ -890,7 +892,7 @@ class App:
         global unread
         if Atspi is None or AT_ERROR:
             raise Failure(f'読み上げの仕組み（AT-SPI）を使えません（{AT_ERROR}）')
-        foreign = {w['pid']: w for w in self.windows if w['pid'] and w['pid'] not in self.pids}
+        foreign = {w['pid']: {v['title'] for v in self.windows if v['pid'] == w['pid']} for w in self.windows if w['pid'] and w['pid'] not in self.pids}
         found = []
         desk = Atspi.get_desktop(0)
         desk.clear_cache()
@@ -913,21 +915,18 @@ class App:
                 name = attempt(t.get_name, default='')
                 if portal and nick(t) not in ('file-chooser', 'dialog', 'alert'):
                     continue
-                if pid in foreign and foreign[pid]['title'] != name:
+                # 題名のないダイアログ（上書きの確認など）は、部品の側にだけ名前が付く。どのウィンドウのものかは、pair が決める
+                if pid in foreign and name not in foreign[pid] and not ('' in foreign[pid] and nick(t) in ('dialog', 'alert')):
                     continue
-                found.append((pid, j, t, name))
-        used, out = set(), []
-        for pid, j, t, name in found:
-            r = extents(t, Atspi.CoordType.SCREEN) or extents(t, Atspi.CoordType.WINDOW) or [0, 0, 0, 0]
-            free = [(k, w) for k, w in enumerate(self.windows) if k not in used]
-            size = [(k, w) for k, w in free if any(same(r, q) for q in (w['client'], w['rect'], w['frame'])) or (w.get('csd') and all(0 <= r[i] - w['client'][i] <= 120 for i in (2, 3)))]
-            best = next((c for c in size if c[1]['title'] == name and c[1]['pid'] == pid), None) or next((c for c in free if name and c[1]['title'] == name and c[1]['pid'] == pid), None) \
-                or next((c for c in size if c[1]['pid'] == pid), None) or next((c for c in size), None)
-            if best:
-                used.add(best[0])
-            elif self.windows and not has(t, Atspi.StateType.SHOWING):
+                found.append((pid, j, t, name, extents(t, Atspi.CoordType.SCREEN) or extents(t, Atspi.CoordType.WINDOW) or [0, 0, 0, 0]))
+        out = []
+        for (pid, j, t, _, r), k in zip(found, pair([(pid, name, r) for pid, _, _, name, r in found], self.windows, self.pids, not wayland)):
+            if k is False:
                 continue
-            elif wayland and self.windows and pid in self.pids:
+            best = None if k is None else (k, self.windows[k])
+            if not best and self.windows and not has(t, Atspi.StateType.SHOWING):
+                continue
+            if not best and wayland and self.windows and pid in self.pids:
                 # sway は、一覧やメニューをウィンドウとして数えない。いつも、いちばん手前にある
                 base = next((w for w in self.windows if w['focused']), self.windows[0])
                 out.append((-1, [pid, j], t, {**base, 'popup': True, 'rect': [base['client'][0] + r[0], base['client'][1] + r[1], r[2], r[3]]}))
@@ -997,6 +996,28 @@ class App:
         else:
             if wayland:
                 raise Failure('押す場所が、通知など、ほかの面に隠れています')
+
+    def settle(self, path):
+        """道順の先の欄に、カーソルがなければ置く。ダイアログの後ろの画面など、ほかの欄に打たないため"""
+        if not path:
+            return
+        top, way = next((w for _, p, _, w in self.tops() if p == path[:2]), None), self.trail(path)
+        if not way:
+            raise Failure('文字を入れる欄が見つかりません')
+        f = way[-1]
+        for i in range(20):
+            front = top is None or x11.active() in (top['xid'], top['id'])
+            attempt(f.clear_cache)
+            if front and has(f, Atspi.StateType.FOCUSED, attempt(f.get_state_set)):
+                return
+            if i % 5 == 0:
+                if not front:
+                    x11.raise_(top)
+                c = attempt(f.get_component_iface)
+                if c:
+                    attempt(Atspi.Component.grab_focus, c)
+            time.sleep(0.1)
+        raise Failure('文字を入れる欄に、カーソルを置けませんでした')
 
     def focus(self):
         """カーソルのある部品"""
@@ -1136,7 +1157,12 @@ def perform(r):
         app.gather(r['area'])
     if op == 'tree':
         unread = False
-        out = [node(t, p, Space(t, w), r.get('skipWeb', False)) for _, p, t, w in app.tops()]
+        tops = app.tops()
+        out = [node(t, p, Space(t, w), r.get('skipWeb', False)) for _, p, t, w in tops]
+        # 重なったダイアログのうち、押せるのは手前のもの。並び順が分かる画面だけで印を付ける
+        front = next((o for o, (k, *_) in zip(out, tops) if k < 1000 and o['role'] == 'dialog'), None)
+        if front:
+            front['front'] = True
         unread = unread or 'blurred' in memo  # 持ち主の分からないダイアログがある
         if r.get('menus'):
             return out
@@ -1284,6 +1310,8 @@ def perform(r):
         return restoring(wheel)
     if op == 'type':
         app.activate()
+        if r.get('fresh'):  # 続けて打つ間は、入力の候補などで道順が変わるので、打ち始めだけ確かめる
+            app.settle(r.get('path'))
         x11.prepare([char(c) for c in r.get('text', '')])
         for c in r.get('text', ''):
             x11.press(char(c))
@@ -1294,6 +1322,7 @@ def perform(r):
         return x11.press(symbol(r.get('key', '')), r.get('modifiers', []))
     if op == 'clear':
         app.activate()
+        app.settle(r.get('path'))
         x11.press(KEYS['End'], ['Control'])
         x11.press(KEYS['Home'], ['Control', 'Shift'])
         x11.press(KEYS['Backspace'])

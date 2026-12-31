@@ -10,6 +10,8 @@ export interface UiNode {
   enabled: boolean; focused?: boolean; selected?: boolean;
   /** 選択欄の一覧など、ウィンドウとは別に、手前に開いた面。外側の区画には切り取られない */
   floating?: boolean;
+  /** 重なったダイアログのうち、いちばん手前のもの。並び順が分かる OS だけが付ける */
+  front?: boolean;
   value?: string; text?: string; label?: string; placeholder?: string; secret?: boolean;
   /** macOS の操作役が、対象を指し直すための道順 */
   path?: number[];
@@ -106,7 +108,11 @@ export const valueOf = (n: UiNode): string | undefined => {
   return n.value;
 };
 /** 手前で開いているダイアログ。あれば、その外のものは押せない */
-function modal(all: Entry[]): Entry | undefined { return all.filter((e) => e.n.role === 'dialog' && solid(e.n)).at(-1); }
+function modal(all: Entry[]): Entry | undefined {
+  const open = all.filter((e) => e.n.role === 'dialog' && solid(e.n)), front = open.find((e) => e.n.front);
+  // 手前のダイアログが分かるときは、その中のもの（画面の中のダイアログなど）まで。分からなければ、後から出てくるものほど手前とみなす
+  return open.filter((e) => !front || e === front || above(e, (a) => a === front)).at(-1);
+}
 
 /** 縦か横の1方向で、画面の中に収まっているか。画面より大きいものは、真ん中が見えていればよい */
 export const within = (at: number, size: number, from: number, length: number) => size > length ? at + size / 2 >= from && at + size / 2 <= from + length : at >= from - 1 && at + size <= from + length + 1;

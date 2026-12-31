@@ -6,7 +6,7 @@ import { assertExecutable, bareName } from '../platform/bundle.js';
 import { homeEnv } from '../platform/home.js';
 import { AgentHelper, windowsHelper } from '../platform/helper.js';
 import { killGroup, run } from '../platform/os.js';
-import { placesOf, snapshot } from '../platform/snapshot.js';
+import { placesOf, snapshot, watchAlso } from '../platform/snapshot.js';
 import { DesktopAppSurface } from './desktop-app.js';
 
 /** Windows のアプリ（Tauri・WPF・WinForms・Win32 など） */
@@ -21,16 +21,18 @@ export class WindowsAppSurface extends DesktopAppSurface<WindowsAppTarget> {
   }
   /** WebView2 は、読み上げソフトを見つけたときだけ、画面の中身を部品として伝える。始めから伝えさせる */
   protected async surroundings(home: string) { await this.redirected(home); this.runner = await windowsHelper(this.dir); return { ...await homeEnv(home), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `${this.target.env?.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? ''} --force-renderer-accessibility`.trim() }; }
-  private checked = false;
+  private checked = false; private low = '';
+  /** LocalLow は、環境変数に従わないので、環境変数から推し量った場所とは限らない。OS の答える場所を見張る */
+  protected override async survey() { if (this.low) return; const { LocalLow: low } = await this.helper!.call<Record<string, string>>('folders'); if (low) { this.low = low; watchAlso(low); } }
   /** アプリの多くは、保存先を環境変数ではなく OS に尋ねる。差し替えた環境で OS が答える場所を、アプリを起動する前に確かめる */
   private async redirected(home: string) {
     if (this.checked) return; const probe = await AgentHelper.start(this.dir, await homeEnv(home));
     try {
       const told = await probe.call<Record<string, string>>('folders'), inside = (p: string) => !!p && !path.relative(home, p).startsWith('..') && !path.isAbsolute(path.relative(home, p));
       // LocalLow だけは、環境変数に従わない。使うアプリは少ないので、このアプリの普段のデータがなければ進む。新しく書かれたら、見張り（UsualData）が気づく
-      const low = told.LocalLow, own = low && !inside(low) ? [...(await snapshot((await placesOf(this.program.names)).filter((p) => !path.relative(low, p).startsWith('..') && !path.isAbsolute(path.relative(low, p)))) ?? new Map([[low, '']])).keys()][0] : undefined;
+      const { low } = this, kept = !!low && path.relative(low, told.LocalLow || path.sep) === '', own = kept ? [...(await snapshot((await placesOf(this.program.names)).filter((p) => !path.relative(low, p).startsWith('..') && !path.isAbsolute(path.relative(low, p)))) ?? new Map([[low, '']])).keys()][0] : undefined;
       if (own) throw new AbortError(`このアプリは、保存先をテスト専用のものに変えられない場所（LocalLow）を使っているため、起動せずに中止しました。\n理由: 普段のデータがあります（${own}）`, ['テスト用のユーザーや、仮想マシンの Windows で動かせば、普段のデータに触れずに確かめられます'], 'safety');
-      const out = Object.entries(told).filter(([k, p]) => k !== 'LocalLow' && !inside(p));
+      const out = Object.entries(told).filter(([k, p]) => !inside(p) && !(k === 'LocalLow' && kept)); // 見張っていない場所なら、進まない
       if (out.length || !Object.keys(told).length) throw new AbortError(`この Windows では、アプリの保存先をテスト専用のものに変えられないため、起動せずに中止しました。\n理由: ホームフォルダを差し替えても、OS の答える保存先が変わりません（${out.map(([k, p]) => `${k}: ${p || '不明'}`).join('、')}）`, ['ウェブの画面でもあるアプリなら、画面は chrome の実行先で確かめられます'], 'safety');
       this.checked = true;
     } finally { probe.close(); }

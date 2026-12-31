@@ -49,9 +49,11 @@ export abstract class DesktopAppSurface<T extends DesktopTarget = DesktopTarget>
   protected refuse(why: string) { return new AbortError(`アプリが、テスト専用の場所だけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を自分で決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください', ...this.separate], 'safety'); }
   /** 最初の起動の前から、普段のデータが変わっていないか */
   async untouched() { const p = await this.usual?.touched().catch((e) => { throw this.refuse(messageOf(e)); }); if (p) { this.told = true; throw this.refuse(`普段のデータの場所が書き換わりました（${p}）`); } }
+  /** 普段のデータの控えを取る前に、見張る場所を調べます */
+  protected async survey(): Promise<void> {}
   protected async startApp(start: string) {
     if (start !== '/') throw new CheckError(`${this.title}では、start に「/」以外を書けません`);
-    await (this.usual ??= new UsualData(this.program.names)).remember().catch((e) => { throw this.refuse(messageOf(e)); }); this.log = '';
+    await this.survey(); await (this.usual ??= new UsualData(this.program.names)).remember().catch((e) => { throw this.refuse(messageOf(e)); }); this.log = '';
     const home = this.folder.dir;
     const env = Object.fromEntries(Object.entries({ ...this.envFor(this.target.env, process.env), ...await this.surroundings(home) }).filter(([, v]) => v !== undefined));
     this.child = this.run(this.program.exe, this.launchOptions?.args ?? this.target.args ?? [], env);

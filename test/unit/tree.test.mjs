@@ -223,3 +223,12 @@ test('選択欄から手前に開いた一覧の中身は、欄やウィンド�
   const look = (name) => { const [f] = findInTree(roots, { any: name }); return [f.inView, f.offscreen, f.outside]; };
   assert.deepEqual(look('緑'), [true, false, undefined]); assert.deepEqual(look('紫').slice(0, 2), [false, true]);
 });
+test('ダイアログが重なったら、手前のものだけを押せる', () => {
+  y = 0; const box = (name, button, more = {}, ...kids) => ({ ...n('dialog', name, {}, n('button', button), ...kids), rect: [50, 50, 200, 400], ...more }), covered = (r, name) => findInTree(r, { any: name })[0].coveredBy;
+  // 並び順が分かる OS は、手前から順に並べ、手前のものに印を付ける
+  const r = [box('上書きの確認', 'はい', { front: true }), box('保存', '決める'), root(n('button', '追加'), box('画面の中の確認', '続ける'))];
+  assert.equal(covered(r, 'はい'), undefined); for (const k of ['決める', '追加', '続ける']) assert.match(covered(r, k), /上書きの確認/);
+  // 手前のダイアログの中で、さらに開いたもの。印のない OS では、後から出てくるものほど手前
+  const inner = [box('手前', '外', { front: true }, box('中の確認', '内')), box('後ろ', '決める')]; assert.equal(covered(inner, '内'), undefined); assert.match(covered(inner, '外'), /中の確認/);
+  assert.match(covered([box('甲', 'あ'), box('乙', 'い')], 'あ'), /乙/);
+});

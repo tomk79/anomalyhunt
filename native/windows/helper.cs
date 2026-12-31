@@ -531,13 +531,15 @@ static class Tree
     public static List<object> Tops(App app, bool skipWeb, bool complete)
     {
         unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree); apart = new HashSet<int>(app.Windows.Select(w => w.Handle.ToInt32())); popups = app.Windows.Where(w => w.Menu).Select(w => w.Rect).ToList(); fields.Clear();
+        // 重なったダイアログのうち、押せるのは手前のもの。その持ち主は、使えない状態になっている
+        var front = app.Windows.FirstOrDefault(w => w.Dialog && Native.IsWindowEnabled(w.Handle));
         foreach (var w in app.Windows)
         {
             if (!Answers(w.Handle)) { if (!Native.IsWindow(w.Handle)) continue; throw new Failure("アプリが答えません"); }
             AutomationElement e = null;
             // 読んでいる途中で中身が変わると、失敗することがある
             for (var i = 0; e == null && i < 3; i++) try { using (request.Activate()) e = AutomationElement.FromHandle(w.Handle); } catch (Exception) { if (!Native.IsWindow(w.Handle)) break; Thread.Sleep(50); }
-            if (e != null) all.Add(Node(e, new List<object> { w.Handle.ToInt64() }, skipWeb, false, "", w.Dialog, 0)); else if (Native.IsWindow(w.Handle)) unread = true;
+            if (e != null) { var n = Node(e, new List<object> { w.Handle.ToInt64() }, skipWeb, false, "", w.Dialog, 0); if (w == front) n["front"] = true; all.Add(n); } else if (Native.IsWindow(w.Handle)) unread = true;
         }
         // 伏せる値が映っていないかを調べるときは、読み残しがあれば「ない」と答えさせない
         if (unread && complete) throw new Failure("画面を、最後まで読めませんでした"); return all;
@@ -578,11 +580,11 @@ static class Tree
         else throw new Failure("操作を受け付けませんでした");
     }
     /// <summary>道順の先の欄に、カーソルがなければ置く。ほかの部品の中身を、消したり書き換えたりしないため</summary>
-    public static void Focus(App app, object[] path)
+    public static void Focus(App app, object[] path, bool fresh)
     {
         if (path == null) return; var key = string.Join("/", path.Select(Convert.ToInt64));
-        // 続けて打つときは、同じ欄にカーソルがあるままなら、探し直さない
-        try { if (key == typing && typed != null && typed.Current.HasKeyboardFocus) return; } catch (ElementNotAvailableException) { }
+        // 続けて打つときは、同じ欄にカーソルがあるままなら、探し直さない。打ち始め（fresh）は、画面が変わって、同じ道順が別の欄を指すことがあるので、必ず探す
+        try { if (!fresh && key == typing && typed != null && typed.Current.HasKeyboardFocus) return; } catch (ElementNotAvailableException) { }
         AutomationElement e; try { if (!fields.TryGetValue(key, out e) || !app.Pids.Contains(e.Current.ProcessId)) e = null; } catch (ElementNotAvailableException) { e = null; }
         if (e == null) { var way = Trail(app, path); if (way == null) throw new Failure("文字を入れる欄が見つかりません"); e = way.Last(); }
         typing = ""; var type = e.Current.ControlType; if (type != ControlType.Edit && type != ControlType.Document) return;
@@ -734,10 +736,10 @@ static class Program
                     }
                 });
                 return null;
-            case "type": app.Activate(); Tree.Focus(app, Items(r, "path")); Hand.Type(Words(r, "text")); return null;
+            case "type": app.Activate(); Tree.Focus(app, Items(r, "path"), Flag(r, "fresh")); Hand.Type(Words(r, "text")); return null;
             case "key": app.Activate(); Hand.Press(Words(r, "key"), (Items(r, "modifiers") ?? new object[0]).Select(m => m.ToString())); return null;
             case "clear":
-                app.Activate(); Tree.Focus(app, Items(r, "path")); Hand.Press("End", new[] { "Control" }); Hand.Press("Home", new[] { "Control", "Shift" }); Hand.Press("Backspace", new string[0]);
+                app.Activate(); Tree.Focus(app, Items(r, "path"), true); Hand.Press("End", new[] { "Control" }); Hand.Press("Home", new[] { "Control", "Shift" }); Hand.Press("Backspace", new string[0]);
                 // 消し終わる前に、次の入力へ進まない
                 for (var i = 0; i < 50; i++) { Pause(0.02); if (Tree.Emptied()) break; } Pause(0.05); return null;
         }

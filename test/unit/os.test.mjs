@@ -1,22 +1,23 @@
 // OS ごとの違いを、どの OS の上でも確かめます
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { inflateSync } from 'node:zlib';
 import { ElectronSurface } from '../../dist/surfaces/electron.js';
+import { WindowsAppSurface } from '../../dist/surfaces/windows-app.js';
 import { NOTE_AND_RUN } from '../../dist/core/app.js';
 import { defaultViews, runnableTargets, skips, unsupported } from '../../dist/core/targets.js';
 import { commandFor, defaultSdk, toolName } from '../../dist/platform/android.js';
 import { encodePng, parseBmp } from '../../dist/platform/bitmap.js';
 import { appNames, bareName } from '../../dist/platform/bundle.js';
 import { inPixels, nativeArea } from '../../dist/platform/desktop.js';
-import { menuName } from '../../dist/platform/helper.js';
+import { AgentHelper, menuName } from '../../dist/platform/helper.js';
 import { homeEnv, linuxDisplayEnv } from '../../dist/platform/home.js';
 import { killGroup, osOf, THIS_PC } from '../../dist/platform/os.js';
-import { dataRoots, UsualData, usualPlaces } from '../../dist/platform/snapshot.js';
+import { dataRoots, placesOf, UsualData, usualPlaces } from '../../dist/platform/snapshot.js';
 import { assertDrivable } from '../../dist/surfaces/electron.js';
 import { tempDir } from '../helper.mjs';
 
@@ -142,4 +143,34 @@ test('Electron: 時間切れにしたダイアログのボタンとメニュー�
     // 期限の間際に選んだときは、答えが届くまで待つ
     end = undefined; act().then(() => { end = 'できた'; }, (e) => { end = e.message; }); await pass(9); await late(electron); await pass(3); assert.equal(end, 'できた'); assert.deepEqual(chosen.splice(0), after);
   }
+});
+test('Windows の LocalLow は、環境変数から推し量らず、OS の答える場所を見張る', async (t) => {
+  const low = path.join(await tempDir(t), 'LocalLow'), other = path.join(await tempDir(t), 'LocalLow'), home = await tempDir(t); let told = low; const start = AgentHelper.start; t.after(() => { AgentHelper.start = start; });
+  AgentHelper.start = async () => ({ call: async () => ({ Roaming: path.join(home, 'r'), Local: path.join(home, 'l'), LocalLow: told }), close() {} });
+  const s = () => Object.assign(new WindowsAppSurface({ kind: 'windows-app', path: 'x.exe' }, 'x', process.cwd()), { program: { names: ['Memo-unit'] }, helper: { call: async () => ({ LocalLow: low }) } });
+  const a = s(); await a.survey(); assert.ok((await placesOf(['Memo-unit'])).includes(path.join(low, 'Memo-unit'))); await a.redirected(home);
+  const usual = new UsualData(['Memo-unit']); await usual.remember(); await mkdir(path.join(low, 'Memo-unit'), { recursive: true }); assert.match(await usual.touched(), /Memo-unit/, '起動の後に書かれたら気づく');
+  const b = s(); await b.survey(); await assert.rejects(b.redirected(home), (e) => e.kind === 'safety' && /LocalLow/.test(e.message), '普段のデータがあれば、起動しない');
+  // 見張っていない場所や、分からない場所なら、起動しない
+  for (const x of [other, '']) { told = x; await rm(path.join(low, 'Memo-unit'), { recursive: true, force: true }); const c = s(); await c.survey(); await assert.rejects(c.redirected(home), (e) => e.kind === 'safety'); }
+});
+test('OS のダイアログの欄に打つときは、打ち始めだけ、欄を確かめ直させる', async () => {
+  const s = new ElectronSurface({ kind: 'electron', entry: '.' }, 'x', process.cwd(), undefined), calls = []; s.proc = { pid: 1, exitCode: null, signalCode: null }; s.app = {}; s.helper = { call: async (op, a) => { calls.push([op, a.fresh]); } };
+  const field = (value) => ({ node: { path: [1, 2] }, value }); for (const v of ['', '前']) { await s.clearFocused(field(v)); await s.type('あ'); await s.type('い'); }
+  assert.deepEqual(calls, [['type', true], ['type', false], ['clear', undefined], ['type', false], ['type', false]]);
+});
+test('Linux で、同じプロセスが描く、ほかのアプリのダイアログを、テスト中のアプリのものと取り違えない', async (t) => {
+  const pair = (items, windows, placed = true) => { const r = spawnSync('python3', ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import json, pairs; a = json.loads(sys.argv[2]); print(json.dumps(pairs.pair(a["items"], a["windows"], {1}, a["placed"])))', path.join(ROOT, 'native', 'linux'), JSON.stringify({ items, windows, placed })], { encoding: 'utf8' }); if (r.error) return null; assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+  const win = (pid, title, rect, more = {}) => ({ pid, title, client: rect, rect, frame: rect, ...more }), at = [100, 100, 600, 180], away = [900, 700, 600, 180], main = win(1, 'アプリ', [0, 0, 1000, 800]); if (!pair([], [])) return t.skip('Python 3 がありません');
+  // 題名のないもの。ほかのアプリのものが先に並んでいても、位置で決める
+  assert.deepEqual(pair([[9, 'Question', away], [9, 'Question', at], [1, 'アプリ', [0, 0, 1000, 800]]], [win(9, '', at), main]), [false, 0, 1]); assert.deepEqual(pair([[9, 'Question', away]], [win(9, '', at), main]), [false]);
+  assert.deepEqual(pair([[9, 'Question', at], [9, 'Question', at]], [win(9, '', at), main]), [false, false], '1つに決まらない');
+  // 題名まで同じもの。どちらも画面の真ん中に開くと、見分けられない
+  assert.deepEqual(pair([[9, '保存', away], [9, '保存', at]], [win(9, '保存', at), main]), [false, 0]); assert.deepEqual(pair([[9, '保存', away]], [win(9, '保存', at), main]), [false]); assert.deepEqual(pair([[9, '保存', at], [9, '保存', at]], [win(9, '保存', at), main]), [false, false]);
+  // アプリが同じものを2つ開き、部品とウィンドウの並びが違う
+  assert.deepEqual(pair([[9, '保存', away], [9, '保存', at]], [win(9, '保存', at), win(9, '保存', away), main]), [1, 0]);
+  // 影の分だけ大きく伝わるもの（mutter で実際に得た値）と、拡大した画面。倍率で説明できないものは、ほかのアプリのもの
+  assert.deepEqual(pair([[9, 'Question', [638, 499, 627, 199]]], [win(9, '', [648, 509, 607, 179], { csd: true })]), [0]); assert.deepEqual(pair([[9, '保存', [900, 700, 800, 400]], [9, '保存', [50, 50, 300, 90]]], [win(9, '保存', at)]), [false, 0]);
+  // 位置の分からない画面と、ウィンドウを調べられない画面。アプリのものかは、別の方法で確かめてある
+  assert.deepEqual(pair([[9, 'Question', [0, 0, 600, 180]], [9, '保存', [0, 0, 500, 500]]], [win(9, '', at), win(9, '保存', at), main], false), [0, 1]); assert.deepEqual(pair([[9, '保存', at], [1, 'アプリ', at]], [], true), [null, null]);
 });

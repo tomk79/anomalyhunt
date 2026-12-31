@@ -100,7 +100,7 @@ export async function loaded(p: Pick<Page, 'waitForLoadState' | 'evaluate' | 'is
 export class ElectronSurface extends PlaywrightSurface {
   readonly view = 'electron';
   private app?: ElectronApplication; private helper?: Helper; private folder!: TestFolder; private options!: AppStart; private pid = 0;
-  private inDialog = false; private field?: number[]; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page; /** 見える位置に収めたウィンドウ */ private placed?: Page;
+  private inDialog = false; private field?: number[]; /** 欄を決めてから、まだ打っていないか */ private fresh = false; private start = '/'; private launchOptions?: LaunchOptions; private usual?: UsualData; private chosen?: Page; /** 見える位置に収めたウィンドウ */ private placed?: Page;
   /** 終わったアプリの process() は読めないので、起動したときに控えておく */
   private proc?: ChildProcess;
   private kill = () => { this.proc?.kill('SIGKILL'); };
@@ -401,12 +401,12 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** OS のダイアログの入力欄には、画面の中のキー入力は届かない */
   override async clearFocused(found?: Found) {
-    this.inDialog = isNative(found); this.field = this.inDialog ? (found as TreeFound).node.path : undefined; if (!this.inDialog) return super.clearFocused();
-    if (found?.secret || found?.value) await this.helper!.call('clear', { pid: this.pid, path: this.field });
+    this.inDialog = isNative(found); this.field = this.inDialog ? (found as TreeFound).node.path : undefined; this.fresh = true; if (!this.inDialog) return super.clearFocused();
+    if (found?.secret || found?.value) { await this.helper!.call('clear', { pid: this.pid, path: this.field }); this.fresh = false; }
   }
   /** OS のダイアログの欄にカーソルがあるかは、ページからは分からない */
   override async focused() { this.inDialog = (await this.dialogs()).some((d) => d.role === 'dialog'); return this.inDialog ? null : super.focused(); }
-  async type(text: string) { if (this.inDialog) await this.helper!.call('type', { pid: this.pid, text, path: this.field }); else await (await this.page()).keyboard.type(text); }
+  async type(text: string) { if (this.inDialog) { const fresh = this.fresh; this.fresh = false; await this.helper!.call('type', { pid: this.pid, text, path: this.field, fresh }); } else await (await this.page()).keyboard.type(text); }
   async key(key: string, modifiers: string[]) {
     this.live(); this.placed = undefined;
     if (this.adrift) return this.pressInside(key, modifiers);
