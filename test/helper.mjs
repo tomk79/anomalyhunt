@@ -1,4 +1,5 @@
 import { createServer } from 'node:net';
+import { rmSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,8 @@ import { Session } from '../dist/session.js';
 export const SAMPLE = path.join(import.meta.dirname, '..', 'sample');
 export async function tempDir(t) {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'anomalyhunt-test-')));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  // Windows では、中で動いているプログラムがあると消せない。ここで失敗すると、残りの片付けが動かないので、終わるときにもう一度消す
+  t.after(() => rm(dir, { recursive: true, force: true }).catch(() => { process.once('exit', () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* 一時フォルダなので、残ってもよい */ } }); }));
   return dir;
 }
 /** パネルの代わり。状態の履歴と、枠の位置を残します。 */

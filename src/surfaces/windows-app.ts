@@ -27,7 +27,10 @@ export class WindowsAppSurface extends DesktopAppSurface<WindowsAppTarget> {
     if (this.checked) return; const probe = await AgentHelper.start(this.dir, await homeEnv(home));
     try {
       const told = await probe.call<Record<string, string>>('folders'), inside = (p: string) => !!p && !path.relative(home, p).startsWith('..') && !path.isAbsolute(path.relative(home, p));
-      const out = Object.entries(told).filter(([, p]) => !inside(p));
+      // LocalLow だけは、環境変数に従わない。使うアプリは少ないので、このアプリの普段のデータがなければ進む。新しく書かれたら、見張り（UsualData）が気づく
+      const low = told.LocalLow, own = low && !inside(low) ? [...(await snapshot((await placesOf(this.program.names)).filter((p) => !path.relative(low, p).startsWith('..') && !path.isAbsolute(path.relative(low, p)))) ?? new Map([[low, '']])).keys()][0] : undefined;
+      if (own) throw new AbortError(`このアプリは、保存先をテスト専用のものに変えられない場所（LocalLow）を使っているため、起動せずに中止しました。\n理由: 普段のデータがあります（${own}）`, ['テスト用のユーザーや、仮想マシンの Windows で動かせば、普段のデータに触れずに確かめられます'], 'safety');
+      const out = Object.entries(told).filter(([k, p]) => k !== 'LocalLow' && !inside(p));
       if (out.length || !Object.keys(told).length) throw new AbortError(`この Windows では、アプリの保存先をテスト専用のものに変えられないため、起動せずに中止しました。\n理由: ホームフォルダを差し替えても、OS の答える保存先が変わりません（${out.map(([k, p]) => `${k}: ${p || '不明'}`).join('、')}）`, ['ウェブの画面でもあるアプリなら、画面は chrome の実行先で確かめられます'], 'safety');
       this.checked = true;
     } finally { probe.close(); }

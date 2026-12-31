@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -57,6 +58,8 @@ export async function checkInPageFrame(surface, owner, titlePart) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`;
   try {
     await surface.preflight(); await surface.launch({ url, area: { x: 0, y: 30, width: 1500, height: 1000 } }); await surface.open(url); await new Promise((r) => setTimeout(r, 800));
+    // 並べて表示する画面では、浮かせないと、撮影のために動かせない
+    const tiled = (await listWindows()).find((x) => x.title.includes(titlePart)); if (process.env.SWAYSOCK && tiled) { spawnSync('swaymsg', [`[con_id=${tiled.id}] floating enable, resize set 1200 px 800 px, move absolute position 100 100`]); await new Promise((r) => setTimeout(r, 800)); }
     const [f] = await surface.find({ testId: 'marker' }); assert.equal(await surface.toScreen(f.rect), null, '画面の座標が分かるなら、checkFrame で確かめる');
     const w = (await listWindows()).find((x) => x.title.includes(titlePart)); assert.ok(w, `${owner} のウィンドウが見つかりません`);
     /** 目印のすぐ外側の、左右上下の色。枠の線は、対象の 6px 外にある */

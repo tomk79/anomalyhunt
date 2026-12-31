@@ -467,6 +467,9 @@ static class Tree
     }
     /// <summary>別に読むウィンドウ。持ち主のあるダイアログは、持ち主の中にも出てくるので、二重に数えない</summary>
     static HashSet<int> apart = new HashSet<int>();
+    /// <summary>最後に読んだときの、文字を打てる欄。打ち始めると候補の一覧が出るなど、道順は変わるので、部品そのものを覚えておく</summary>
+    static readonly Dictionary<string, AutomationElement> fields = new Dictionary<string, AutomationElement>();
+    static string typing = ""; static AutomationElement typed;
     static Args Node(AutomationElement e, List<object> path, bool skipWeb, bool web, string parent, bool dialog, int depth)
     {
         var type = Read<ControlType>(e, AutomationElement.ControlTypeProperty, null); var id = type == null ? 0 : type.Id; var top = path.Count == 1;
@@ -495,7 +498,8 @@ static class Tree
             if (apart.Contains(Read(kids[i], AutomationElement.NativeWindowHandleProperty, 0))) continue;
             // 閉じた一覧の中身は、見えていないので読まない。文字を打てる欄だけは読む
             if (role == "combobox" && Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null) != ControlType.Edit) continue;
-            children.Add(Node(kids[i], new List<object>(path) { i }, skipWeb, web, role != "" ? role : parent == "menubar" ? parent : "", false, depth + 1));
+            var here = new List<object>(path) { i }; var what = Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null); if (what == ControlType.Edit || what == ControlType.Document) fields[string.Join("/", here)] = kids[i];
+            children.Add(Node(kids[i], here, skipWeb, web, role != "" ? role : parent == "menubar" ? parent : "", false, depth + 1));
         }
         o["children"] = children; o["name"] = name; return o;
     }
@@ -517,7 +521,7 @@ static class Tree
     }
     public static List<object> Tops(App app, bool skipWeb, bool complete)
     {
-        unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree); apart = new HashSet<int>(app.Windows.Select(w => w.Handle.ToInt32()));
+        unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree); apart = new HashSet<int>(app.Windows.Select(w => w.Handle.ToInt32())); fields.Clear();
         foreach (var w in app.Windows)
         {
             if (!Answers(w.Handle)) { if (!Native.IsWindow(w.Handle)) continue; throw new Failure("アプリが答えません"); }
@@ -567,9 +571,14 @@ static class Tree
     /// <summary>道順の先の欄に、カーソルがなければ置く。ほかの部品の中身を、消したり書き換えたりしないため</summary>
     public static void Focus(App app, object[] path)
     {
-        if (path == null) return; var way = Trail(app, path); if (way == null) throw new Failure("文字を入れる欄が見つかりません");
-        var e = way.Last(); var type = e.Current.ControlType; if (type != ControlType.Edit && type != ControlType.Document) return;
+        if (path == null) return; var key = string.Join("/", path.Select(Convert.ToInt64));
+        // 続けて打つときは、同じ欄にカーソルがあるままなら、探し直さない
+        try { if (key == typing && typed != null && typed.Current.HasKeyboardFocus) return; } catch (ElementNotAvailableException) { }
+        AutomationElement e; try { if (!fields.TryGetValue(key, out e) || !app.Pids.Contains(e.Current.ProcessId)) e = null; } catch (ElementNotAvailableException) { e = null; }
+        if (e == null) { var way = Trail(app, path); if (way == null) throw new Failure("文字を入れる欄が見つかりません"); e = way.Last(); }
+        typing = ""; var type = e.Current.ControlType; if (type != ControlType.Edit && type != ControlType.Document) return;
         for (var i = 0; !e.Current.HasKeyboardFocus; i++) { if (i >= 10) throw new Failure("文字を入れる欄に、カーソルを置けませんでした"); if (i % 5 == 0) e.SetFocus(); Thread.Sleep(50); }
+        typing = key; typed = e;
     }
     /// <summary>カーソルのある欄が、空になったか</summary>
     public static bool Emptied()
