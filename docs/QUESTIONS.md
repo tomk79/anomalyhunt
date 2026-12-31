@@ -135,6 +135,9 @@
 ### 入力した文字が、xcodebuild の記録に残る
 - 出力に `Type '…'` の形で、そのまま書かれる。伏せる値も残るので、記録は終了時と次の開始時に消している。
 
+### Windows で、二度押しの後の払う操作が効かなかった
+- Windows の Chromium（WebView2）では、二度押しで、文字のない四角も、隣の改行と一緒に選ばれる。そこから払うと、選んだもののドラッグ＆ドロップになり、ページに `mouseup` が届かない。人が操作しても同じになる。テスト用の画面に `user-select: none` を付けて解決した。
+
 ### 目印の色がツールバーにも付いた
 - iOS の Safari は、`position: fixed` の要素の色でツールバーを染める。`absolute` にして解決した。
 
@@ -142,11 +145,10 @@
 
 - [recipes.md](../guide/recipes.md) のうち、macOS のアプリへの貼り付け、別の機種でのシミュレーターの作り直し、仮想マシンでの `mac-app` の実行
 - iOS の App Group の中のファイルを読むこと
-- **Windows での動作のすべて。** 操作役とテスト用のアプリが、C# 5 としてコンパイルできることだけを、Docker の .NET SDK で確かめた（`test/windows/check.sh`）。実機で `test/native/pc.test.mjs` を動かすまで、動くとは言えない。
-  とくに、環境変数 `USERPROFILE` などを差し替えたときに、OS の `SHGetKnownFolderPath` の答えも変わるか。変わらなければ、`windows-app` は、安全のため必ず起動の前に中止する
+- Windows 10・11 での動作、拡大した表示、日本語の入力方式を入れた環境。確かめたのは、GitHub Actions の Windows Server（1920x1080、拡大なし）だけ。
+  そこでは、環境変数 `USERPROFILE` などを差し替えると、`SHGetKnownFolderPath` の答えも、`LocalLow` を除いて変わった
 - Linux は、Docker の中の Ubuntu 24.04（arm64）で、openbox・sway・weston・mutter を使って確かめた。本物のデスクトップ（GNOME・KDE の普段の画面）、ほかの配布元、x64、拡大した表示では確かめていない
 - Windows と Linux の上での、Android のアプリ
-- GitHub Actions の設定（`.github/workflows/test.yml`）。まだ一度も動かしていない
 - 28 のような古い `electron` での操作パネル。確かめたのは 44 だけ
 - Retina、複数の画面
 - 専用のシミュレーターとエミュレーターの、横向きと、iPad・タブレットの大きさ

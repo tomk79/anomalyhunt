@@ -9,7 +9,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
   }
 }
 let page = """
-<!doctype html><html lang="ja"><meta charset="utf-8"><style>body{font:16px sans-serif;margin:24px}li{margin:8px 0}</style><h1>メモ帳</h1><p>場所: ホーム</p><div id="g" role="img" aria-label="緑の四角" style="width:160px;height:80px;background:#090"></div><p id="mv">動き: なし</p>
+<!doctype html><html lang="ja"><meta charset="utf-8"><style>body{font:16px sans-serif;margin:24px}li{margin:8px 0}</style><h1>メモ帳</h1><p>場所: ホーム</p><div id="g" role="img" aria-label="緑の四角" style="width:160px;height:80px;background:#090;-webkit-user-select:none;user-select:none"></div><p id="mv">動き: なし</p>
 <label>メモの内容 <input id="i" placeholder="メモの内容"></label> <button id="b">追加</button><ul id="l"></ul><p id="c"></p>
 <label><input type="checkbox" id="n">知らせる</label><p id="nt">知らせません</p><select id="color" aria-label="色"><option>青<option>赤<option>緑</select><p id="ct">いまの色: 青</p><p id="pc">暗証は 0 文字</p><label>暗証 <input type="password" id="pin"></label><p id="sc">選んだ札: 0</p><div id="cards" style="overflow-x:auto;white-space:nowrap;width:400px"></div><p id="lc"></p><label>長い文 <textarea id="lo" rows="3"></textarea></label><div id="rows"></div>
 <script>const $=(x)=>document.getElementById(x);const read=()=>JSON.parse(localStorage.notes??'["本を返す","電球を買う"]');const save=(n)=>{localStorage.notes=JSON.stringify(n);show()};

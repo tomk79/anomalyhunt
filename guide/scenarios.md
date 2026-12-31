@@ -140,7 +140,7 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 | `t.scrollTo(対象)` | 見えるところまでスクロールする |
 | `t.restart()` | アプリを終了して開き直す。保存したデータは残る。ウェブでは、項目の始めのページを開き直す |
 | `t.longPress(対象, 秒)` `t.drag(どこから, どこへ)` | 長押し、ドラッグ。ドラッグの2つの対象は、同時に画面に収まる必要がある |
-| `t.swipe(対象, 'left', 長さ)` | 対象の上から払う。向きは `up`・`down`・`left`・`right` |
+| `t.swipe(対象, 'left', 長さ)` | 対象の上から払う。向きは `up`・`down`・`left`・`right`。PC では、対象の文字が選ばれていると、払う代わりにドラッグ＆ドロップになる（人が操作しても同じ。Windows では、二度押しの後に起きやすい） |
 | `t.draw(対象, [[0.1, 0.9], [0.5, 0.1]])` | 対象の中に、押したまま線を描く。点は、左上を `[0, 0]`、右下を `[1, 1]` とする割合 |
 | `t.key('ControlOrMeta+S')` | キーを押す。`ControlOrMeta` は、macOS では Command、ほかの OS では Ctrl。`Shift+F5` のようなファンクションキーも使える。iOS の Safari では使えない。iOS のアプリは `Enter` だけ、Android は `Enter`・`Tab`・`Escape`・`Backspace`・`Space` だけ |
 | `t.menu('ファイル', '保存')` | メニューバーから選ぶ。`electron` と `mac-app`・`windows-app`・`linux-app` だけ。名前には、`(&F)` のような印や、割り当てたキーを書かない。Electron では、選んだことがアプリに届くまで待ち、届かなければ失敗にする（コピーなど、OS が処理する項目は確かめられない）。macOS では、ソースから起動した Electron の、アプリ名のメニューも `'Electron'` になる |

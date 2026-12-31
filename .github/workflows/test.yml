@@ -44,16 +44,3 @@ jobs:
       - run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/windows/guard.test.mjs
       - if: always()
         run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
-  # 一時的な調査用。失敗しているものだけを、先に確かめる
-  look:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci && npm run build
-      - { shell: pwsh, run: Set-DisplayResolution -Width 1920 -Height 1080 -Force }
-      - { shell: bash, run: 'mkdir -p look; node --test --test-reporter=spec --test-timeout=300000 --test-name-pattern="モバイルと同じシナリオ" test/native/pc.test.mjs 2>&1 | tee look/pc.txt' }
-      - { if: always(), shell: bash, timeout-minutes: 5, run: 'node test/windows/look.mjs 2>&1 | tee look/look.txt' }
-      - { if: always(), uses: actions/upload-artifact@v4, with: { name: look, path: look, retention-days: 3 } }

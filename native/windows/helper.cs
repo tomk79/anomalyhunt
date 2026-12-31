@@ -717,8 +717,7 @@ static class Program
                 app.Check(fast ? new[] { points[0] } : points.ToArray());
                 Restoring(delegate
                 {
-                    // 押したことがアプリに届く前にウィンドウの外へ出ると、離したことが届かない
-                    Hand.Move(points[0][0], points[0][1]); Pause(0.04); Hand.Button(false, true); Pause(fast ? 0.05 : 0.1);
+                    Hand.Move(points[0][0], points[0][1]); Hand.Button(false, true); if (!fast) Pause(0.1);
                     try { for (var i = 1; i < points.Count; i++) Hand.Glide(points[i - 1], points[i], drag ? 30 : 12, fast ? 8 : 14); if (drag) Pause(0.15); } finally { Hand.Button(false, false); }
                 });
                 return null;

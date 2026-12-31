@@ -9,7 +9,7 @@
   - 実行先に `windows-app` と `linux-app` を追加。普段のデータの名前が実行ファイルと違うときは、`identifier` に書く
   - 設定にある、別の OS 用の実行先は、選べるものから外す
   - `t.env.os` と、`skipOn` に書ける `macos`・`windows`・`linux` を追加
-  - Windows は、まだ実機で確かめていない（操作役をコンパイルできることだけを確かめた）
+  - Windows は、GitHub Actions の Windows Server で、Chrome・Electron・その OS のアプリを動かして確かめた。Windows 10・11 と、Android のアプリは、まだ確かめていない
 
 ### 起動と条件
 - Electron に、`electronArgs`（アプリの場所より前に置く引数）と、`isolation: 'home'`（ホームフォルダごと分ける）を追加

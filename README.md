@@ -27,7 +27,7 @@ macOS・Windows・Linux と、Node.js 22.18 以上。動かすアプリの種類
 
 - iOS は、macOS の上だけで動きます。シミュレーターが macOS にしかないためです。
 - Linux は、X11 と Wayland のどちらの画面でも動きます。Wayland では、XWayland（GNOME・KDE・sway などに普通は入っています）を使います。ないときに変わることは、[実行先の選び方](guide/targets.md#linux-の画面)にあります。
-- Windows の操作役は、まだ実機で確かめていません（コンパイルできることだけを確かめています）。
+- Windows では、GitHub Actions の Windows Server で、Chrome・Electron・`windows-app` を動かして確かめています。Windows 10・11 と、Android のアプリは、まだ確かめていません。
 - 実機（手元の iPhone や Android 端末）には対応していません。
 
 選び方と設定は、[実行先の選び方](guide/targets.md)にあります（`npx anomalyhunt guide targets` でも読めます）。
