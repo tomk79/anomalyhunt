@@ -171,7 +171,8 @@ export class Session {
     catch (e) { this.changed({ notice: [messageOf(e), ...(e instanceof AbortError ? e.hints : [])].join('\n') }); }
   }
   private async dispatch(c: Command, pressed: number) {
-    if (this.state.notice) this.changed({ notice: undefined });
+    // メモは自動で保存されるので、読んでいるお知らせを消さない
+    if (this.state.notice && c.type !== 'saveMemo') this.changed({ notice: undefined });
     switch (c.type) {
       case 'start': await this.keepMemo(c.memo); return this.restart(c.selectors, c.options, pressed);
       case 'pause': return this.gate.pause();
@@ -525,14 +526,14 @@ export class Session {
     const { screenshotUrl: _u, saved: _s, ...record } = r; return record;
   }
   private async saveMemo(memo: string) {
-    const before = this.record();
+    const before = this.record(), failed = this.torn === before.dir;
     // 開いて閉じただけで、人が直した report.md を作り直さない
-    if (memo !== before.memo || this.torn === before.dir) {
+    if (memo !== before.memo || failed) {
       this.torn = before.dir;
       try { await saveRecord(this.project.dir, { ...before, memo }); this.torn = undefined; }
       catch (e) { throw new AbortError(`メモを保存できませんでした: ${messageOf(e)}`, ['書いた文字は、まだメモの欄にあります。必要なら控えてください']); }
     }
-    this.changed({ record: { ...this.state.record!, memo, saved: true } });
+    this.changed({ record: { ...this.state.record!, memo, saved: true }, ...(failed ? { notice: undefined } : {}) }); // 直ったら、保存できなかったという知らせを消す
   }
   /** 記録を閉じて進む前に、書きかけのメモを残します。残せなければ、例外で止めて進めません */
   private async keepMemo(memo?: string) { if (memo !== undefined && this.state.record) await this.saveMemo(memo); }

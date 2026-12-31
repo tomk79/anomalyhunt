@@ -17,7 +17,7 @@ dl{display:grid;gap:2px}dt{font-size:12px;color:var(--sub)}dd{font-size:18px;lin
 #detail,#recordInfo,#saved{font-size:12px;color:var(--sub);min-height:1.6em;overflow-wrap:anywhere}
 button,select,input,textarea{font:inherit;color:inherit;border:1px solid #8d8c86;border-radius:6px;background:#fff;padding:7px 10px}
 button{white-space:nowrap;cursor:pointer;font-weight:600;min-height:36px}button:hover:not(:disabled){background:#efeee8}button:disabled{opacity:.4;cursor:default}
-button.primary,button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}button.primary:hover:not(:disabled){background:#3a3a38}
+button.primary,button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}button.primary:hover:not(:disabled),button[aria-pressed=true]:hover:not(:disabled){background:#3a3a38}
 :focus-visible{outline:3px solid #1a5fd0;outline-offset:2px}.scroll :focus-visible,.scroll:focus-visible,#sheetNotice:focus-visible{outline-offset:-3px}
 .row{display:flex;gap:8px;flex:none}.row>*{flex:1 1 auto}.speeds>*,.row>.primary,#recording>*{flex-basis:0}.speeds button{padding:4px}
 /* 幅は文字の長さで変えない。「再生」と「一時停止」が入れ替わっても、コマ送りの位置を動かさないため */
@@ -29,6 +29,11 @@ button.primary,button[aria-pressed=true]{background:var(--ink);border-color:var(
 #problem{border:2px solid var(--red);border-radius:6px;padding:12px;display:grid;gap:8px;background:#fff;white-space:pre-line;overflow-wrap:anywhere}#problem h2{color:var(--red)}#problem ul:empty{display:none}
 .notice{border:1px solid var(--line);background:#fff;border-radius:6px;padding:10px;white-space:pre-line;overflow-wrap:anywhere;user-select:text}#sheetNotice{flex:none;max-height:30%;overflow-y:auto;background:var(--bg)}
 dialog{color:inherit;border:2px solid var(--ink);border-radius:8px;padding:12px;background:#fff;width:calc(100% - 24px);max-width:none;max-height:calc(100% - 24px)}dialog[open]{display:flex;flex-direction:column;gap:10px}dialog:focus-visible{outline:none}dialog::backdrop{background:#0008}
+/* 右上のボタン。お知らせが出ても位置を動かさないように、モーダルの角に置き、見出しとお知らせのほうを空ける */
+.corner{position:absolute;top:8px;right:8px;display:flex;gap:4px}.corner>button{display:grid;place-items:center;width:32px;min-height:32px;padding:0;border-color:transparent;background:none}.corner .icon{width:18px;height:18px}
+dialog:has(.corner) h2{line-height:28px;padding-right:32px}#sheetNotice{margin-right:32px}#record h2,#sheet:has(#record:not([hidden])) #sheetNotice{padding-right:0;margin-right:68px}
+/* 開いたメニューはウィンドウを基準に置かれる。記録のモーダルはいつも同じ大きさなので、「その他の操作」のすぐ下になる */
+#recordMenu{inset:58px 58px auto auto;margin:0;padding:4px;border:1px solid var(--line);border-radius:6px;background:#fff;box-shadow:0 4px 16px #0003}#recordMenu button{border-color:transparent;color:var(--red);text-align:left}#recordMenu button:hover:not(:disabled){background:#fdf0ef}
 /* 記録のモーダルは、いつも同じ大きさにして、下のボタンの位置を動かさない */
 #sheet{height:calc(100% - 24px)}#sheet>section{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}#sheet section>.scroll{flex:1;display:flex;flex-direction:column;gap:10px}#sheet section>.scroll>*{flex:none}
 #shot{max-width:100%;max-height:220px;border:1px solid var(--line);align-self:center}
@@ -38,4 +43,4 @@ label{display:grid;gap:4px;font-size:12px;color:var(--sub)}label>*{color:var(--i
 #options{display:grid;gap:10px}
 .cat{display:grid;gap:2px;margin-bottom:10px}.pick{white-space:normal;display:flex;gap:8px;width:100%;text-align:left;border-color:transparent;background:none;font-weight:400;min-height:32px;padding:4px 8px}
 .pick.head{font-weight:700;border-color:var(--line);background:#fff}.pick i{font-style:normal;margin-left:auto;white-space:nowrap;font-size:12px}.pick span:first-child{min-width:2.4em;font-variant-numeric:tabular-nums}
-.pick[aria-current=true]{background:var(--yellow)}.failed i{color:var(--red);font-weight:700}
+.pick[aria-current=true]{background:var(--yellow)}.pick[aria-current=true]:hover:not(:disabled){background:#f0c800}.failed i{color:var(--red);font-weight:700}

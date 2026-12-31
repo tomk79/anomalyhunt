@@ -6,18 +6,22 @@ const RESULT = { passed: '○ 済み', failed: '× 失敗', skipped: '－ 対象
 const when = (at) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
 let state, picked, shownStatus, followed, recordDir, draftKey, recordsKey, removingId, askingKey;
 
+/** メモは、打つ手が止まったら自動で保存する。メモを添える命令を送るときは、その命令が保存するので、待っている分を取り消す */
+let saving;
+const memoNow = () => { clearTimeout(saving); saving = undefined; return { memo: $('memo').value }; };
+const saveNow = () => { if (saving !== undefined) cmd('saveMemo', memoNow()); };
+$('memo').addEventListener('input', () => { clearTimeout(saving); saving = setTimeout(saveNow, 600); });
 /** 記録を閉じて進む命令に添える、書きかけのメモ */
-const unsaved = () => state.record ? { memo: $('memo').value } : {};
+const unsaved = () => state.record ? memoNow() : {};
 document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => cmd(b.dataset.cmd, b.closest('#failButtons') ? unsaved() : {})));
 document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => cmd('speed', { speed: Number(b.dataset.speed) })));
 /** 音楽プレイヤーと同じく、1つのボタンで始める・一時停止・続きから再生を切り替える */
 const playing = (s) => s.phase === 'running' || s.phase === 'preparing';
 $('play').addEventListener('click', () => !playing(state) ? start(['all']) : cmd(state.mode === 'pause' ? 'resume' : 'pause'));
-$('save').addEventListener('click', () => cmd('saveMemo', { memo: $('memo').value }));
-$('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', memo: $('memo').value }));
-$('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', memo: $('memo').value }));
-document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', { memo: $('memo').value }));
-$('removeRecord').addEventListener('click', () => cmd('askRemove', { id: state.record.dir.split('/').pop() }));
+$('toIssue').addEventListener('click', () => cmd('draft', { kind: 'issue', ...memoNow() }));
+$('toAgent').addEventListener('click', () => cmd('draft', { kind: 'agent', ...memoNow() }));
+document.querySelector('[data-close]').addEventListener('click', () => cmd('closeRecord', memoNow()));
+$('removeRecord').addEventListener('click', () => { $('recordMenu').hidePopover(); saveNow(); cmd('askRemove', { id: state.record.dir.split('/').pop() }); });
 $('remove').addEventListener('click', () => { $('remove').disabled = true; }); // 二度押しで、済んだ削除を失敗に見せない
 for (const [id, yes] of [['answerYes', true], ['answerNo', false]]) $(id).addEventListener('click', () => { $('answerYes').disabled = $('answerNo').disabled = true; cmd('answer', { id: state.asking.id, yes }); }); // 二度押しで、次の質問に答えない
 $('send').addEventListener('click', () => { $('send').disabled = true; cmd('send', { title: $('draftTitle').value, body: $('draftBody').value }); });
@@ -45,7 +49,7 @@ $('openSettings').addEventListener('click', () => {
   $('options').replaceChildren(...fields(state, picked).map((f) => el('label', {}, f.label, Object.assign(el('select', { id: f.id }, ...f.list.map((o) => el('option', { value: o.value, textContent: o.label }))), { value: f.value }))));
   toggle($('settings'), true);
 });
-$('cancelSettings').addEventListener('click', () => toggle($('settings'), false));
+for (const id of ['cancelSettings', 'closeSettings']) $(id).addEventListener('click', () => toggle($('settings'), false));
 $('applySettings').addEventListener('click', () => {
   const o = { services: {} };
   if (state.choices.target.length) o.target = $('opt-target').value; else { o.app = $('opt-app').value; o.view = $('opt-view').value; }
@@ -55,7 +59,8 @@ $('applySettings').addEventListener('click', () => {
 /** 開くか閉じるかは状態で決まるので、ブラウザに勝手に閉じさせず、いちばん手前のモーダルの閉じるボタンを押したことにする。ボタンに印のない画面（下書きと質問）は、誤って失わないように閉じない */
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.isComposing) return; // 変換の取り消しでは閉じない
-  e.preventDefault(); [...opened.at(-1)?.querySelectorAll('[data-esc]') ?? []].find((b) => b.checkVisibility())?.click();
+  e.preventDefault(); if ($('recordMenu').matches(':popover-open')) return $('recordMenu').hidePopover();
+  [...opened.at(-1)?.querySelectorAll('[data-esc]') ?? []].find((b) => b.checkVisibility())?.click();
 });
 /**
  * プレイリストのように、押した行から最後まで動かします。押した項目は manual でも動かし、後に続く manual は飛ばします。
@@ -69,12 +74,12 @@ function fromHere(catalog, id) {
   const ids = items.filter((i) => !i.manual || named.includes(i)).map((i) => i.id);
   return ids.length ? ids : [id];
 }
-function buildCatalog(s) {
+function buildCatalog(s, now) {
   const row = (id, title, cls, result, current, manual) => {
     const b = el('button', { className: `pick ${cls} ${result ?? ''}`, title: `${id} から最後まで実行する` }, el('span', { textContent: id }), el('span', { textContent: title }), el('i', { textContent: RESULT[result] ?? (manual ? '個別に実行' : '') }));
     b.dataset.pick = id; if (current) b.setAttribute('aria-current', 'true'); b.addEventListener('click', () => start(fromHere(state.catalog, id))); return b;
   };
-  $('catalog').replaceChildren(...s.catalog.map((c) => el('div', { className: 'cat' }, row(c.id, c.title, 'head'), ...c.items.map((i) => row(i.id, i.title, '', i.result, s.current?.id === i.id, i.manual)))));
+  $('catalog').replaceChildren(...s.catalog.map((c) => el('div', { className: 'cat' }, row(c.id, c.title, 'head'), ...c.items.map((i) => row(i.id, i.title, '', i.result, now === i.id, i.manual)))));
 }
 function buildRecords(list) {
   $('noRecords').hidden = list.length > 0;
@@ -88,7 +93,8 @@ function buildRecords(list) {
 }
 let lastCatalog = '';
 api.onState((s) => {
-  state = s; picked ??= s.options; const c = s.current; const active = playing(s);
+  state = s; picked ??= s.options; const active = playing(s);
+  const c = s.phase === 'finished' ? undefined : s.current; // 終わったら、最後の項目を「いま」として見せない
   document.body.dataset.phase = s.phase; document.body.dataset.mode = s.mode;
   $('itemId').textContent = c?.id ?? '－'; $('itemTitle').textContent = $('itemTitle').title = c?.title ?? s.project;
   $('progress').textContent = c ? `${s.progress.index} / ${s.progress.total} 項目` : '異変探しテスト';
@@ -101,7 +107,7 @@ api.onState((s) => {
     text.textContent = done.none ? `${done.notes.length ? '下の理由と、' : ''}項番と実行先が合っているかを確かめてください。` : 'これで終わりです。このウィンドウは閉じてかまいません。「再生」か下の一覧から、続けて始めることもできます。';
     notes.replaceChildren(...done.notes.map((n) => el('li', { textContent: `${n.id}（${n.result === 'failed' ? '失敗' : '対象外'}）: ${n.message}` }))); notes.hidden = !done.notes.length;
   }
-  $('step-info').hidden = !c?.operation; $('byHand').hidden = !(c?.byHand && active); $('opTitle').textContent = s.phase === 'finished' ? '最後の操作' : c?.byHand ? 'お願いする操作' : 'いまの操作';
+  $('step-info').hidden = !c?.operation; $('byHand').hidden = !(c?.byHand && active); $('opTitle').textContent = c?.byHand ? 'お願いする操作' : 'いまの操作';
   $('problem').hidden = !s.problem; $('failButtons').hidden = !s.problem || s.phase !== 'failed';
   if (s.problem) { const [h, p, u] = $('problem').children; h.textContent = s.problem.title; p.textContent = s.problem.message; u.replaceChildren(...s.problem.hints.filter(Boolean).map((t) => el('li', { textContent: t }))); }
   toggle($('sheet'), !!(s.records || s.record || s.removing || s.draft)); toggle($('asking'), !!s.asking);
@@ -117,7 +123,7 @@ api.onState((s) => {
   $('play').title = pausable ? 'いまの操作の後で止める' : active ? '止めたところから続ける' : '全件を始める';
   // 答える前に止めると、作った後も止まったままになる。失敗で止まっている間は、「やり直す」「次へ」で進める
   $('play').disabled = !!s.asking || s.phase === 'failed'; $('step').disabled = !active || !!s.asking;
-  $('anomaly').disabled = !c || !!s.record || s.phase === 'aborted' || !!s.asking;
+  $('anomaly').disabled = !s.current || /* 最後の画面は残っているので、終わった後も、その項目の異変として残せる */ !!s.record || s.phase === 'aborted' || !!s.asking;
   document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === s.speed)));
 
   $('records').hidden = !s.records || !!(s.record || s.draft || s.removing);
@@ -127,11 +133,12 @@ api.onState((s) => {
   // 誤って Enter で消さないように、「やめる」から始める
   if (removingId !== s.removing?.id) { removingId = s.removing?.id; $('remove').disabled = false; if (removingId) $('cancelRemove').focus(); }
   $('record').hidden = !s.record || !!(s.draft || s.removing);
+  if ($('record').hidden && $('recordMenu').matches(':popover-open')) $('recordMenu').hidePopover();
   if (s.record) {
     if (recordDir !== s.record.dir) { recordDir = s.record.dir; $('memo').value = s.record.memo; $('shot').hidden = !s.record.screenshotUrl; if (s.record.screenshotUrl) $('shot').src = s.record.screenshotUrl; if (!s.draft) $('memo').focus(); }
     $('recordInfo').textContent = `${when(s.record.at)}　${s.record.itemId} の ${s.record.stepIndex} 番目: ${s.record.operation}`;
     $('saved').textContent = `${s.record.saved ? '保存しました' : s.record.noScreenshot ? '記録しました' : '画面を記録しました'}${s.record.noScreenshot ? `（${s.record.noScreenshot}、画像は残していません）` : ''}: ${s.record.dir}`;
-  } else recordDir = undefined;
+  } else { recordDir = undefined; clearTimeout(saving); saving = undefined; }
   $('draft').hidden = !s.draft;
   if (s.draft) {
     const key = JSON.stringify(s.draft); // 編集中の文字を、状態の更新で消さない
@@ -143,7 +150,7 @@ api.onState((s) => {
     }
   } else draftKey = undefined;
   showConditions(s);
-  const key = JSON.stringify([s.catalog, c?.id]); if (key !== lastCatalog) { lastCatalog = key; buildCatalog(s); }
+  const key = JSON.stringify([s.catalog, c?.id]); if (key !== lastCatalog) { lastCatalog = key; buildCatalog(s, c?.id); }
   // 動いている行を見える位置に出す。行を選ぼうとしている間は、押し間違えないように動かさない
   if (followed !== c?.id) { followed = c?.id; if (!$('catalog').matches(':hover')) document.querySelector('#catalog [aria-current]')?.scrollIntoView({ block: 'nearest' }); }
 });

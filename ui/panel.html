@@ -39,13 +39,16 @@
   <p>変えた条件は、次に始めるときから使います。</p>
   <div id="options" class="scroll"></div>
   <div class="row"><button id="cancelSettings" data-esc>やめる</button><button id="applySettings" class="primary">決定</button></div>
+  <div class="corner"><button id="closeSettings" aria-label="閉じる" title="閉じる"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 4.2 12 10.6l6.4-6.4 1.4 1.4-6.4 6.4 6.4 6.4-1.4 1.4-6.4-6.4-6.4 6.4-1.4-1.4 6.4-6.4-6.4-6.4z"/></svg></button></div>
 </dialog>
+<!-- 右上のボタンは、開いたときに最初に選ばれないように、それぞれの終わりに書く -->
 <dialog id="sheet" aria-label="記録">
   <p id="sheetNotice" class="notice" role="status" tabindex="0" hidden></p>
   <section id="records" aria-labelledby="recordsTitle" hidden>
     <h2 id="recordsTitle">記録の一覧</h2>
     <div id="recordRows" class="scroll"><p id="noRecords">まだ記録はありません。</p><div id="recordList"></div></div>
     <div class="row"><button data-cmd="closeRecords" data-esc>一覧を閉じる</button></div>
+    <div class="corner"><button data-cmd="closeRecords" aria-label="閉じる" title="閉じる"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 4.2 12 10.6l6.4-6.4 1.4 1.4-6.4 6.4 6.4 6.4-1.4 1.4-6.4-6.4-6.4 6.4-1.4-1.4 6.4-6.4-6.4-6.4z"/></svg></button></div>
   </section>
   <section id="removing" role="alertdialog" aria-labelledby="removingTitle" aria-describedby="removingText removingOthers" hidden>
     <h2 id="removingTitle">この記録を削除しますか？</h2>
@@ -55,6 +58,7 @@
       <p id="removingOthers"></p>
     </div>
     <div class="row"><button id="cancelRemove" data-cmd="cancelRemove" data-esc>やめる</button><button id="remove" class="danger" data-cmd="remove">削除する</button></div>
+    <div class="corner"><button data-cmd="cancelRemove" aria-label="閉じる" title="閉じる"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 4.2 12 10.6l6.4-6.4 1.4 1.4-6.4 6.4 6.4 6.4-1.4 1.4-6.4-6.4-6.4 6.4-1.4-1.4 6.4-6.4-6.4-6.4z"/></svg></button></div>
   </section>
   <section id="record" aria-labelledby="recordTitle" hidden>
     <h2 id="recordTitle">異変の記録</h2>
@@ -63,8 +67,12 @@
       <label>気づいたこと<textarea id="memo" rows="4" placeholder="例：一覧が一瞬消えて、また出た"></textarea></label>
       <p id="saved"></p>
     </div>
-    <div class="row"><button id="save">メモを保存</button><button data-close data-esc>閉じる</button><button id="removeRecord">削除…</button></div>
     <div class="row"><button id="toIssue">Issue の下書きを作る</button><button id="toAgent">修正の依頼文を作る</button></div>
+    <div class="corner">
+      <button id="openMenu" popovertarget="recordMenu" aria-haspopup="menu" aria-label="その他の操作" title="その他の操作"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+      <div id="recordMenu" popover role="menu" aria-label="その他の操作"><button id="removeRecord" role="menuitem" autofocus>この記録を削除…</button></div>
+      <button data-close data-esc aria-label="閉じる" title="閉じる"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 4.2 12 10.6l6.4-6.4 1.4 1.4-6.4 6.4 6.4 6.4-1.4 1.4-6.4-6.4-6.4 6.4-1.4-1.4 6.4-6.4-6.4-6.4z"/></svg></button>
+    </div>
   </section>
   <section id="draft" aria-labelledby="draftHeading" hidden>
     <h2 id="draftHeading">送る前の確認</h2>
@@ -76,6 +84,7 @@
       <label>本文<textarea id="draftBody" rows="22"></textarea></label>
     </div>
     <div class="row"><button data-cmd="cancelDraft">やめる</button><button id="send" class="primary"></button></div>
+    <div class="corner"><button data-cmd="cancelDraft" aria-label="閉じる" title="閉じる"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 4.2 12 10.6l6.4-6.4 1.4 1.4-6.4 6.4 6.4 6.4-1.4 1.4-6.4-6.4-6.4 6.4-1.4-1.4 6.4-6.4-6.4-6.4z"/></svg></button></div>
   </section>
 </dialog>
 <dialog id="asking" role="alertdialog" aria-labelledby="askingTitle" aria-describedby="askingText">

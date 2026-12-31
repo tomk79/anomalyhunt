@@ -182,7 +182,9 @@ test('保存の途中で「次の項目へ」を押しても、記録の状態�
 test('保存が途中で失敗した後、メモを元に戻して閉じても、ファイルの中身とそろう', async (t) => {
   const { s, ui, dir } = await session(t, [fine], { port: 4855 }); await s.handle({ type: 'start', selectors: ['1-2'] }); await ui.until((x) => x.current?.stepIndex === 1);
   const id = await leave(s, ui, 'A'); const folder = path.join(dir, '.anomalyhunt', 'records', id), report = path.join(folder, 'report.md'); await chmod(report, 0o444);
-  await s.handle({ type: 'openRecord', id }); await s.handle({ type: 'closeRecord', memo: 'B' }); assert.match(ui.last.notice, /メモを保存できません/); await s.handle({ type: 'closeRecord', memo: 'A' }); assert.ok(ui.last.record, 'そろえられない間は閉じない');
+  await s.handle({ type: 'openRecord', id }); await s.handle({ type: 'saveMemo', memo: 'B' }); assert.match(ui.last.notice, /メモを保存できません/); await chmod(report, 0o644); await s.handle({ type: 'saveMemo', memo: 'A' }); assert.equal(ui.last.notice, undefined, '自動の保存が直ったら、知らせを消す');
+  s.state.notice = '別のお知らせ'; await s.handle({ type: 'saveMemo', memo: 'A' }); assert.equal(ui.last.notice, '別のお知らせ', '自動の保存では、ほかのお知らせを消さない'); await chmod(report, 0o444);
+  await s.handle({ type: 'closeRecord', memo: 'B' }); assert.match(ui.last.notice, /メモを保存できません/); await s.handle({ type: 'closeRecord', memo: 'A' }); assert.ok(ui.last.record, 'そろえられない間は閉じない');
   await chmod(report, 0o644); await s.handle({ type: 'closeRecord', memo: 'A' }); assert.equal(ui.last.record, undefined); assert.equal(JSON.parse(await readFile(path.join(folder, 'record.json'), 'utf8')).memo, 'A'); assert.match(await readFile(report, 'utf8'), /\] A\n/);
 });
 test('始めた直後に一覧を開いても一時停止し、再開できる', async (t) => {

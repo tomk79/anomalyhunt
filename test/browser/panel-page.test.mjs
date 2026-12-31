@@ -17,7 +17,7 @@ async function open(t) {
 test('終わったら、結果・理由・閉じてよいことを出し、実行中は出さない', async (t) => {
   const { p, show } = await open(t); const box = p.locator('#outcome'); const outcome = (text, none = false, notes = []) => ({ phase: 'finished', current, outcome: { text, none, notes } });
   await show({}); assert.ok(await box.isHidden()); await show({ phase: 'running', current }); assert.ok(await box.isHidden()); assert.equal(await p.textContent('#opTitle'), 'いまの操作');
-  await show(outcome('成功 2（3.0 秒）'), 'good'); assert.match(await box.innerText(), /成功 2（3.0 秒）[^]*閉じてかまいません/); assert.equal(await box.getAttribute('data-result'), 'good'); assert.equal(await p.textContent('#opTitle'), '最後の操作');
+  await show(outcome('成功 2（3.0 秒）'), 'good'); assert.match(await box.innerText(), /成功 2（3.0 秒）[^]*閉じてかまいません/); assert.equal(await box.getAttribute('data-result'), 'good'); assert.ok(await p.isHidden('#step-info'), '最後の操作を残さない'); assert.equal(await p.textContent('#itemId'), '－'); assert.equal(await p.locator('#catalog [aria-current]').count(), 0); assert.ok(await p.isEnabled('#anomaly'), '最後の画面の異変は、終わった後も残せる');
   await show(outcome('成功 1・失敗 1・対象外 1（3.0 秒）', false, [{ id: '1-1', result: 'failed', message: '「あ」が見えません（8 秒待ちました）' }, { id: '1-2', result: 'skipped', message: 'カメラがありません' }]), 'bad');
   assert.match(await box.innerText(), /1-1（失敗）: 「あ」が見えません[^]*1-2（対象外）: カメラがありません/); assert.equal(await box.getAttribute('data-result'), 'bad'); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出さない');
   await show(outcome('対象外 2（0.0 秒）', true), 'none'); assert.match(await box.innerText(), /1件も動かしていません/); assert.equal(await box.getAttribute('data-result'), 'bad'); await show({ phase: 'running', current }); assert.ok(await box.isHidden());
@@ -94,4 +94,29 @@ test('モーダルが重なったら、Esc は手前だけに効く', async (t) 
   await show(s); await p.click('#openRecords'); await p.click('#openSettings'); await p.selectOption('#opt-target', 'y'); await show({ ...s, records: [] });
   await p.keyboard.press('Escape'); assert.deepEqual(await last(), { type: 'closeRecords' }); assert.ok(await p.isVisible('#settings'), '後ろの、変えかけの条件を閉じない');
   await show(s); assert.equal(await p.inputValue('#opt-target'), 'y'); await p.click('#applySettings'); assert.match(await p.textContent('#conditionList'), /Y/); assert.ok(await p.isHidden('#settings'));
+});
+test('選んでいる速度と、動いている行は、ポインターを載せても文字が読める', async (t) => {
+  const { p, show } = await open(t); await show({ phase: 'running', current }); const look = (q) => p.evaluate((x) => { const c = getComputedStyle(document.querySelector(x)); return [c.backgroundColor, c.color]; }, q);
+  await p.hover('[data-speed="1"]'); assert.deepEqual(await look('[data-speed="1"]'), ['rgb(58, 58, 56)', 'rgb(255, 255, 255)']); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'hover-speed.png') });
+  await p.hover('[data-pick="1-2"]'); assert.deepEqual(await look('[data-pick="1-2"]'), ['rgb(240, 200, 0)', 'rgb(22, 22, 22)']); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'hover-current.png') });
+});
+test('モーダルの右上のボタンで閉じる。お知らせが出ても位置は動かない。記録の削除は、メニューの中に赤で出す', async (t) => {
+  const { p, show } = await open(t); const last = () => p.evaluate(() => window.sent.at(-1)); const s = { phase: 'running', mode: 'pause', current }; const records = [];
+  const record = { dir: '.anomalyhunt/records/r', at: '2026-12-30T00:00:00.000Z', itemId: '1-2', stepIndex: 1, operation: '画面を触る', memo: '', screenshotUrl: null, saved: false }; const draft = { kind: 'issue', title: '件名', body: '本文', destination: 'o/r', notes: [], canSend: true };
+  const x = p.locator('dialog[open] [aria-label="閉じる"]:visible'); const place = async () => { const { x: left, y } = await x.boundingBox(); return [left, y]; };
+  let first; for (const [more, sent] of [[{ records }, { type: 'closeRecords' }], [{ record }, { type: 'closeRecord', memo: '' }], [{ record, removing: { id: 'r', at: record.at, itemId: '1-2', title: '題名' } }, { type: 'cancelRemove' }], [{ record, draft }, { type: 'cancelDraft' }]]) {
+    for (const notice of [undefined, long]) { await show({ ...s, ...more, notice }, notice && `corner-${sent.type}`); assert.equal(await x.count(), 1); first ??= await place(); assert.deepEqual(await place(), first, sent.type); }
+    await x.click(); assert.deepEqual(await last(), sent);
+  }
+  await show(s); await p.click('#openSettings'); await x.click(); assert.ok(await p.isHidden('#settings'));
+  await show({ ...s, record }); assert.equal(await p.locator('#record button:visible', { hasText: /保存|削除|^閉じる$/ }).count(), 0);
+  await p.click('#openMenu'); assert.equal(await p.evaluate(() => document.activeElement.id), 'removeRecord'); assert.equal(await p.evaluate(() => getComputedStyle(document.getElementById('removeRecord')).color), 'rgb(179, 38, 30)'); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'menu.png') });
+  const [b, m] = await Promise.all(['#openMenu', '#recordMenu'].map((q) => p.locator(q).boundingBox())); assert.ok(m.y >= b.y + b.height && m.y < b.y + b.height + 12 && Math.abs(m.x + m.width - b.x - b.width) < 12, 'ボタンのすぐ下に出る');
+  const n = await p.evaluate(() => window.sent.length); await p.keyboard.press('Escape'); assert.ok(await p.isHidden('#recordMenu')); assert.equal(await p.evaluate(() => window.sent.length), n, 'Esc は、先にメニューだけを閉じる');
+  await p.fill('#memo', '書きかけ'); await p.click('#openMenu'); await p.click('#removeRecord'); assert.deepEqual(await p.evaluate(() => window.sent.slice(-2)), [{ type: 'saveMemo', memo: '書きかけ' }, { type: 'askRemove', id: 'r' }]); assert.ok(await p.isHidden('#recordMenu'));
+});
+test('メモは、打つ手が止まったら自動で保存する。閉じるときは二重に送らない', async (t) => {
+  const { p, show } = await open(t); const s = { phase: 'running', mode: 'pause', current }; const record = { dir: '.anomalyhunt/records/r', at: '2026-12-30T00:00:00.000Z', itemId: '1-2', stepIndex: 1, operation: '画面を触る', memo: '', screenshotUrl: null, saved: false };
+  await show({ ...s, record }); await p.locator('#memo').pressSequentially('消えた', { delay: 30 }); await p.waitForFunction(() => window.sent.length > 0); assert.deepEqual(await p.evaluate(() => window.sent), [{ type: 'saveMemo', memo: '消えた' }]);
+  await p.fill('#memo', '一瞬消えた'); await p.keyboard.press('Escape'); await show(s); await p.waitForTimeout(900); assert.deepEqual(await p.evaluate(() => window.sent.slice(1)), [{ type: 'closeRecord', memo: '一瞬消えた' }]);
 });
