@@ -211,6 +211,8 @@ export class ElectronSurface extends PlaywrightSurface {
   /** アプリが中央に置いたり、前の位置に戻したりした結果を残す。操作パネルの下や画面の外にはみ出すときだけ寄せる */
   private async fit(page: Page) {
     const win = await this.app!.browserWindow(page), { area, shared } = this.options; await this.pinned(win);
+    // 並べて表示する画面では、浮かせた後の大きさが遅れて届く。並べられたときの大きさを、アプリの大きさとみなさない
+    await win.evaluate(async (w: any) => { const want = w.anomalyhuntWant; for (let i = 0; want && i < 40 && !w.isDestroyed() && w.anomalyhuntWant === want; i++) { const now = w.getBounds(); if (Math.abs(now.width - want.width) <= 4 && Math.abs(now.height - want.height) <= 4) return; await new Promise((r) => setTimeout(r, 50)); } });
     if (shared) await win.evaluate((w: any, fit) => { const [width, height] = w.getSize(); w.setSize(Math.min(width, fit.width), Math.min(height, fit.height)); }, { width: Math.floor(area.width), height: Math.floor(area.height) });
     const to = fitInto(await win.evaluate((w: any) => w.getBounds()), area); if (to) { await win.evaluate((w: any, p) => w.setPosition(p.x, p.y), to); await this.pinned(win, [to.x, to.y]); }
   }

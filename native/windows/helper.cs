@@ -431,7 +431,7 @@ static class Tree
         AutomationElement.NameProperty, AutomationElement.AutomationIdProperty, AutomationElement.ControlTypeProperty, AutomationElement.LocalizedControlTypeProperty, AutomationElement.ClassNameProperty, AutomationElement.FrameworkIdProperty,
         AutomationElement.BoundingRectangleProperty, AutomationElement.IsEnabledProperty, AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsPasswordProperty, AutomationElement.HelpTextProperty, AutomationElement.LabeledByProperty,
         AutomationElement.IsScrollPatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsTextPatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
-        ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty, RangeValuePattern.ValueProperty, AutomationElement.NativeWindowHandleProperty, WindowPattern.IsModalProperty, ScrollPattern.VerticallyScrollableProperty, ScrollPattern.HorizontallyScrollableProperty, SelectionPattern.SelectionProperty };
+        ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty, RangeValuePattern.ValueProperty, AutomationElement.NativeWindowHandleProperty, WindowPattern.IsModalProperty, ScrollPattern.VerticallyScrollableProperty, ScrollPattern.HorizontallyScrollableProperty, SelectionPattern.SelectionProperty, ExpandCollapsePattern.ExpandCollapseStateProperty };
     /// <summary>1度の問い合わせで、中身をまとめて受け取る</summary>
     static CacheRequest Request(TreeScope scope)
     {
@@ -492,12 +492,12 @@ static class Tree
         // 題名の帯とスクロールバーの中のボタンは、アプリの部品ではない
         var kids = Kids(e).ToList(); var closed = id == ControlType.TitleBar.Id || id == ControlType.ScrollBar.Id || (skipWeb && role == "webview"); if (closed) kids.Clear();
         if (depth > 200 && kids.Count > 0) { unread = true; kids.Clear(); }
-        var children = new List<object>();
+        var children = new List<object>(); var shut = role == "combobox" && Read(e, ExpandCollapsePattern.ExpandCollapseStateProperty, ExpandCollapseState.Collapsed) != ExpandCollapseState.Expanded;
         for (var i = 0; i < kids.Count; i++)
         {
             if (apart.Contains(Read(kids[i], AutomationElement.NativeWindowHandleProperty, 0))) continue;
             // 閉じた一覧の中身は、見えていないので読まない。文字を打てる欄だけは読む
-            if (role == "combobox" && Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null) != ControlType.Edit) continue;
+            if (shut && Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null) != ControlType.Edit) continue;
             var here = new List<object>(path) { i }; var what = Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null); if (what == ControlType.Edit || what == ControlType.Document) fields[string.Join("/", here)] = kids[i];
             children.Add(Node(kids[i], here, skipWeb, web, role != "" ? role : parent == "menubar" ? parent : "", false, depth + 1));
         }
@@ -708,7 +708,8 @@ static class Program
                 app.Check(fast ? new[] { points[0] } : points.ToArray());
                 Restoring(delegate
                 {
-                    Hand.Move(points[0][0], points[0][1]); Hand.Button(false, true); if (!fast) Pause(0.1);
+                    // 押したことがアプリに届く前にウィンドウの外へ出ると、離したことが届かない
+                    Hand.Move(points[0][0], points[0][1]); Pause(0.04); Hand.Button(false, true); Pause(fast ? 0.05 : 0.1);
                     try { for (var i = 1; i < points.Count; i++) Hand.Glide(points[i - 1], points[i], drag ? 30 : 12, fast ? 8 : 14); if (drag) Pause(0.15); } finally { Hand.Button(false, false); }
                 });
                 return null;

@@ -25,12 +25,13 @@ export async function checkFrame(surface, owner, titlePart) {
     await surface.preflight(); await surface.launch({ url, area: { x: 0, y: 30, width: 1500, height: 1000 } });
     await surface.open(url); await new Promise((r) => setTimeout(r, 800));
     const [f] = await surface.find({ testId: 'marker' }); const screen = await surface.toScreen(f.rect);
-    let seen;
+    // 始めて起動した直後は、中身が画面に出るまで、時間がかかることがある
+    let seen, looked = []; for (const until = Date.now() + 10_000; !seen && Date.now() < until; await new Promise((r) => setTimeout(r, 300))) { looked = [];
     for (const w of (await listWindows()).filter((x) => owner.some((o) => x.owner.includes(o)) && x.title.includes(titlePart))) {
-      const img = await captureWindow(w.id); const m = findMarker(img, 180 / 240); const px = img.width / w.bounds.width;
+      const img = await captureWindow(w.id); looked.push([w.title, w.bounds, img.width, img.height, img.at(100, 300)]); const m = findMarker(img, 180 / 240); const px = img.width / w.bounds.width;
       if (m) { seen = { x: w.bounds.x + m.x / px, y: w.bounds.y + m.y / px, width: m.width / px, height: m.height / px }; break; }
-    }
-    assert.ok(seen, '撮影した画像の中に目印が見つからない');
+    } }
+    assert.ok(seen, `撮影した画像の中に目印が見つからない: ${JSON.stringify(looked.length ? looked : await listWindows())}`);
     for (const k of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(screen[k] - seen[k]) <= 1.5, `${k} がずれています: 計算 ${JSON.stringify(screen)} 実際 ${JSON.stringify(seen)}`);
     if (surface.view !== 'ios' && !process.env.SWAYSOCK) { // sway では、ブラウザ自身には動かせない。 ウィンドウを動かすと、枠の位置も同じだけ動く
       const { bounds } = await surface.cdp.send('Browser.getWindowBounds', { windowId: surface.windowId });

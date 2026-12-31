@@ -553,9 +553,16 @@ class X11:
                 self.tell(w['xid'], '_NET_MOVERESIZE_WINDOW', 1 | (1 << 8) | (1 << 9) | ((1 << 10) | (1 << 11) if sized else 0) | (2 << 12), int(ax), int(ay), int((width or 0) + dw), int((height or 0) + dh))
             else:
                 self.x.XMoveResizeWindow(self.d, w['xid'] if self.managed() else w['id'], int(ax), int(ay), int(width + dw if width else w['client'][2]), int(height + dh if height else w['client'][3]))
-            time.sleep(0.15)
-            self.sync()
-            now = self.describe(w['id'], w['xid']) or now
+            # 混んでいると、反映が遅れる。動く前の位置をもとに直すと、行き過ぎる
+            was = last = now['rect']
+            for _ in range(6):
+                time.sleep(0.15)
+                self.sync()
+                now = self.describe(w['id'], w['xid']) or now
+                there = abs(x - now['rect'][0]) <= 1 and abs(y - now['rect'][1]) <= 1 and (width is None or abs(width - now['rect'][2]) <= 1 and abs(height - now['rect'][3]) <= 1)
+                if there or now['rect'] == last != was:
+                    break
+                last = now['rect']
             ex, ey = x - now['rect'][0], y - now['rect'][1]
             ew, eh = (width - now['rect'][2], height - now['rect'][3]) if width is not None else (0, 0)
             if max(abs(ex), abs(ey), abs(ew), abs(eh)) <= 1:

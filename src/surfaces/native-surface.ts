@@ -132,7 +132,9 @@ export abstract class NativeSurface implements Surface {
     await this.tap({ x: f.rect.x + f.rect.width / 2, y: f.rect.y + f.rect.height / 2 }, undefined, f);
     for (let i = 0, revealed = false; i < 25; i++) {
       await delay(200); await step?.();
-      const hit = (await this.find({ any: label })).filter((o) => !o.coveredBy && !o.disabled && JSON.stringify(o.rect) !== JSON.stringify(f.rect));
+      const hit = (await this.find({ any: label })).filter((o) => !o.coveredBy && !o.disabled && JSON.stringify(o.rect) !== JSON.stringify(f.rect)
+        // 一覧が出る前に、名前の一部だけが同じ、ほかの部品を押さない
+        && (i >= 8 || this.named(o, label)));
       if (hit.length && !hit.at(-1)!.inView) { if (!revealed) { revealed = true; await this.reveal({ any: label }, step); } continue; }
       if (hit.length) { if (await step?.()) continue; const { rect } = hit.at(-1)!; return this.tap({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, undefined, hit.at(-1)); }
       if (await this.pickWheel(label)) return;
@@ -140,6 +142,8 @@ export abstract class NativeSurface implements Surface {
     throw new CheckError(`選択肢「${label}」がないか、選べません`);
   }
   protected async pickWheel(_label: string) { return false; }
+  /** 名前か文字の全体が同じか */
+  private named(f: Found, label: string) { const n = (f as TreeFound).node; return !n || [n.name, n.text, n.label, n.value].some((x) => x?.trim() === label.trim()); }
   protected notYet(signal?: AbortSignal) { if (signal?.aborted) throw new StopError(); }
   async back(): Promise<void> { throw new CheckError('この実行先には「戻る」がありません。画面にある戻るボタンを t.tap で押してください'); }
   async reload(): Promise<void> { throw new CheckError('この実行先には「読み込み直す」がありません。アプリを開き直すには t.restart を使ってください'); }

@@ -14,7 +14,7 @@ function prepare({ app, dialog, safeStorage }, { file, keys, pick, tiler }) {
       // 差が大きいのは、まだ反映されていないため。同じことを頼み直す
       ask(w, want, off.some(([, d]) => Math.abs(d) > 60) ? want : Object.fromEntries(off.map(([k, d]) => [k, to[k] + d])), left - 1);
     }, 150); })); };
-    globalThis.anomalyhuntPin = (w, want = w.getBounds()) => { w.anomalyhuntWant = want; ask(w, want, want, 5); };
+    globalThis.anomalyhuntPin = (w, want = w.getBounds()) => { w.anomalyhuntWant = want; ask(w, want, want, 8); };
     // この知らせは、アプリの指定した位置が入る前に届く。作り終わるのを待って控える。後で出すウィンドウは、出したときの位置を使う
     app.on('browser-window-created', (_e, w) => { let own; const pin = () => globalThis.anomalyhuntPin(w, own ??= w.getBounds()); queueMicrotask(() => { if (!w.isDestroyed() && w.isVisible()) own = w.getBounds(); }); w.once('show', () => { queueMicrotask(pin); }); });
   }

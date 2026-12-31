@@ -75,7 +75,9 @@ test('モバイル表示では指で払い、二度押しし、線を描く。�
   await assert.rejects(step(() => t.hover('面')), /skipOn/); await assert.rejects(step(() => t.rightClick('面')), /longPress/); await step(() => t.doubleTap('面'));
 });
 test('ウィンドウの大きさと位置を変え、次の項目では元に戻る', async (t0) => {
-  const { step, t, s, js } = await chrome(t0, { '/': '<p>窓</p>' }, { headless: false }); const first = await js(() => [innerWidth, innerHeight]);
+  const { step, t, s, js } = await chrome(t0, { '/': '<p>窓</p>' }, { headless: false });
+  // 並べて表示する画面では、開いた直後に、管理役の決めた大きさに変わる
+  const size = () => js(() => [innerWidth, innerHeight]), pause = () => new Promise((r) => setTimeout(r, 200)); let first; for (let same = 0; same < 4;) { const now = await size(); same = String(now) === String(first) ? same + 1 : 0; first = now; await pause(); }
   await step(async () => { await t.setWindow({ width: 360, height: 500 }); await t.seeWindow({ width: 360, height: 500 }); await t.check('ページにも伝わる', () => js(() => innerWidth === 360)); await t.setWindow({ x: 60, y: 90 }); await t.seeWindow({ x: 60, y: 90, width: 360 }); });
-  await assert.rejects(step(() => t.seeWindow({ width: 999 }, { timeout: 200 })), /幅 999 のはずですが、幅 360 です/); await s.arrange(); assert.deepEqual(await js(() => [innerWidth, innerHeight]), first);
+  await assert.rejects(step(() => t.seeWindow({ width: 999 }, { timeout: 200 })), /幅 999 のはずですが、幅 360 です/); await s.arrange(); for (let i = 0; i < 15 && String(await size()) !== String(first); i++) await pause(); assert.deepEqual(await size(), first);
 });
