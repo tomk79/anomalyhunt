@@ -1,7 +1,7 @@
 import { category, item } from '@tomk79/anomalyhunt';
 
 /** ファイル名の欄。OS ごとに、部品の名前が違う */
-const fields = { macos: { testId: 'saveAsNameTextField' }, linux: { label: 'Name' }, windows: { testId: '1001' } };
+const fields = { macos: { testId: 'saveAsNameTextField' }, linux: { label: 'Name' }, windows: { role: 'textbox', name: Intl.DateTimeFormat().resolvedOptions().locale.startsWith('ja') ? 'ファイル名:' : 'File name:' } };
 export default category('1', 'OS のダイアログ', [
   item('1-1', '保存先のダイアログで、ファイル名を入れ直せる', async (t) => {
     const field = fields[t.env.os];

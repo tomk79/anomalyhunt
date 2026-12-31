@@ -76,7 +76,7 @@ test('操作パネルに使う Electron がなければ、doctor が失敗とし
   assert.deepEqual(await run(CONFIG), { code: 0, bad: [] }); assert.deepEqual(await run(CONFIG.replace("name:'x'", "name:'x',electron:'./ない'")), { code: 1, bad: ['× 操作パネル: '] });
 });
 test('手順書の中継サーバーは、書いてあるとおりに動く', async (t) => {
-  const dir = await tempDir(t), code = (await readFile(path.join(ROOT, 'guide', 'recipes.md'), 'utf8')).match(/```js\n(import http[^]*?)```/)[1]; await writeFile(path.join(dir, 'gateway.mjs'), code);
+  const dir = await tempDir(t), code = (await readFile(path.join(ROOT, 'guide', 'recipes.md'), 'utf8')).replaceAll('\r\n', '\n').match(/```js\n(import http[^]*?)```/)[1]; await writeFile(path.join(dir, 'gateway.mjs'), code);
   const page = '<!doctype html><html><head><title>x</title></head><body>本文</body></html>', free = async () => { const s = createServer().listen(0, '127.0.0.1'); await once(s, 'listening'); const { port } = s.address(); s.close(); return port; };
   const app = createServer(async (q, r) => { if (q.url === '/') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end(page); } let b = ''; for await (const d of q) b += d; r.writeHead(200, { 'content-type': 'text/plain' }); r.end(`本物 ${q.method} ${b}`); });
   app.on('upgrade', (_q, s) => { s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n'); s.pipe(s); }); app.listen(0, '127.0.0.1'); await once(app, 'listening');

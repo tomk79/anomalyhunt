@@ -36,8 +36,8 @@ export class AgentHelper implements Helper {
     if (typeof can === 'object') helper.abilities = can; return helper;
   }
   call<T = any>(op: string, args: object = {}) {
-    // 遅い画面でも、読み終わるまで待つ
-    return this.rpc.call<T>(op, args, 30_000).catch((e) => { throw e.message === 'NO_X11' ? new CheckError(NO_POINTER) : e; });
+    // 遅い画面でも、読み終わるまで待つ。アプリが答えないことは、呼んだ側（30 秒）と操作役（35 秒）が先に気づく
+    return this.rpc.call<T>(op, args, 40_000).catch((e) => { throw e.message === 'NO_X11' ? new CheckError(NO_POINTER) : e; });
   }
   async menu(pid: number, names: string[]) {
     if (this.abilities.x11) await this.call('activate', { pid });

@@ -59,6 +59,7 @@ static class Native
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint from, uint to, bool on);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr w, uint message, IntPtr a, IntPtr b, uint how, uint ms, out IntPtr got);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Spot at);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Spot at);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -430,7 +431,7 @@ static class Tree
         AutomationElement.NameProperty, AutomationElement.AutomationIdProperty, AutomationElement.ControlTypeProperty, AutomationElement.LocalizedControlTypeProperty, AutomationElement.ClassNameProperty, AutomationElement.FrameworkIdProperty,
         AutomationElement.BoundingRectangleProperty, AutomationElement.IsEnabledProperty, AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsPasswordProperty, AutomationElement.HelpTextProperty, AutomationElement.LabeledByProperty,
         AutomationElement.IsScrollPatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsTextPatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
-        ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty, RangeValuePattern.ValueProperty, WindowPattern.IsModalProperty, ScrollPattern.VerticallyScrollableProperty, ScrollPattern.HorizontallyScrollableProperty, SelectionPattern.SelectionProperty };
+        ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty, RangeValuePattern.ValueProperty, AutomationElement.NativeWindowHandleProperty, WindowPattern.IsModalProperty, ScrollPattern.VerticallyScrollableProperty, ScrollPattern.HorizontallyScrollableProperty, SelectionPattern.SelectionProperty };
     /// <summary>1度の問い合わせで、中身をまとめて受け取る</summary>
     static CacheRequest Request(TreeScope scope)
     {
@@ -464,6 +465,8 @@ static class Tree
         if (type == ControlType.ListItem.Id && parent == "combobox") return "option";
         return Roles.TryGetValue(type, out role) ? role : "";
     }
+    /// <summary>別に読むウィンドウ。持ち主のあるダイアログは、持ち主の中にも出てくるので、二重に数えない</summary>
+    static HashSet<int> apart = new HashSet<int>();
     static Args Node(AutomationElement e, List<object> path, bool skipWeb, bool web, string parent, bool dialog, int depth)
     {
         var type = Read<ControlType>(e, AutomationElement.ControlTypeProperty, null); var id = type == null ? 0 : type.Id; var top = path.Count == 1;
@@ -489,6 +492,7 @@ static class Tree
         var children = new List<object>();
         for (var i = 0; i < kids.Count; i++)
         {
+            if (apart.Contains(Read(kids[i], AutomationElement.NativeWindowHandleProperty, 0))) continue;
             // 閉じた一覧の中身は、見えていないので読まない。文字を打てる欄だけは読む
             if (role == "combobox" && Read<ControlType>(kids[i], AutomationElement.ControlTypeProperty, null) != ControlType.Edit) continue;
             children.Add(Node(kids[i], new List<object>(path) { i }, skipWeb, web, role != "" ? role : parent == "menubar" ? parent : "", false, depth + 1));
@@ -506,11 +510,17 @@ static class Tree
         try { object p; if (e.TryGetCurrentPattern(SelectionPattern.Pattern, out p)) { var s = ((SelectionPattern)p).Current.GetSelection(); if (s.Length > 0) return s[0].Current.Name; } } catch (Exception) { unread = true; }
         return "";
     }
+    /// <summary>答えないウィンドウを読むと、長く戻ってこない。先に、答えるようになるまで待つ</summary>
+    static bool Answers(IntPtr w)
+    {
+        for (var since = Environment.TickCount; ; Thread.Sleep(50)) { IntPtr got; if (Native.SendMessageTimeout(w, 0, IntPtr.Zero, IntPtr.Zero, 0, 500, out got) != IntPtr.Zero) return true; if (!Native.IsWindow(w) || unchecked(Environment.TickCount - since) > 35000) return false; }
+    }
     public static List<object> Tops(App app, bool skipWeb, bool complete)
     {
-        unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree);
+        unread = false; var all = new List<object>(); var request = Request(TreeScope.Element | TreeScope.Subtree); apart = new HashSet<int>(app.Windows.Select(w => w.Handle.ToInt32()));
         foreach (var w in app.Windows)
         {
+            if (!Answers(w.Handle)) { if (!Native.IsWindow(w.Handle)) continue; throw new Failure("アプリが答えません"); }
             AutomationElement e = null;
             // 読んでいる途中で中身が変わると、失敗することがある
             for (var i = 0; e == null && i < 3; i++) try { using (request.Activate()) e = AutomationElement.FromHandle(w.Handle); } catch (Exception) { if (!Native.IsWindow(w.Handle)) break; Thread.Sleep(50); }

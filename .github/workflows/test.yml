@@ -14,8 +14,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm test
+      - run: npm ci && npm run build
+      # 終わらないテストがあっても、どれかが分かるようにする
+      - run: node --test --test-reporter=spec --test-timeout=300000 "test/unit/*.test.mjs"
   linux:
     strategy: { fail-fast: false, matrix: { screen: [x11, sway, mutter, wayland-only] } }
     runs-on: ubuntu-latest
@@ -25,8 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run build
+      # Ubuntu 24.04 は、一般のユーザーの名前空間を制限していて、コンテナの中の Electron がサンドボックスを作れない
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/linux/guard.test.mjs
-      - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
+      - if: always()
+        run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -35,5 +39,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run build
+      # 始めは 1024x768 で、ウィンドウを並べられない
+      - { shell: pwsh, run: Set-DisplayResolution -Width 1920 -Height 1080 -Force }
       - run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/windows/guard.test.mjs
-      - run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
+      - if: always()
+        run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
