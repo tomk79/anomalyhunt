@@ -14,6 +14,11 @@ if os.environ.get('AH_ELSEWHERE'):
     os.makedirs(os.environ['AH_ELSEWHERE'], exist_ok=True)
     with open(os.path.join(os.environ['AH_ELSEWHERE'], 'new.txt'), 'w') as f:
         f.write('x')
+# 普段の場所のファイルを、開くだけで変えないアプリの代わり
+kept = open(os.environ['AH_KEEP_OPEN']) if os.environ.get('AH_KEEP_OPEN') else None  # noqa: SIM115
+# 自分が終わっても、下のプログラムを残すアプリの代わり
+if os.environ.get('AH_LEAVE'):
+    left = GLib.spawn_async(['/bin/sh', '-c', f"echo $$ > {os.environ['AH_LEAVE']}; trap '' TERM; while :; do sleep 1; done"], flags=GLib.SpawnFlags.DEFAULT)
 window = Gtk.Window(title='Fixture')
 window.set_default_size(560, 620)
 manager = WebKit2.UserContentManager()

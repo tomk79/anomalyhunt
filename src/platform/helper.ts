@@ -27,7 +27,7 @@ export class AgentHelper implements Helper {
   abilities: Abilities = { x11: true, x11Error: '', atspi: true, atspiError: '', managed: true };
   private constructor(private child: ChildProcess, private rpc: Rpc) {}
   static async start(dir: string, env: Record<string, string> = {}): Promise<AgentHelper> {
-    const [command, args] = OS === 'windows' ? [path.join(await buildWindows(dir), 'helper.exe'), []] : ['python3', ['-B', path.join(NATIVE, 'linux', 'helper.py')]];
+    const [command, args] = OS === 'windows' ? [await windowsHelper(dir), []] : ['python3', ['-B', path.join(NATIVE, 'linux', 'helper.py')]];
     const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); let missing = false; child.once('error', () => { missing = true; });
     // 画面を読むだけに使い続けることがある。これがあるために、コマンドが終わらなくなるのを防ぐ
     child.unref(); for (const s of [child.stdin, child.stdout]) (s as any).unref?.();
@@ -65,9 +65,15 @@ export class AgentHelper implements Helper {
     }
   }
   get alive() { return this.rpc.alive; }
-  close() { this.child.kill(); }
+  close() {
+    if (OS !== 'windows') { this.child.kill(); return; }
+    // Windows の kill は、片付けをさせずに終わらせる。押したままのボタンが残らないように、入力を閉じて、自分で終わらせる
+    this.child.stdin!.end(); const late = setTimeout(() => this.child.kill(), 2000); late.unref(); this.child.once('exit', () => clearTimeout(late));
+  }
 }
 export const LINUX_HINTS = ['Debian・Ubuntu: sudo apt install python3-gi gir1.2-atspi-2.0 at-spi2-core', 'Fedora: sudo dnf install python3-gobject at-spi2-core', 'Arch: sudo pacman -S python-gobject at-spi2-core'];
+/** Windows の操作役の実行ファイル。「run アプリ 引数」で動かすと、アプリを、そこから生まれたものごと止められる形で起動します */
+export const windowsHelper = async (dir: string) => path.join(await buildWindows(dir), 'helper.exe');
 /** Windows に始めから入っている C# のコンパイラーで、操作役を作ります */
 async function buildWindows(dir: string) {
   const root = process.env.SystemRoot ?? 'C:\\Windows'; let base = '';

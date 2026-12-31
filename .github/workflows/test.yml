@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run build
-      - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs
+      - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/linux/guard.test.mjs
       - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
   windows:
     runs-on: windows-latest
@@ -35,5 +35,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run build
-      - run: node --test --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs
+      - run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/windows/guard.test.mjs
       - run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs

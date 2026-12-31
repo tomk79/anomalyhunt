@@ -193,12 +193,12 @@ static class Hand
         { "ArrowLeft", 0x25 }, { "ArrowUp", 0x26 }, { "ArrowRight", 0x27 }, { "ArrowDown", 0x28 }, { "Shift", 0x10 }, { "Control", 0x11 }, { "Alt", 0x12 }, { "Meta", 0x5B } };
     static readonly HashSet<ushort> Far = new HashSet<ushort> { 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B };
     /// <summary>押したままのキー。途中で終わっても、人のキーボードに残さない</summary>
-    static readonly List<ushort> Held = new List<ushort>();
-    static bool pressed;
+    static readonly List<Native.Input> Held = new List<Native.Input>();
+    static readonly object gate = new object(); static bool over;
 
     static void Send(params Native.Input[] all)
     {
-        if (Native.SendInput((uint)all.Length, all, Marshal.SizeOf(typeof(Native.Input))) != all.Length)
+        lock (gate) if (over || Native.SendInput((uint)all.Length, all, Marshal.SizeOf(typeof(Native.Input))) != all.Length)
             throw new Failure("本物のマウスとキーボードを使えませんでした。管理者として動いているアプリが手前にあるか、画面がロックされています");
     }
     static Native.Input Mouse(uint flags, int data, int x, int y) { var i = new Native.Input(); i.Type = 0; i.Data.Mouse = new Native.MouseInput { X = x, Y = y, Data = data, Flags = flags }; return i; }
@@ -217,7 +217,8 @@ static class Hand
     public static void Button(bool right, bool down)
     {
         if (Native.GetSystemMetrics(23) != 0) right = !right; // 左右のボタンを入れ替えて使っている
-        Send(Mouse(right ? (down ? 0x8u : 0x10u) : (down ? 0x2u : 0x4u), 0, 0, 0)); pressed = down && !right;
+        var up = Mouse(right ? 0x10u : 0x4u, 0, 0, 0);
+        lock (gate) { if (down) { Held.Add(up); Send(Mouse(right ? 0x8u : 0x2u, 0, 0, 0)); } else { Send(up); Held.RemoveAll(h => h.Type == 0 && h.Data.Mouse.Flags == up.Data.Mouse.Flags); } }
     }
     public static void Wheel(bool sideways, int amount) { Send(Mouse(sideways ? 0x1000u : 0x800u, amount, 0, 0)); }
     public static void Glide(double[] a, double[] b, int steps, int wait) { for (var i = 1; i <= steps; i++) { Move(a[0] + (b[0] - a[0]) * i / steps, a[1] + (b[1] - a[1]) * i / steps); Thread.Sleep(wait); } }
@@ -243,14 +244,93 @@ static class Hand
             key = (ushort)(scan & 0xff); if ((scan & 0x100) != 0 && !mods.Contains(0x10)) mods.Add(0x10);
         }
         else throw new Failure("知らないキーです: " + name);
-        try { foreach (var m in mods) { Send(Stroke(m, true)); Held.Add(m); } Send(Stroke(key, true)); Thread.Sleep(20); Send(Stroke(key, false)); }
+        try { foreach (var k in mods.Concat(new[] { key })) lock (gate) { Held.Add(Stroke(k, false)); Send(Stroke(k, true)); } Thread.Sleep(20); }
         finally { Release(); }
         Thread.Sleep(20);
     }
     public static void Release()
     {
-        for (var i = Held.Count - 1; i >= 0; i--) try { Send(Stroke(Held[i], false)); } catch (Failure) { }
-        Held.Clear(); if (pressed) try { Button(false, false); } catch (Failure) { }
+        lock (gate) { for (var i = Held.Count - 1; i >= 0; i--) try { Send(Held[i]); } catch (Failure) { } Held.Clear(); }
+    }
+    /// <summary>操作の途中でも、押しているものを離し、この後は何も送らない</summary>
+    public static void Quit() { lock (gate) { Release(); over = true; } }
+}
+
+/// <summary>アプリと、そこから生まれたすべてのプログラムの入れ物。間に立つものが先に終わっても、OS が覚えている。
+/// この実行ファイルを「run アプリ 引数」で動かすと、アプリを入れ物に入れてから始め、終わったら、残ったものを止めてから終わる</summary>
+static class Job
+{
+    [StructLayout(LayoutKind.Sequential)] struct Limits { public long ProcessTime, JobTime; public uint Flags; public UIntPtr Least, Most; public uint Active; public UIntPtr Affinity; public uint Priority, Scheduling; }
+    [StructLayout(LayoutKind.Sequential)] struct Extended { public Limits Basic; public ulong A, B, C, D, E, F; public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int Size; public string A, Desktop, Title; public int X, Y, Width, Height, XCount, YCount, Fill, Flags; public short Show, B; public IntPtr C, In, Out, Error; }
+    [StructLayout(LayoutKind.Sequential)] struct StartupMore { public Startup Basic; public IntPtr List; }
+    [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr Process, Thread; public int Pid, Tid; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr security, string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr OpenJobObject(uint access, bool inherit, string name);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int which, ref Extended info, int size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int which, IntPtr info, int size, IntPtr needed);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr what, IntPtr value, IntPtr size, IntPtr was, IntPtr back);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr job, uint code);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string file, StringBuilder line, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr env, string dir, ref StartupMore how, out Started made);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);
+    [DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    static string Name(int pid) { return "Local\\anomalyhunt-" + pid; }
+
+    /// <summary>いま入っているもの</summary>
+    static HashSet<int> Inside(IntPtr job)
+    {
+        for (var room = 256; ; room *= 4)
+        {
+            var size = 8 + IntPtr.Size * room; var at = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (QueryInformationJobObject(job, 3, at, size, IntPtr.Zero)) return new HashSet<int>(Enumerable.Range(0, Marshal.ReadInt32(at, 4)).Select(i => (int)Marshal.ReadIntPtr(at, 8 + IntPtr.Size * i).ToInt64()));
+                if (Marshal.GetLastWin32Error() != 234 || room > 100000) throw new Failure("アプリのプロセスを調べられません"); // 234: 入りきらない
+            }
+            finally { Marshal.FreeHGlobal(at); }
+        }
+    }
+    /// <summary>空になるまで待つ。止めてから待てば、true のとき、残ったものはない</summary>
+    static bool Empty(IntPtr job, int ms) { for (var i = 0; ; i += 50) { if (Inside(job).Count == 0) return true; if (i >= ms) return false; Thread.Sleep(50); } }
+
+    public static int Run()
+    {
+        Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+        // 引数は、受け取った形のまま渡す。この実行ファイルの名前と「run」だけを除く
+        var line = Regex.Replace(Environment.CommandLine, "^\\s*(\"[^\"]*\"|\\S+)\\s+(\"run\"|run)\\s+", "");
+        var job = CreateJobObject(IntPtr.Zero, Name(Process.GetCurrentProcess().Id)); var info = new Extended(); info.Basic.Flags = 0x2000; // 持ち主がいなくなれば、中のものを止める
+        var made = new Started(); var how = new StartupMore { Basic = new Startup { Size = Marshal.SizeOf(typeof(StartupMore)), Flags = 0x100, In = GetStdHandle(-10), Out = GetStdHandle(-11), Error = GetStdHandle(-12) } };
+        foreach (var h in new[] { how.Basic.In, how.Basic.Out, how.Basic.Error }) SetHandleInformation(h, 1, 1);
+        if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref info, Marshal.SizeOf(typeof(Extended)))) { Console.Error.WriteLine("アプリの入れ物を作れません: " + Marshal.GetLastWin32Error()); return 1; }
+        // 作るときから入れ物に入れる。作ってから入れると、その間に起動役が止められたとき、アプリが外に残る（PROC_THREAD_ATTRIBUTE_JOB_LIST。Windows 10 から）
+        var room = IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref room); how.List = Marshal.AllocHGlobal(room); var jobs = Marshal.AllocHGlobal(IntPtr.Size); Marshal.WriteIntPtr(jobs, job);
+        if (!InitializeProcThreadAttributeList(how.List, 1, 0, ref room) || !UpdateProcThreadAttribute(how.List, 0, (IntPtr)0x2000D, jobs, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) { Console.Error.WriteLine("アプリを入れ物に入れられません: " + Marshal.GetLastWin32Error()); return 1; }
+        if (!CreateProcess(null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0x80000, IntPtr.Zero, null, ref how, out made)) { Console.Error.WriteLine("アプリを起動できません: " + Marshal.GetLastWin32Error()); return 1; }
+        WaitForSingleObject(made.Process, 0xffffffff); uint code; GetExitCodeProcess(made.Process, out code);
+        if (!Empty(job, 3000)) { TerminateJobObject(job, 1); Empty(job, 5000); }
+        return (int)code;
+    }
+
+    static readonly Dictionary<int, IntPtr> held = new Dictionary<int, IntPtr>();
+    /// <summary>「run」で動いている pid の入れ物を持つ。持っている間は、pid が終わっても、中のものを調べて止められる</summary>
+    public static bool Hold(int pid)
+    {
+        if (held.ContainsKey(pid)) return true; var job = OpenJobObject(0x1F001F, false, Name(pid)); if (job == IntPtr.Zero) return false; held[pid] = job; return true;
+    }
+    public static HashSet<int> Pids(int pid) { IntPtr job; return held.TryGetValue(pid, out job) ? Inside(job) : null; }
+    /// <summary>残っているものを止め、止めきれなかった数を答える</summary>
+    public static int Sweep(int pid)
+    {
+        if (!Hold(pid))
+        {
+            // 入れ物は、もうない。持ち主と一緒になくなったのなら、中のものは OS が止めている。終わるのを待つ
+            for (var i = 0; ; i++) { var left = App.Links().Count(l => l[1] == pid); if (left == 0 || i >= 50) return left; Thread.Sleep(100); }
+        }
+        var job = held[pid]; if (Inside(job).Count > 0) { TerminateJobObject(job, 1); if (!Empty(job, 5000)) return Inside(job).Count; }
+        Native.CloseHandle(job); held.Remove(pid); return 0;
     }
 }
 
@@ -262,15 +342,29 @@ class App
     public App(int id)
     {
         pid = id; try { using (var p = Process.GetProcessById(id)) if (p.HasExited) throw new ArgumentException(); } catch (Exception) { throw new Failure("アプリが動いていません"); }
-        pids = Family(id); Look();
+        pids = Job.Pids(id) ?? Family(id); pids.Add(id); Look();
     }
-    static HashSet<int> Family(int root)
+    static long Born(int id) { try { using (var p = Process.GetProcessById(id)) return p.HasExited ? 0 : p.StartTime.Ticks; } catch (Exception) { return 0; } }
+    public static List<int[]> Links()
     {
         var links = new List<int[]>(); var shot = Native.CreateToolhelp32Snapshot(2, 0);
-        try { var e = new Native.ProcessEntry(); e.Size = (uint)Marshal.SizeOf(typeof(Native.ProcessEntry)); for (var ok = Native.Process32First(shot, ref e); ok; ok = Native.Process32Next(shot, ref e)) links.Add(new[] { (int)e.Id, (int)e.Parent }); }
-        finally { Native.CloseHandle(shot); }
-        var all = new HashSet<int> { root }; for (var more = true; more; ) { more = false; foreach (var l in links) if (all.Contains(l[1]) && l[0] != 0 && all.Add(l[0])) more = true; }
-        return all;
+        try { var e = new Native.ProcessEntry(); e.Size = (uint)Marshal.SizeOf(typeof(Native.ProcessEntry)); for (var ok = Native.Process32First(shot, ref e); ok; ok = Native.Process32Next(shot, ref e)) if (e.Id != 0) links.Add(new[] { (int)e.Id, (int)e.Parent }); }
+        finally { Native.CloseHandle(shot); } return links;
+    }
+    /// <summary>そのプロセスと、そこから生まれたもの。親の番号は、親が終わった後も残るので、親より前に始まったものは、番号が同じだった別のプログラムの子</summary>
+    static HashSet<int> Family(int root)
+    {
+        var links = Links(); var born = new Dictionary<int, long> { { root, Born(root) } }; var not = new HashSet<int>();
+        for (var more = true; more; )
+        {
+            more = false;
+            foreach (var l in links)
+            {
+                long up; if (born.ContainsKey(l[0]) || not.Contains(l[0]) || !born.TryGetValue(l[1], out up)) continue;
+                var at = Born(l[0]); if (at != 0 && at >= up) { born[l[0]] = at; more = true; } else not.Add(l[0]);
+            }
+        }
+        return new HashSet<int>(born.Keys);
     }
     public void Look()
     {
@@ -404,7 +498,7 @@ static class Tree
     static string Content(AutomationElement e)
     {
         if (Read(e, AutomationElement.IsValuePatternAvailableProperty, false)) return Text(e, ValuePattern.ValueProperty);
-        try { object p; if (e.TryGetCurrentPattern(TextPattern.Pattern, out p)) return ((TextPattern)p).DocumentRange.GetText(100000).TrimEnd('\r', '\n').Replace("\r\n", "\n").Replace('\r', '\n'); } catch (Exception) { unread = true; }
+        try { object p; if (e.TryGetCurrentPattern(TextPattern.Pattern, out p)) { var all = ((TextPattern)p).DocumentRange.GetText(100001); if (all.Length > 100000) unread = true; return all.TrimEnd('\r', '\n').Replace("\r\n", "\n").Replace('\r', '\n'); } } catch (Exception) { unread = true; }
         return "";
     }
     static string Chosen(AutomationElement e)
@@ -542,6 +636,8 @@ static class Program
             case "trusted": return true;
             case "locked": return Screen.Locked();
             case "folders": return Files.Folders();
+            case "job": return Job.Hold((int)Number(r, "pid", 0));
+            case "sweep": return Job.Sweep((int)Number(r, "pid", 0));
             case "list": return Win.All().Where(w => !w.Menu).Select(w => w.Outward()).ToList();
             case "screens": return Screen.Works().Select(Screen.Named).ToList();
             case "capture": Screen.Capture(new IntPtr((long)Number(r, "window", 0)), Words(r, "file")); return null;
@@ -558,6 +654,7 @@ static class Program
             case "shown":
                 way = Tree.Trail(app, Items(r, "path")); if (way == null) return false;
                 var above = Number(r, "above", -1); return Tree.Lands(way.Skip(above < 0 ? way.Count - 1 : (int)above).ToList(), x, y);
+            case "family": return app.Pids.ToArray();
             case "holders": return Files.Held((Items(r, "files") ?? new object[0]).Select(f => f.ToString()).Where(File.Exists).ToArray(), app.Pids);
             case "action": way = Tree.Trail(app, Items(r, "path")); if (way == null) throw new Failure("対象が見つかりません"); Tree.Do(way.Last()); return null;
             case "reveal":
@@ -620,12 +717,16 @@ static class Program
     }
 
     [MTAThread]
-    static void Main()
+    static int Main(string[] args)
     {
+        if (args.Length > 1 && args[0] == "run") return Job.Run();
         var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 1000 }; var utf8 = new UTF8Encoding(false);
         var input = new StreamReader(Console.OpenStandardInput(), utf8); var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true, NewLine = "\n" };
-        Console.CancelKeyPress += delegate { Hand.Release(); };
-        for (string line; (line = input.ReadLine()) != null; )
+        Console.CancelKeyPress += delegate { Hand.Quit(); };
+        // 長押しなどの途中でも、呼んだ側が終わったら、すぐに離して終わる
+        var lines = new System.Collections.Concurrent.BlockingCollection<string>();
+        new Thread(delegate() { try { for (string l; (l = input.ReadLine()) != null; ) lines.Add(l); } catch (IOException) { } Hand.Quit(); Environment.Exit(0); }) { IsBackground = true }.Start();
+        foreach (var line in lines.GetConsumingEnumerable())
         {
             Args ask; try { ask = json.Deserialize<Args>(line); } catch (Exception) { continue; } if (ask == null) continue;
             object id; var answer = new Args { { "id", ask.TryGetValue("id", out id) ? id : 0 } };
@@ -635,6 +736,6 @@ static class Program
             catch (Exception e) { answer["error"] = e.GetType().Name + ": " + e.Message; }
             output.WriteLine(json.Serialize(answer));
         }
-        Hand.Release();
+        return 0;
     }
 }

@@ -11,7 +11,7 @@ unset DISPLAY WAYLAND_DISPLAY; mkdir -p -m 1777 /tmp/.X11-unix
 case "$kind" in
   x11) export DISPLAY=:77 XDG_SESSION_TYPE=x11; Xvfb :77 -screen 0 1920x1200x24 +extension Composite > "$log" 2>&1 & wait_for 'xdpyinfo >/dev/null 2>&1'; openbox >> "$log" 2>&1 & ;;
   sway|wayland-only) export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
-    conf=/tmp/sway.conf; { echo 'output HEADLESS-1 resolution 1920x1200 position 0,0'; [ "$kind" = sway ] && echo 'xwayland force' || echo 'xwayland disable'; echo "exec 'env > /tmp/sway.env'"; } > "$conf"; rm -f /tmp/sway.env
+    conf=/tmp/sway.conf; { echo 'output HEADLESS-1 resolution 1920x1200 position 0,0'; [ "$kind" = sway ] && echo 'xwayland force' || echo 'xwayland disable'; printf 'bar guard {\n mode invisible\n position top\n status_command while :; do echo 88888888888888888888 iiiiiiiiiiii ひみつの知らせ; sleep 1; done\n}\n'; echo "exec 'env > /tmp/sway.env'"; } > "$conf"; rm -f /tmp/sway.env
     sway -c "$conf" > "$log" 2>&1 & wait_for '[ -s /tmp/sway.env ]'; while IFS= read -r l; do case "$l" in WAYLAND_DISPLAY=*|DISPLAY=*|SWAYSOCK=*) export "${l?}";; esac; done < /tmp/sway.env ;;
   weston) export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=weston WAYLAND_DISPLAY=wayland-9; weston --backend=headless --renderer=pixman --xwayland --width=1600 --height=1000 --socket=wayland-9 --idle-time=0 > "$log" 2>&1 &
     wait_for 'grep -q "xserver listening on display" "$log"'; export DISPLAY; DISPLAY=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$log") ;;

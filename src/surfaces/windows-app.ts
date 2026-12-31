@@ -1,10 +1,10 @@
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type { WindowsAppTarget } from '../types.js';
 import { AbortError, delay } from '../core/errors.js';
 import { assertExecutable, bareName } from '../platform/bundle.js';
 import { homeEnv } from '../platform/home.js';
-import { AgentHelper } from '../platform/helper.js';
+import { AgentHelper, windowsHelper } from '../platform/helper.js';
 import { killGroup, run } from '../platform/os.js';
 import { placesOf, snapshot } from '../platform/snapshot.js';
 import { DesktopAppSurface } from './desktop-app.js';
@@ -20,7 +20,7 @@ export class WindowsAppSurface extends DesktopAppSurface<WindowsAppTarget> {
     return { exe, names: [...new Set([...[this.target.identifier ?? []].flat(), bareName(exe)])] };
   }
   /** WebView2 は、読み上げソフトを見つけたときだけ、画面の中身を部品として伝える。始めから伝えさせる */
-  protected async surroundings(home: string) { await this.redirected(home); return { ...await homeEnv(home), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `${this.target.env?.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? ''} --force-renderer-accessibility`.trim() }; }
+  protected async surroundings(home: string) { await this.redirected(home); this.runner = await windowsHelper(this.dir); return { ...await homeEnv(home), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `${this.target.env?.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? ''} --force-renderer-accessibility`.trim() }; }
   private checked = false;
   /** アプリの多くは、保存先を環境変数ではなく OS に尋ねる。差し替えた環境で OS が答える場所を、アプリを起動する前に確かめる */
   private async redirected(home: string) {
@@ -36,11 +36,16 @@ export class WindowsAppSurface extends DesktopAppSurface<WindowsAppTarget> {
   protected async opened(names: string[]) {
     const files = await snapshot(await placesOf(names)); if (!files) throw new Error('普段のデータのファイルが多すぎて、開いていないかを確かめられません');
     const held = await this.ask<string | null>('holders', { files: [...files.keys()] }); if (held) return held;
-    const script = `$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine; $mine = @(${this.child!.pid}); for ($n = 0; $n -ne $mine.Count) { $n = $mine.Count; foreach ($p in $all) { if (($mine -contains $p.ParentProcessId) -and -not ($mine -contains $p.ProcessId)) { $mine += $p.ProcessId } } }; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $all | Where-Object { $mine -contains $_.ProcessId } | ForEach-Object { "> $($_.CommandLine)" }`;
+    const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; $mine = @(${(await this.ask<number[]>('family')).join(',')}); Get-CimInstance Win32_Process | Where-Object { $mine -contains $_.ProcessId } | ForEach-Object { '>' + $_.CommandLine }`;
     const { stdout } = await run('powershell', ['-NoProfile', '-Command', script], { windowsHide: true, timeout: 30_000 }); if (!stdout.includes('>')) throw new Error('アプリのプロセスを確かめられません');
     const home = this.folder.dir.toLowerCase() + path.sep;
     return [...stdout.matchAll(/--user-data-dir=(?:"([^"]+)"|(\S+))/g)].map((m) => m[1] ?? m[2]).find((d) => !(path.resolve(d).toLowerCase() + path.sep).startsWith(home));
   }
+  private runner = '';
+  /** 間に立つプログラムが先に終わると、親子の番号ではたどれない。OS の入れ物（Job Object）に入れて起動し、中のものをまとめて調べ、止める */
+  protected override run(exe: string, args: string[], env: Record<string, string>): ChildProcess { return spawn(this.runner, ['run', exe, ...args], { cwd: this.dir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); }
+  protected override async appeared() { return await this.ask<boolean>('job').catch(() => false) && super.appeared(); }
+  protected override async stopRest() { return !await this.helper?.call<number>('sweep', { pid: this.child!.pid }); }
   /** Windows には、終わるように頼む合図がない。ウィンドウを閉じて待ち、応えなければ止める */
   protected override async finish(c: ChildProcess) {
     await this.ask('quit').catch(() => {}); for (let i = 0; i < 30 && this.running; i++) await delay(100);

@@ -9,12 +9,13 @@ import ctypes
 import ctypes.util
 import json
 import os
+import re
 import signal
 import struct
 import subprocess
 import sys
 import time
-from wayland import Failure, Sway
+from wayland import Failure, Sway, crossed
 
 
 # ---------------------------------------------------------------- 読み上げの情報（AT-SPI）
@@ -22,7 +23,7 @@ AT_ERROR = ''
 try:
     import gi
     gi.require_version('Atspi', '2.0')
-    from gi.repository import Atspi, GLib
+    from gi.repository import Atspi, Gio, GLib
     if Atspi.init() not in (0, 1):
         AT_ERROR = '読み上げの仕組み（AT-SPI）につながりません'
     else:
@@ -194,8 +195,11 @@ def related(a, kind):
 
 
 def children(a):
-    out = []
-    for i in range(min(attempt(a.get_child_count, default=0), 2000)):
+    global unread
+    out, n = [], attempt(a.get_child_count, default=0)
+    if n > 2000:
+        unread = True  # 時間がかかりすぎるので、残りは読まない
+    for i in range(min(n, 2000)):
         c = attempt(a.get_child_at_index, i)
         if c is not None:
             out.append((i, c))
@@ -380,6 +384,7 @@ class X11:
         self.root = x.XDefaultRootWindow(self.d)
         self.atoms = {}
         self.spare = None
+        self.down, self.caps = [], False
         self.lent = {}
         self.turn = 0
 
@@ -511,7 +516,7 @@ class X11:
     def dialog(self, w):
         return self.atom('_NET_WM_WINDOW_TYPE_DIALOG') in (self.prop(w['xid'], '_NET_WM_WINDOW_TYPE') or [])
 
-    def belongs(self, w, mine):
+    def belongs(self, w, mine, _portals):
         """ファイルを選ぶダイアログなどは、OS の別のプロセスが描く。アプリのウィンドウに付いているものだけを、アプリのものとみなす"""
         return self.number(w['xid'], 'WM_TRANSIENT_FOR') in mine
 
@@ -569,12 +574,27 @@ class X11:
         self.sync()
 
     def button(self, n, down):
-        self.t.XTestFakeButtonEvent(self.d, n, 1 if down else 0, 0)
-        self.sync()
+        self.hold(self.t.XTestFakeButtonEvent, n, down)
 
     def raw_key(self, code, down):
-        self.t.XTestFakeKeyEvent(self.d, code, 1 if down else 0, 0)
+        self.hold(self.t.XTestFakeKeyEvent, code, down)
+
+    def hold(self, send, n, down):
+        """押したままのものを覚えておく。途中で止められても、人の操作に残さない"""
+        if down:
+            self.down.append((send, n))
+        send(self.d, n, 1 if down else 0, 0)
         self.sync()
+        if not down and (send, n) in self.down:
+            self.down.remove((send, n))
+
+    def release(self):
+        for send, n in reversed(self.down[:]):
+            self.hold(send, n, False)
+        if self.caps:
+            self.x.XkbLockModifiers(self.d, 0x100, 2, 2)
+            self.caps = False
+            self.sync()
 
     def state(self):
         s = KeyState()
@@ -630,8 +650,8 @@ class X11:
         if shift and 'Shift' not in modifiers:
             held.append(self.code(MODIFIERS['Shift'])[0])
         # Caps Lock が入ったままだと、大文字と小文字が入れ替わる
-        caps = self.state().locked_mods & 2
-        if caps:
+        self.caps = bool(self.state().locked_mods & 2)
+        if self.caps:
             self.x.XkbLockModifiers(self.d, 0x100, 2, 0)
         try:
             for h in held:
@@ -640,11 +660,7 @@ class X11:
             time.sleep(0.008)
             self.raw_key(code, False)
         finally:
-            for h in reversed(held):
-                self.raw_key(h, False)
-            if caps:
-                self.x.XkbLockModifiers(self.d, 0x100, 2, 2)
-                self.sync()
+            self.release()
 
     # ---- 撮影
     def capture(self, w, file):
@@ -670,6 +686,12 @@ class X11:
                     pix = 0
         try:
             self.failed = False
+            if not pix:
+                # 画面をそのまま写すことになるので、手前に重なったほかのアプリの中身を、記録に残さない
+                all_ = self.windows()
+                at = next((i for i, o in enumerate(all_) if w in (o['id'], o['xid'])), None)
+                if at is None or any(o['pid'] != all_[at]['pid'] and o['title'] != OURS and crossed(o['frame'], all_[at]['frame']) for o in all_[:at]):
+                    raise Failure('ほかのウィンドウが重なっているため、撮影できません')
             img = self.x.XGetImage(self.d, pix or w, 0, 0, a.width, a.height, 0xffffffff, 2)
             if not img:
                 raise Failure('ウィンドウを撮影できません')
@@ -797,6 +819,35 @@ def family(pid):
     return out
 
 
+def portals(pids):
+    """ファイルを選ぶダイアログなどを描く OS のプロセス（ポータル）のうち、いま、このアプリの頼みだけに応えているもの。
+    ダイアログからは持ち主が分からないので、ポータルが頼みごとに出している、頼んだ側のつながりの番号が入った名前から調べる"""
+    if 'portals' in memo:
+        return memo['portals']
+    out = memo['portals'] = set()
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+        def ask(to, path, what, name, *a):
+            return bus.call_sync(to, path, what, name, GLib.Variant('(s)', a) if a else None, None, 0, 2000, None).unpack()[0]
+        dbus = ('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus')
+        names = [n for n in ask(*dbus, 'ListNames') if n.startswith('org.freedesktop.impl.portal.')]
+    except Exception:  # noqa: BLE001
+        memo['blurred'] = True
+        return out
+    for n in names:
+        try:
+            tree = ask(n, '/org/freedesktop/portal/desktop/request', 'org.freedesktop.DBus.Introspectable', 'Introspect')
+            who = {ask(*dbus, 'GetConnectionUnixProcessID', ':' + c.replace('_', '.')) for c in re.findall(r'<node name="(\d+_\d+)"', tree)}
+            if who and who <= pids:
+                out.add(ask(*dbus, 'GetConnectionUnixProcessID', n))
+            elif who & pids:
+                memo['blurred'] = True  # どれがこのアプリのダイアログか、見分けられない
+        except Exception:  # noqa: BLE001  持ち主を確かめられなければ、このアプリのものとはみなさない
+            memo['blurred'] = True
+    return out
+
+
 gathered = set()  # 位置を確かめ終えたダイアログ
 
 
@@ -809,7 +860,7 @@ class App:
         if x11:
             self.others = [w for w in x11.windows() if w['title'] != OURS]
             mine = {w['xid'] for w in self.others if w['pid'] in self.pids}
-            self.windows = [w for w in self.others if w['pid'] in self.pids or x11.belongs(w, mine)]
+            self.windows = [w for w in self.others if w['pid'] in self.pids or (mine and x11.belongs(w, mine, lambda: portals(self.pids)))]
 
     def gather(self, area):
         """操作パネルの下や画面の外にはみ出したダイアログを、1度だけ、見える範囲に寄せる"""
@@ -842,8 +893,8 @@ class App:
                 pid = a.get_process_id() if a is not None else 0
             except Exception:  # noqa: BLE001  ほかのアプリが答えなくても、かまわない
                 continue
-            # ウィンドウの親子が分からない画面では、ファイルを選ぶダイアログ（ポータル）が開いていれば、アプリのものとみなす
-            portal = not x11 and pid not in self.pids and str(attempt(a.get_name, default='')).startswith('xdg-desktop-portal')
+            # ウィンドウの一覧が分からない画面でも、ファイルを選ぶダイアログ（ポータル）は、このアプリが頼んだものだけを扱う
+            portal = not x11 and pid not in self.pids and str(attempt(a.get_name, default='')).startswith('xdg-desktop-portal') and pid in portals(self.pids)
             if pid not in self.pids and pid not in foreign and not portal:
                 continue
             # 前に読んだ値が残らないように、毎回、控えを捨てる。控えを使わない設定（Cache.NONE）は、読む途中で止まることがある
@@ -931,6 +982,14 @@ class App:
                 time.sleep(0.1)
             else:
                 raise Failure('押す場所が、ほかのアプリのウィンドウに隠れています')
+        # 通知などの面は、ウィンドウの一覧に出てこない。消えるのを少し待つ
+        for i in range(20) if wayland else []:
+            if x11.clear(points):
+                break
+            time.sleep(0.1)
+        else:
+            if wayland:
+                raise Failure('押す場所が、通知など、ほかの面に隠れています')
 
     def focus(self):
         """カーソルのある部品"""
@@ -1071,6 +1130,7 @@ def perform(r):
     if op == 'tree':
         unread = False
         out = [node(t, p, Space(t, w), r.get('skipWeb', False)) for _, p, t, w in app.tops()]
+        unread = unread or 'blurred' in memo  # 持ち主の分からないダイアログがある
         if r.get('menus'):
             return out
         # 伏せる値が映っていないかを調べるときは、読み残しがあれば「ない」と答えさせない
@@ -1175,9 +1235,11 @@ def perform(r):
 
         def hold():
             x11.move(*at)
-            x11.button(1, True)
-            time.sleep(r.get('seconds', 1))
-            x11.button(1, False)
+            try:
+                x11.button(1, True)
+                time.sleep(r.get('seconds', 1))
+            finally:
+                x11.button(1, False)
         return restoring(hold)
     if op in ('drag', 'path'):
         points = [at, (r['toX'], r['toY'])] if op == 'drag' else [tuple(p) for p in r.get('points', [])]
@@ -1239,9 +1301,12 @@ def perform(r):
 
 
 def finish(*_):
-    if x11:
-        x11.restore()
-    os._exit(0)
+    try:
+        if x11:
+            x11.release()
+            x11.restore()
+    finally:
+        os._exit(0)
 
 
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

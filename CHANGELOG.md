@@ -4,6 +4,7 @@
 
 ### 導入
 - **変更**：`electron` を `peerDependencies`（28 以降）に移した。プロジェクトに入っているものを使う。設定の `electron` で、本体の場所も指定できる
+- **変更**：`electron` の実行先でテストするアプリは、Electron 30.5.1 以降が必要。古い版は、Playwright から操作できないので、起動の前に断る（操作パネルに使う Electron は、28 以降のまま）
 - **Windows と Linux（X11・Wayland）に対応した。** Chrome・Electron・Android のアプリと、その OS のアプリを動かせる。iOS は、これからも macOS だけ
   - 実行先に `windows-app` と `linux-app` を追加。普段のデータの名前が実行ファイルと違うときは、`identifier` に書く
   - 設定にある、別の OS 用の実行先は、選べるものから外す
@@ -12,6 +13,7 @@
 
 ### 起動と条件
 - Electron に、`electronArgs`（アプリの場所より前に置く引数）と、`isolation: 'home'`（ホームフォルダごと分ける）を追加
+- **変更**：Electron のアプリが、操作の途中で 30 秒答えなければ、待つのをやめて、その項目を失敗にする。送りかけのキーなどが後から効かないように、アプリを止め、次の項目は開き直したアプリで進む（これまでは、待ち続けて、実行が終わらなかった）
 - 項目ごとの起動の条件（`launch`）と、Chrome の条件（`browser`：大きさ・タイムゾーン・配色・先に動かす処理・通信の差し替え）を追加
 - `prepare` と `seed` に、アプリの保存場所（`appDir`）を渡す。`appStorage` に `seed` を追加
 - 1つの項目で、アプリを複数動かせる（`instances`・`t.app`）

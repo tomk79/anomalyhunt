@@ -2,7 +2,7 @@
 // 本物のマウスとキーボードの入力を送るので、1つずつ進めます。実行中は、ほかのアプリを操作しないでください。Linux は test/linux/run.sh で、Docker の中でも動かせます
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -28,7 +28,7 @@ const sample = path.join(SAMPLE, 'anomalyhunt.config.mjs'), app = { kind: `${OS}
 const tools = (more = {}) => config(more.name ?? 'tools', { kind: 'electron', entry: path.join(here, 'electron-tools'), isolation: 'home', ...more.target }, scenarios('scenarios-tools'));
 
 test('Electron: 見本が、ソースからの起動で最後まで通る', { skip: off }, async (t) => { const { code, out } = await hunt(t, sample); assert.equal(code, 0, out); });
-test('Electron: 見本が、画面を出さなくても通る', { skip: x11 }, async (t) => { const { code, out } = await hunt(t, sample, ['--headless']); assert.equal(code, 0, out); });
+test('Electron: 見本が、画面を出さなくても通る', { skip: off }, async (t) => { const { code, out } = await hunt(t, sample, ['--headless']); assert.equal(code, 0, out); });
 test('Electron: 配布と同じ形でも、同じシナリオが通る', { skip: off }, async (t) => {
   const dir = path.join(TMP, 'packaged', 'memo'), exe = OS === 'windows' ? '.exe' : ''; await rm(path.dirname(dir), { recursive: true, force: true }); await mkdir(path.dirname(dir), { recursive: true });
   await cp(path.join(ROOT, 'node_modules', 'electron', 'dist'), dir, { recursive: true, dereference: true }); await cp(path.join(SAMPLE, 'app'), path.join(dir, 'resources', 'app'), { recursive: true }); await rename(path.join(dir, `electron${exe}`), path.join(dir, `memo${exe}`));
@@ -44,6 +44,10 @@ test('Electron: ホームごと分けた起動と保存先・複数のアプリ'
 test('Electron: 複数のウィンドウ・ファイル・OS のメニュー', { skip: x11 }, async (t) => { const { code, out } = await hunt(t, await tools({ name: 'tools-2', target: { tileWindows: true } }), [], {}, ['02-1', '02-2', '02-3']); assert.equal(code, 0, out); });
 test('Electron: アプリの始まりと終わり・メニューバー・閉じるまで止まるダイアログ', { skip: off }, async (t) => { const { code, out } = await hunt(t, await tools({ name: 'tools-3' }), [], {}, ['03']); assert.equal(code, 0, out); });
 
+test('Electron: アプリが答えなくなっても、止まり続けない。送りかけた操作を、後から効かせない', { skip: off }, async (t) => {
+  const { code, out } = await hunt(t, await config('stuck', { kind: 'electron', entry: path.join(here, 'electron-tools'), isolation: 'home' }, scenarios('scenarios-stuck')));
+  if (OS === 'linux' && !process.env.DISPLAY) { assert.equal(code, 1, out); assert.match(out, /アプリが答えないため、保存先を確かめられません/); assert.match(out, /成功 2/); } else assert.equal(code, 0, out);
+});
 test('OS のアプリ: 入力・保存・ダイアログが、モバイルと同じシナリオで通る', { skip: native }, async (t) => { await build(); const { code, out } = await hunt(t, await config('app-1', app, scenarios('scenarios')), [], {}, ['1', '2-1', '2-2', '2-5']); assert.equal(code, 0, out); });
 test('OS のアプリ: 部品とスクロールが、モバイルと同じシナリオで通る', { skip: native }, async (t) => { await build(); const { code, out } = await hunt(t, await config('app-2', app, scenarios('scenarios')), [], {}, ['2-6', '2-7', '2-8', '2-9', '2-10', '2-11', '2-12']); assert.equal(code, 0, out); });
 test('OS のアプリ: メニューバーから選べる', { skip: native }, async (t) => {
@@ -57,6 +61,11 @@ for (const [title, inner, kept] of [['普段の場所に書く', '', 'precious.t
   const env = OS === 'windows' ? { USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local') } : { HOME: home, XDG_DATA_HOME: '', XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_STATE_HOME: '' };
   const { code, out } = await hunt(t, await config(`app-elsewhere${inner}`, { ...app, env: { AH_ELSEWHERE: usual } }, scenarios('scenarios')), [], env);
   assert.equal(code, 1, out); assert.match(out, /普段のデータの場所が書き換わりました/); assert.ok((await readdir(usual)).includes(kept));
+});
+for (const linked of [false, true]) test(`OS のアプリ: ホーム直下の普段のデータを開いただけでも${linked ? '（別の場所へのリンクでも）' : ''}、何も消さずに中止する`, { skip: native || (OS !== 'linux' && 'Linux だけの置き場所です') }, async (t) => {
+  await build(); const home = await tempDir(t), file = path.join(home, `.${NAME}`, 'data.db'), to = linked ? path.join(await tempDir(t), 'personal.db') : file; await mkdir(path.dirname(file)); await writeFile(to, '大事'); if (linked) await symlink(to, file);
+  const { code, out } = await hunt(t, await config(`app-open${linked}`, { ...app, env: { AH_KEEP_OPEN: file } }, scenarios('scenarios')), [], { HOME: home, XDG_DATA_HOME: '', XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_STATE_HOME: '' });
+  assert.equal(code, 1, out); assert.match(out, /普段のデータを開いています/); assert.equal(await readFile(file, 'utf8'), '大事');
 });
 test('アプリが手前にあるままで、Ctrl+Alt+Space で一時停止と再生を切り替えられる', { skip: x11 }, async (t) => {
   const { panel, phase, text } = await openPanel(t, ['1-1', '--speed', '1'], path.relative(WEB_SAMPLE, path.join(here, 'electron-dialog', '..', '..', '..', 'sample', 'electron', 'anomalyhunt.config.mjs')), { ANOMALYHUNT_TEST_KEY: 'real' });

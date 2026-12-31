@@ -7,6 +7,8 @@ const gone = async (t, app) => {
 };
 /** アプリを自分で終わらせる */
 const quit = async (t, app) => { await app.evaluateMain('アプリを終わらせる', ({ app }) => { setTimeout(() => app.quit(), 50); }); await gone(t, app); };
+/** 本物のマウスが届かない画面（XWayland のない Wayland） */
+const adrift = process.platform === 'linux' && !process.env.DISPLAY;
 export default category('03', '始まりと終わり', [
   item('03-1', '一緒に動かすアプリが、途中で終わる', { instances: { 相手: {} } }, async (t) => {
     await t.step('相手だけを終わらせる', 'こちらは動き続ける', async () => { await quit(t, t.app('相手')); await t.see('引数なし'); });
@@ -19,7 +21,7 @@ export default category('03', '始まりと終わり', [
   item('03-5', 'アプリのメニューから続けて選んでも、選んだ数だけ動く', async (t) => {
     await t.step('メニューから3回数える', '「3 回」と出る', async () => { for (const n of [1, 2, 3]) { await t.menu('道具箱', '数える'); await t.check('数えた', () => t.evaluate('すぐに読む', (x) => document.querySelector('#out').textContent === x, `${n} 回`)); } });
     await t.step('アプリがしばらく答えなくなる仕事を、メニューから始める', '終わるのを待って、先へ進む', async () => { await t.menu('道具箱', '重い仕事'); await t.see('終えた'); });
-    await t.step('閉じるまで止まるダイアログを、メニューから開く', '答えると、先へ進む', async () => { await t.menu('道具箱', '尋ねる'); await assert.rejects(t.menu('道具箱', '数える'), /アプリが答えない/); await t.tap({ role: 'button', name: 'はい' }); await t.see('答えた'); });
+    if (!adrift) await t.step('閉じるまで止まるダイアログを、メニューから開く', '答えると、先へ進む', async () => { await t.menu('道具箱', '尋ねる'); await assert.rejects(t.menu('道具箱', '数える'), /アプリが答えない/); await t.tap({ role: 'button', name: 'はい' }); await t.see('答えた'); });
     await t.step('入れ子のメニューから終わらせる', 'アプリが終わる', async () => { await t.menu('道具箱', '棚', '終わる'); await gone(t, t); });
   }),
   item('03-7', '修飾キーとファンクションキーを組み合わせる', async (t) => {

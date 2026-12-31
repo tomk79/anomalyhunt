@@ -12,7 +12,7 @@ import { appNames, assertExecutable, executableOf } from '../platform/bundle.js'
 import { areaOf, float, canPoint, captureWindowPng, inPixels, openHelper } from '../platform/desktop.js';
 import { furnishHome, homeEnv, linuxDisplayEnv } from '../platform/home.js';
 import { menuName, type Helper } from '../platform/helper.js';
-import { OS } from '../platform/os.js';
+import { OS, run } from '../platform/os.js';
 import { inPage } from './in-page.js';
 import { linuxBrowserArgs, SANDBOX_HINTS, sandboxWorks } from './linux-browser.js';
 import { UsualData } from '../platform/snapshot.js';
@@ -31,12 +31,27 @@ export async function electronBinary(dir: string, given?: string): Promise<strin
   catch (e) { throw new AbortError('このプロジェクトに Electron が見つかりません', ['npm install を済ませてください', '別の場所にあるものを使うときは、設定の electron に、本体の場所を書いてください', messageOf(e).split('\n')[0]], 'preflight'); }
 }
 
+const OLD_ELECTRON = 'テストするアプリの Electron が古いと、外から操作できません（Playwright が、Node.js 20.16 以降を含む Electron を必要とします）。Electron 30.5.1 以降に上げてください';
+/** 外から操作できない古い Electron を、起動の前に断る。アプリは動かさず、本体の Node だけに尋ねる */
+export async function assertDrivable(binary: string) {
+  const { stdout } = await run(binary, ['-p', "typeof process.getBuiltinModule"], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30_000, windowsHide: true });
+  if (stdout.trim() !== 'function') throw new AbortError('この版の Electron のアプリは、外から操作できません', [OLD_ELECTRON], 'preflight');
+}
+
 /** ウィンドウが入れ替わる間など、1つも見えないことがある。その間だけ待つ */
 const WINDOW_MS = 1000;
 /** 選んだことがアプリに届くのを待つ時間。ふつうは 0.4 秒ほどで届く */
 const MENU_MS = 3000;
 /** 選んだことで重い処理が始まると、アプリはしばらく答えない。それを待つ時間 */
 const MENU_BUSY_MS = 10_000;
+/** アプリの側では、期限を過ぎたら選ばない。待つ側は、答えが届く分だけ長く待つ。失敗にした後で、選んだことが効かないようにするため */
+const LATE_MS = 3000;
+/** 見張る操作。evaluate と evaluateMain は、呼ぶ側が制限時間を持つ */
+const WATCHED = ['launch', 'begin', 'restart', 'recalibrate', 'front', 'useWindow', 'bounds', 'setBounds', 'find', 'reveal', 'toScreen', 'highlight', 'focused', 'tap', 'doubleTap', 'hover', 'rightClick', 'longPress', 'drag', 'trace', 'attach', 'dropFiles', 'paste', 'select', 'setPicker', 'clearFocused', 'type', 'insert', 'insertEnd', 'key', 'menu', 'open', 'back', 'reload', 'route', 'setColorScheme', 'settle', 'screenshot'];
+/** 見張る操作のうち、後から終わっても、アプリの状態を変えないもの */
+const READING = ['recalibrate', 'bounds', 'find', 'toScreen', 'highlight', 'focused', 'settle', 'screenshot'];
+/** 重い処理をしているだけのこともあるので、長めに待つ */
+const STUCK_MS = 30_000;
 /** 届いたかを確かめられない項目を選んだ後に、アプリに尋ねるのを控える時間 */
 const MENU_GAP_MS = 600;
 /**
@@ -91,14 +106,34 @@ export class ElectronSurface extends PlaywrightSurface {
   private kill = () => { this.proc?.kill('SIGKILL'); };
   private get running() { return !!this.app && this.proc?.exitCode === null && this.proc.signalCode === null; }
   private live() { if (!this.running) throw new CheckError('アプリが終了しました'); return this.app!; }
-  constructor(private target: ElectronTarget, private name: string, private dir: string, private binary?: string) { super(); }
+  constructor(private target: ElectronTarget, private name: string, private dir: string, private binary?: string) {
+    super(); for (const k of WATCHED) { const act = (this as any)[k]; if (act) (this as any)[k] = (...a: unknown[]) => this.watched(act.apply(this, a), !READING.includes(k)); }
+  }
+  /** 閉じるまで止まるダイアログの間は、アプリの主プロセスが答えず、それを待つ操作は終わらない。操作の間、答えているかを見張り、答えない時間が続いたら、待つのをやめる。
+   *  キーを押すなどの操作は、送りかけのものを取り消せず、答えるようになったときに効いてしまう。アプリを止めて、効かないようにする */
+  private async watched<T>(work: Promise<T>, acts: boolean): Promise<T> {
+    let timer: NodeJS.Timeout | undefined, over = false, gave = false;
+    const stuck = new Promise<never>((_, reject) => {
+      const ask = () => {
+        const app = this.running ? this.app : undefined, next = () => { clearTimeout(timer); if (!over) timer = setTimeout(ask, 1000); }; if (!app) return next();
+        timer = setTimeout(() => { gave = true; reject(new BusyError('アプリが答えません。閉じるまで止まるダイアログが開いていないかを確かめてください')); }, STUCK_MS); app.evaluate(() => 0).then(next, next);
+      };
+      timer = setTimeout(ask, 1000);
+    });
+    try { return await Promise.race([work, stuck]); } catch (e) {
+      if (!acts || !(e instanceof BusyError) || !gave) throw e;
+      const p = this.proc!; if (this.running) { p.kill('SIGKILL'); for (let i = 0; i < 30 && this.running; i++) await delay(100); } await Promise.race([work.catch(() => {}), delay(3000)]);
+      throw new CheckError(`アプリが ${STUCK_MS / 1000} 秒答えないので、送りかけの操作が後から効かないように、アプリを止めました。閉じるまで止まるダイアログが開いていないかを確かめてください`);
+    } finally { over = true; clearTimeout(timer); }
+  }
   get appDir() { return this.folder?.dir; }
   private get home() { return this.target.isolation === 'home'; }
 
   async preflight() {
     (await openHelper(this.dir)).close();
-    if (OS !== 'linux' || this.unsandboxed) return;
-    const binary = this.target.path ? path.resolve(this.dir, this.target.path) : await electronBinary(this.dir, this.binary); if (await sandboxWorks(binary)) return;
+    const binary = this.target.path ? path.resolve(this.dir, this.target.path) : await electronBinary(this.dir, this.binary);
+    if (!this.target.path) await assertDrivable(binary); // 配布と同じ形では、アプリが動き出すことがあるので、尋ねない
+    if (OS !== 'linux' || this.unsandboxed) return; if (await sandboxWorks(binary)) return;
     const helper = path.join(path.dirname(binary), 'chrome-sandbox');
     // 安全の仕組みなので、黙って外さない
     throw new AbortError('この OS の設定では、Electron のアプリをサンドボックス付きで起動できません', [`次のコマンドで、Electron の補助のプログラムに権限を付けると、使えるようになります: sudo chown root ${JSON.stringify(helper)} && sudo chmod 4755 ${JSON.stringify(helper)}`, "サンドボックスなしで動かしてよければ、実行先に electronArgs: ['--no-sandbox']（path で起動するときは args）を書いてください"], 'preflight');
@@ -108,14 +143,17 @@ export class ElectronSurface extends PlaywrightSurface {
     this.options = options; this.appUrl = options.url;
     this.folder = await testFolder(this.dir, `${this.home ? 'home' : 'app'}-${this.name}`);
     if (this.home) { this.usual = new UsualData(await this.names()); await this.furnish(); }
-    this.helper = await openHelper(this.dir); this.adrift = !options.headless && !await canPoint(this.dir);
+    this.helper = await openHelper(this.dir); this.adrift = !await canPoint(this.dir);
     await this.begin('/', options.launch);
   }
   protected contextOf() { return this.app!.context(); }
+  /** 画面を出さない実行では、枠を描かない。OS のダイアログの部品は、ページの中にはなく、アプリが答えないこともある */
+  override async highlight(r: Rect | null, found?: Found) { if (!this.options.headless && !isNative(found)) await super.highlight(r); }
   private routes: [Route['url'], Route['answer']][] = [];
   override async route(url: Route['url'], answer: Route['answer']) { this.routes.push([url, answer]); await super.route(url, answer); }
   async setArea(area: Rect, shared: boolean) { this.options = { ...this.options, area, shared }; }
-  override async front() { if (!this.options.headless) await (await this.app!.browserWindow(await this.page())).evaluate((w) => { w.show(); w.focus(); }); }
+  /** 閉じるまで止まるダイアログの間は、アプリが答えない。手前には、そのダイアログがある */
+  override async front() { if (!this.options.headless && !(await this.dialogs().catch(() => [])).some((d) => d.role === 'dialog')) await (await this.app!.browserWindow(await this.page())).evaluate((w) => { w.show(); w.focus(); }); }
   private async furnish() { if (this.home) await furnishHome(this.folder.dir); }
   /** 普段のデータの場所に付く、アプリの名前。ソースからの起動では、本体の識別子はどのアプリも同じなので使わない */
   private async names(): Promise<string[]> {
@@ -156,7 +194,7 @@ export class ElectronSurface extends PlaywrightSurface {
       for (const until = Date.now() + 10_000; !(await this.visible()).length; await delay(100)) if (Date.now() > until) { if (shown.isClosed()) throw new Error('最初のウィンドウが閉じたまま、次のウィンドウが出ません'); await (await this.app.browserWindow(shown)).evaluate((w) => w.show()); break; }
     } catch (e) {
       await this.stop();
-      throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください'] : []), ...(/sandbox/i.test(messageOf(e)) && OS === 'linux' ? SANDBOX_HINTS : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
+      throw new AbortError(`Electron のアプリを起動できませんでした（${messageOf(e).split('\n')[0]}）`, [...(packaged ? ['配布用のビルドで nodeCliInspect の fuse を無効にしていると、外から操作できません。fuse だけを有効にした、テスト用のビルドを指定してください', OLD_ELECTRON] : []), ...(/sandbox/i.test(messageOf(e)) && OS === 'linux' ? SANDBOX_HINTS : []), 'アプリを手で起動して、最初の画面が出るかを確かめてください']);
     }
     // 起動の画面（スプラッシュ）が、ここで閉じることがある。次のウィンドウでやり直す
     for (const until = Date.now() + 10_000; ;) {
@@ -178,7 +216,7 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** ウィンドウを並べて表示する画面（sway・i3）では、浮かせて、管理役に頼まないと、動かせない */
   /** to があれば、そこへ置く。アプリの決めた位置に直す処理（ui/linux.cjs）が動いていれば、やめさせる */
-  private async pinned(win: JSHandle<Electron.BrowserWindow>, to?: number[]) { if (OS === 'linux' && !this.options.headless && (process.env.SWAYSOCK || process.env.I3SOCK) && !this.adrift) await float({ xid: await win.evaluate((w, to) => { if (to) (w as any).anomalyhuntWant = null; return w.getNativeWindowHandle().readUInt32LE(); }, to), to }); }
+  private async pinned(win: JSHandle<Electron.BrowserWindow>, to?: number[]) { if (OS === 'linux' && !this.options.headless && (process.env.SWAYSOCK || process.env.I3SOCK) && !this.adrift) await float({ xid: await win.evaluate(async (w, to) => { if (to) { (w as any).anomalyhuntWant = null; await (w as any).anomalyhuntAsked; /* 頼み終えていたものが、後から効かないように */ } return w.getNativeWindowHandle().readUInt32LE(); }, to), to }); }
   /** 見えているウィンドウと、手前に来た順番 */
   private async visible(): Promise<{ page: Page; order: number; id: number; title: string }[]> {
     const app = this.live();
@@ -238,20 +276,24 @@ export class ElectronSurface extends PlaywrightSurface {
     }, { area: this.options.area, tile: !!this.target.tileWindows, hide: !!this.options.headless });
   }
 
+  /** 保存先を、アプリに尋ねる。閉じるまで止まるダイアログの間は、答えない */
+  private async answered<T>(work: Promise<T>, otherwise: T): Promise<T> {
+    return withTimeout(work.catch(() => otherwise), STUCK_MS, 'アプリが答えないため、保存先を確かめられません').catch((e) => { throw new AbortError(`${messageOf(e)}。何も消さずに中止しました`, ['閉じるまで止まるダイアログが開いたままなら、項目の中で答えて、閉じてください'], 'safety'); });
+  }
   async verifyIsolation() {
     if (this.home) return this.verifyHome();
-    const used = await this.app!.evaluate(({ app }) => [app.getPath('userData'), app.getPath('sessionData')]).catch(() => []);
+    const used = await this.answered(this.app!.evaluate(({ app }) => [app.getPath('userData'), app.getPath('sessionData')]), []);
     const real = await Promise.all(used.map((p) => realpath(p).catch(() => p)));
     if (real.length !== 2 || real.some((p) => p !== this.folder.dir)) throw new AbortError(`アプリが、テスト専用の保存先を使っていないため、何も消さずに中止しました。\n理由: 保存先が ${real.join('、') || '不明'} になっています`, ["アプリが app.setPath で保存先を決めている場合は、実行先に isolation: 'home' を書くと、ホームフォルダごと差し替えて動かせます", 'それでも同じ場所を使うときは、環境変数 ANOMALYHUNT があるときは変えないようにするなど、製品側の対応が要ります。利用者に相談してください'], 'safety');
   }
   /** アプリが使う場所が、すべてテスト専用のホームの中にあるか。普段の保存場所が書き換わっていないか */
   private async verifyHome() {
-    const used = await this.app!.evaluate(({ app }, places) => [...places.flatMap((k) => { try { return [[k, app.getPath(k as 'home')]]; } catch { return []; } }), ['os.homedir()', process.env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] ?? '']], PLACES).catch(() => [] as string[][]);
+    const used = await this.answered(this.app!.evaluate(({ app }, places) => [...places.flatMap((k) => { try { return [[k, app.getPath(k as 'home')]]; } catch { return []; } }), ['os.homedir()', process.env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] ?? '']], PLACES), [] as string[][]);
     if (!['home', 'userData', 'sessionData'].every((k) => used.some(([n]) => n === k))) throw this.refuse('アプリが使う場所を確かめられません');
     for (const [k, p] of used) { const at = await real(p); if (at !== this.folder.dir && !at.startsWith(this.folder.dir + path.sep)) throw this.refuse(`${k} が、テスト専用のフォルダの外（${p}）を指しています`); }
     await this.untouched();
     // アプリが自分で名前を付け替えることもある。「Electron」は、開発中のほかのアプリと共通なので見張らない
-    const own = await this.app!.evaluate(({ app }) => [app.getName(), app.getPath('userData').split(/[\\/]/).pop() ?? '']).catch(() => []);
+    const own = await this.answered(this.app!.evaluate(({ app }) => [app.getName(), app.getPath('userData').split(/[\\/]/).pop() ?? '']), []);
     await this.usual!.add(own.filter((n) => n !== 'Electron')).catch((e) => { throw this.refuse(messageOf(e)); });
   }
   private refuse(why: string) { return new AbortError(`アプリが、テスト専用のホームフォルダだけを使っていると確認できないため、何も消さずに中止しました。\n理由: ${why}`, ['普段のアプリを開いたままなら、閉じてから、もう一度実行してください', '保存先を絶対パスで決めているアプリは、環境変数などでテスト専用の場所へ変えられるようにしてください'], 'safety'); }
@@ -265,7 +307,7 @@ export class ElectronSurface extends PlaywrightSurface {
     process.off('exit', this.kill); const app = this.app; this.app = undefined; if (!app) return;
     const p = this.proc!; await Promise.race([app.close().catch(() => {}), delay(4000)]);
     if (p.exitCode === null && p.signalCode === null) { p.kill('SIGKILL'); await Promise.race([new Promise((r) => p.once('exit', r)), delay(3000)]); }
-    if (this.boxFile) await rm(this.boxFile, { force: true });
+    if (this.boxFile) for (const f of [this.boxFile, `${this.boxFile}.new`]) await rm(f, { force: true });
   }
   override async clearOwnData() { await this.folder.clear(); await this.furnish(); }
   protected async clearCookies() {}
@@ -274,16 +316,17 @@ export class ElectronSurface extends PlaywrightSurface {
   /** OS が描いたダイアログと、開いているメニュー。開いている間は、画面の中を押せない */
   private async dialogs(complete = false): Promise<UiNode[]> {
     this.live(); const out: UiNode[] = []; const go = (n: UiNode) => { if (n.role === 'dialog' || (n.role === 'menu' && solid(n))) out.push(n); else n.children.forEach(go); };
-    (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete, ...(OS === 'macos' || this.options.headless ? {} : { area: areaOf(this.options.area) }) })).filter((r) => r.role !== 'menubar').forEach(go); return OS === 'linux' ? [...out, ...await this.boxes()] : out;
+    (await this.helper!.call<UiNode[]>('tree', { pid: this.pid, skipWeb: true, complete, ...(OS === 'macos' || this.options.headless ? {} : { area: areaOf(this.options.area) }) })).filter((r) => r.role !== 'menubar').forEach(go); return OS === 'linux' ? [...out, ...await this.boxes(complete)] : out;
   }
   private boxFile = ''; /** 求め終えたボタンの場所。求めるたびに、カーソルが動く */ private places = new Map<string, UiNode['rect'][]>();
   /** Linux の、部品として読めないダイアログ。中身はアプリから、場所はウィンドウから分かる */
-  private async boxes(): Promise<UiNode[]> {
-    const open: Box[] = await readFile(this.boxFile, 'utf8').then((t) => JSON.parse(t), () => []); if (!open.length) return [];
-    if (this.adrift) {
-      // 場所は分からないので、見分けるためだけの位置を付ける。押すときは、アプリの中で答える
-      const box = open.at(-1)!, line = (role: string, name: string, i: number, more = {}): UiNode => ({ role, name, id: '', rect: [0, i * 30, 300, 30], enabled: true, children: [], ...more });
-      return [{ ...line('dialog', box.title || box.texts[0] || '', 0), rect: [0, 0, 300, 30 * (box.texts.length + box.buttons.length)], children: [...box.texts.map((t, i) => line('text', t, i)), ...box.buttons.map((b, i) => line('button', menuName(b), box.texts.length + i, { pick: [box.id, i] }))] }];
+  private async boxes(complete: boolean): Promise<UiNode[]> {
+    // 伏せる値が映っていないかを調べるときは、読めなければ失敗にする
+    const open: Box[] = await readFile(this.boxFile, 'utf8').then((t) => JSON.parse(t)).catch((e) => { if (complete) throw e; return []; }); if (!open.length) return [];
+    if (this.adrift || complete) {
+      // 場所は分からないか、要らないので、見分けるためだけの位置を付ける。押すときは、アプリの中で答える
+      const line = (role: string, name: string, i: number, more = {}): UiNode => ({ role, name, id: '', rect: [0, i * 30, 300, 30], enabled: true, children: [], ...more });
+      return (complete ? open : open.slice(-1)).map((box) => ({ ...line('dialog', box.title || box.texts[0] || '', 0), rect: [0, 0, 300, 30 * (box.texts.length + box.buttons.length)], children: [...box.texts.map((t, i) => line('text', t, i)), ...box.buttons.map((b, i) => line('button', menuName(b), box.texts.length + i, { pick: [box.id, i] }))] }));
     }
     const windows = (await this.helper!.call<{ id: number; rect: UiNode['rect']; dialog: boolean }[]>('windows', { pid: this.pid })).filter((w) => w.dialog), box = open.at(-1)!, w = windows[0]; if (!w) return [];
     const key = JSON.stringify([w.id, w.rect, box.id]); let at = this.places.get(key);
@@ -312,7 +355,9 @@ export class ElectronSurface extends PlaywrightSurface {
     return open.length ? found.map((f) => ({ ...f, coveredBy: f.coveredBy ?? (open.some((n) => n.role === 'dialog') ? 'OS のダイアログ' : '開いているメニュー') })) : found;
   }
   override async shows(texts: string[]) {
-    try { for (const p of this.app!.windows()) if (await p.evaluate(`(${inPage})(...${JSON.stringify(['shows', null, texts])})`)) return true; return showsInTree(await this.dialogs(true), texts); } catch { return true; }
+    // 答えないときも、映っているとみなす
+    const all = async () => { for (const p of this.app!.windows()) if (await p.evaluate(`(${inPage})(...${JSON.stringify(['shows', null, texts])})`)) return true; return showsInTree(await this.dialogs(true), texts); };
+    return withTimeout(all(), MENU_BUSY_MS, '').catch(() => true);
   }
   override async tap({ x, y }: Point, signal?: AbortSignal, found?: Found) {
     this.placed = undefined; // 操作を始めたら、ウィンドウが替わっても、アプリの決めた位置のままにする
@@ -326,7 +371,7 @@ export class ElectronSurface extends PlaywrightSurface {
   }
   /** 本物のマウスが届かない画面で、開いているダイアログに答える */
   private async pick(at: [number, number]) {
-    const ok = await withTimeout(this.live().evaluate((_e, [id, i]) => (globalThis as any).anomalyhuntPick(id, i) as boolean, at), MENU_BUSY_MS, '').catch(() => false);
+    const ok = await withTimeout(this.live().evaluate((_e, { at: [id, i], until }) => Date.now() <= until && (globalThis as any).anomalyhuntPick(id, i) as boolean, { at, until: Date.now() + MENU_BUSY_MS }), MENU_BUSY_MS + LATE_MS, '').catch(() => false);
     if (!ok) throw new CheckError('この画面では、閉じるまで止まるダイアログ（showMessageBoxSync など）のボタンを押せません（XWayland が動いていないため）。X11 か、XWayland のある画面で実行してください');
   }
   /** 本物のキーボードが届かない画面で、キーを押す。ページが受け取らなければ、メニューのショートカットとして扱う */
@@ -391,13 +436,15 @@ export class ElectronSurface extends PlaywrightSurface {
   private async hasMenuBar() { return (await this.app!.browserWindow(await this.page())).evaluate((w: Electron.BrowserWindow) => w.isMenuBarVisible() && !w.isFullScreen()).catch(() => false) as Promise<boolean>; }
   /** 見えるメニューバーがないときは、アプリの中から、その項目を選んだことにする */
   private async chooseInside(names: string[]) {
-    const id = this.ids.get(await this.page()) ?? 0;
-    const why = await withTimeout(this.live().evaluate(({ Menu, BrowserWindow }, { names, id }) => {
+    const busy = 'アプリが答えないため、メニューを選べません。閉じるまで止まるダイアログが開いていないかを確かめてください', soon = <T>(work: Promise<T>) => withTimeout(work, MENU_BUSY_MS + LATE_MS, busy).catch((e) => { throw new CheckError(messageOf(e)); });
+    const id = this.ids.get(await soon(this.page())) ?? 0;
+    const why = await soon(this.live().evaluate(({ Menu, BrowserWindow }, { names, id, until }) => {
+      if (Date.now() > until) return null;
       const plain = (s?: string) => (s ?? '').replace(/[（(]&?[A-Za-z0-9][)）]/, '').replace(/&(.)/g, '$1').replace(/[….]+$/, '').trim(); let list = Menu.getApplicationMenu()?.items, hit: any;
       for (const n of names) { hit = list?.find((i) => i.visible !== false && plain(i.label) === plain(n)); if (!hit) return 'が見つかりません'; if (!hit.enabled) return 'は、いまは選べません'; list = hit.submenu?.items; }
       // 選んだ中で、閉じるまで止まるダイアログを開くことがある。答えを待たせない
       const w = BrowserWindow.fromId(id) ?? undefined; setTimeout(() => hit.click({ triggeredByAccelerator: false }, w, w?.webContents), 0); return '';
-    }, { names, id }), MENU_BUSY_MS, 'アプリが答えないため、メニューを選べません');
+    }, { names, id, until: Date.now() + MENU_BUSY_MS })); if (why === null) throw new CheckError(busy);
     if (why) throw new CheckError(`メニュー「${names.join(' > ')}」${why}`); await delay(MENU_GAP_MS);
   }
   async open(url: string) { if (!/^[a-z][\w+.-]*:/i.test(url)) throw new CheckError('この実行先は開発サーバーを使わないので、start と t.open でページを指定できません。画面の操作で進んでください'); await (await this.page()).goto(url, { waitUntil: 'load', timeout: 30_000 }); }
@@ -410,12 +457,13 @@ export class ElectronSurface extends PlaywrightSurface {
     return b && { x: b.x + rect.x, y: b.y + rect.y, width: rect.width, height: rect.height };
   }
   async screenshot() {
-    if ((await this.dialogs()).length) { const [w] = await this.helper!.call<{ id: number }[]>('windows', { pid: this.pid }); if (w) return captureWindowPng(w.id).catch((e) => { throw new Error(`OS のダイアログが開いている間の画像には、「画面収録」の権限が要ります（${messageOf(e)}）`); }); }
+    if ((await this.dialogs()).length) { const [w] = await this.helper!.call<{ id: number }[]>('windows', { pid: this.pid }); if (w) return captureWindowPng(w.id).catch((e) => { throw new Error(`OS のダイアログが開いている間の画像には、「画面収録」の権限が要ります（${messageOf(e)}）`); });
+      return withTimeout(this.page().then((p) => p.screenshot()), MENU_BUSY_MS, 'ダイアログが開いていて、アプリが答えないため、画像を残せません'); }
     return (await this.page()).screenshot();
   }
   async alive() { return this.running && this.app!.windows().length > 0 && !!this.helper?.alive; }
   async close(): Promise<string | void> {
-    await this.stop(); this.helper?.close();
+    try { await this.stop(); } finally { this.helper?.close(); }
     // もう中止はできないので、知らせるだけにする
     if (!this.told) return this.untouched().then(() => undefined, messageOf);
   }

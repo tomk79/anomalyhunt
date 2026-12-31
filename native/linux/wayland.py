@@ -35,6 +35,21 @@ def sway(*args):
         return None
 
 
+def token(op, body=b''):
+    return b'i3-ipc' + struct.pack('=II', len(body), op) + body
+
+
+TILE = 32  # 写した画像を比べる、区切りの高さ
+
+
+def inside(a, b):
+    return a[0] >= b[0] and a[1] >= b[1] and a[0] + a[2] <= b[0] + b[2] and a[1] + a[3] <= b[1] + b[3]
+
+
+def crossed(a, b):
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
 class Connection:
     """Wayland の画面とのやり取り。1つの頼みは、相手の番号・頼みの番号・長さと、中身からなる"""
 
@@ -135,7 +150,7 @@ class Sway:
         self.c.send(mice, 0, 'nn', seat, self.mouse)
         self.keys = self.c.create()
         self.c.send(boards, 0, 'nn', seat, self.keys)
-        self.extra, self.at, self.floated = [], None, set()
+        self.extra, self.at, self.floated, self.down, self.typed = [], None, set(), [], []
         self.keymap()
         self.c.sync()
 
@@ -185,9 +200,9 @@ class Sway:
         """sway が自分から浮かせるのは、親のあるウィンドウと、大きさを変えられないウィンドウ"""
         return w['floating'] and w['id'] not in self.floated
 
-    def belongs(self, w, mine):
-        """ファイルを選ぶダイアログなどを描く、OS の別のプロセスのもの。親は分からないので、開いていればアプリのものとみなす"""
-        return bool(mine) and w['app'].startswith('xdg-desktop-portal')
+    def belongs(self, w, _mine, portals):
+        """ファイルを選ぶダイアログなどを描く、OS の別のプロセスのもの。ウィンドウの親は分からないので、頼んだのがこのアプリかを調べる"""
+        return w['app'].startswith('xdg-desktop-portal') and w['pid'] in portals()
 
     def classes(self, w):
         return [w['app']]
@@ -215,13 +230,65 @@ class Sway:
     def outputs(self):
         return [[r['x'], r['y'], r['width'], r['height']] for r in (o['rect'] for o in sway('-t', 'get_outputs') or [] if o.get('active'))]
 
+    def clear(self, points):
+        """どの点でも、手前にあるのがウィンドウか。通知や起動メニューなどの面は、sway の一覧に出てこない。
+        自分の仮想マウスだけに効く、使われないボタンの割り当てを足して押す。割り当ては、ウィンドウの上でだけ働くので、働いた数を数える"""
+        mouse = next((i['identifier'] for i in sway('-t', 'get_inputs') or [] if i.get('type') == 'pointer' and 'virtual_pointer' in i.get('identifier', '')), None)
+        what, mark = f'--whole-window --border --input-device={mouse} BTN_TRIGGER_HAPPY40', f'nop anomalyhunt-{os.getpid()}'
+        s, rest, out = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM), b'', self.outputs()
+
+        def answer(op, body=b''):
+            """答えが来るまでに届いた知らせと、答え"""
+            nonlocal rest
+            s.sendall(token(op, body))
+            told = []
+            while True:
+                while len(rest) < 14 or len(rest) < 14 + struct.unpack_from('=I', rest, 6)[0]:
+                    got = s.recv(65536)
+                    if not got:
+                        raise OSError('sway とのつながりが切れました')
+                    rest += got
+                n, kind = struct.unpack_from('=II', rest, 6)
+                v, rest = json.loads(rest[14:14 + n]), rest[14 + n:]
+                if kind == op:
+                    return told, v
+                told.append(v)
+        try:
+            s.settimeout(3)
+            s.connect(os.environ['SWAYSOCK'])
+            if not mouse or not answer(2, b'["binding"]')[1].get('success') or not all(r.get('success') for r in answer(0, f'bindsym {what} {mark}'.encode())[1]):
+                raise Failure('ほかの面が重なっていないかを、sway に尋ねられません')
+            try:
+                for x, y in points:
+                    self.point(x, y, out)
+                    for down in (1, 0):
+                        self.c.send(self.mouse, 2, 'uuu', self.now(), 0x2e7, down)
+                        self.c.send(self.mouse, 4)
+                self.c.sync()
+                hits = sum(1 for t in answer(7)[0] if t.get('binding', {}).get('command') == mark)
+            finally:
+                answer(0, f'unbindsym {what}'.encode())
+        except (OSError, ValueError, KeyError) as e:
+            raise Failure(f'ほかの面が重なっていないかを、sway に尋ねられません（{e}）') from e
+        finally:
+            s.close()
+            if self.at:
+                self.point(*self.at)
+                self.c.sync()
+        return hits == len(points)
+
     # ---- マウスとキーボード
     def pointer(self):
         """人のカーソルの場所は分からない。最後に動かした場所を答える"""
         return self.at
 
     def move(self, x, y):
-        out = self.outputs()
+        self.point(x, y)
+        self.c.sync()
+        self.at = (x, y)
+
+    def point(self, x, y, out=None):
+        out = out or self.outputs()
         if not out:
             raise Failure('画面がありません')
         left, top = min(r[0] for r in out), min(r[1] for r in out)
@@ -229,8 +296,6 @@ class Sway:
         # 細かく動かせるように、画素の 16 分の 1 で伝える
         self.c.send(self.mouse, 1, 'uuuuu', self.now(), max(0, round((x - left) * 16)), max(0, round((y - top) * 16)), wide * 16, high * 16)
         self.c.send(self.mouse, 4)
-        self.c.sync()
-        self.at = (x, y)
 
     def button(self, n, down):
         if n >= 4:  # ホイール。押す・離すの組で1目盛り
@@ -238,9 +303,13 @@ class Sway:
                 self.c.send(self.mouse, 5, 'u', 0)
                 self.c.send(self.mouse, 7, 'uufi', self.now(), 0 if n < 6 else 1, 15 if n % 2 else -15, 1 if n % 2 else -1)
         else:
+            if down:
+                self.down.append(n)  # 途中で止められても、押したままにしない
             self.c.send(self.mouse, 2, 'uuu', self.now(), {1: 0x110, 2: 0x112, 3: 0x111}[n], 1 if down else 0)
         self.c.send(self.mouse, 4)
         self.c.sync()
+        if not down and n in self.down:
+            self.down.remove(n)
 
     def keymap(self):
         """いつもの配列に、ほかの文字を足したものを伝える"""
@@ -275,6 +344,7 @@ class Sway:
         held = [MASKS[m] for m in modifiers] + ([MASKS['Shift']] if shift and 'Shift' not in modifiers else [])
         mask = 0
         try:
+            self.typed = [k for k, _ in held] + [code]
             for k, bit in held:
                 mask |= bit
                 self.c.send(self.keys, 1, 'uuu', self.now(), k, 1)
@@ -282,28 +352,36 @@ class Sway:
             self.c.send(self.keys, 1, 'uuu', self.now(), code, 1)
             self.c.sync()
             time.sleep(0.008)
-            self.c.send(self.keys, 1, 'uuu', self.now(), code, 0)
         finally:
-            for k, _ in reversed(held):
-                self.c.send(self.keys, 1, 'uuu', self.now(), k, 0)
-            self.c.send(self.keys, 2, 'uuuu', 0, 0, 0, 0)
-            self.c.sync()
+            self.lift()
+
+    def lift(self):
+        for k in reversed(self.typed):
+            self.c.send(self.keys, 1, 'uuu', self.now(), k, 0)
+        self.c.send(self.keys, 2, 'uuuu', 0, 0, 0, 0)
+        self.c.sync()
+        self.typed = []
+
+    def release(self):
+        for n in self.down[:]:
+            self.button(n, False)
+        if self.typed:
+            self.lift()
 
     def restore(self):
         """借りたものはない。つながりを切れば、足したマウスとキーボードもなくなる"""
 
     # ---- 撮影
     def capture(self, which, file):
-        """画面の、そのウィンドウの場所を写す。ほかのウィンドウが重なっていれば、それが写らないように断る。BMP で書く"""
+        """画面の、そのウィンドウの場所を写す。ほかのウィンドウが重なっていれば、それが写らないように断る。BMP で書く。
+        通知やバーなどの面は、sway の一覧に出てこず、入力を通すものは押しても分からない。横と縦に少しだけ動かして写し直し、ウィンドウと一緒に動かなかった所を、その高さの端から端まで、黒く塗る。大きな文字は、違いの出る輪郭だけを塗っても、形で読めるため。
+        動かす幅は、画面の1画素か、その数倍にする。動かない面のうち、どちらに動かしても同じに見えるのは、その幅でくり返す細かい模様か、単色だけで、文字の行は残らない"""
         def find():
             all_ = self.windows()
             w = next((w for w in all_ if w['id'] == which), None)
             if not w:
                 raise Failure('ウィンドウが見えません')
             return w, all_[:all_.index(w)]
-
-        def crossed(a, b):
-            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
         w, above = find()
         if any(o['pid'] != w['pid'] and crossed(o['rect'], w['rect']) for o in above):
             self.raise_(w)
@@ -311,11 +389,47 @@ class Sway:
             w, above = find()
             if any(o['pid'] != w['pid'] and crossed(o['rect'], w['rect']) for o in above):
                 raise Failure('ほかのウィンドウが重なっているため、撮影できません')
-        nth, out = next(((i, o) for i, o in enumerate(self.outputs()) if crossed(o, w['rect'])), (0, None))
-        if not out:
-            raise Failure('ウィンドウが画面の外にあります')
-        x, y = max(w['rect'][0], out[0]), max(w['rect'][1], out[1])
-        width, height = min(w['rect'][0] + w['rect'][2], out[0] + out[2]) - x, min(w['rect'][1] + w['rect'][3], out[1] + out[3]) - y
+        x, y, width, height = w['rect']
+        nth, out = next(((n, o) for n, o in enumerate(self.outputs()) if inside(w['rect'], o)), (0, None))
+        by = out and self.step(out)
+        spots = [next((s for s in pair if inside([*s, width, height], out)), None) for pair in (((x + by, y), (x - by, y)), ((x, y + by), (x, y - by)))] if by else [None]
+        if not w['floating'] or not all(spots):
+            raise Failure('ウィンドウを動かせる余地がなく、ほかの面が重なっていないかを確かめられないため、撮影できません')
+        best = None
+        for _ in range(4):  # 点滅するカーソルなど、たまたま変わっただけなら、やり直すとそろう
+            wide, high, rows = self.shot(out, nth, w['rect'])
+            try:
+                moved = []
+                for tx, ty in spots:
+                    if self.place(w, tx, ty) != [tx, ty, width, height]:
+                        raise Failure('ウィンドウを動かせず、ほかの面が重なっていないかを確かめられないため、撮影できません')
+                    moved.append(self.shot(out, nth, [tx, ty, width, height])[2])
+            finally:
+                self.place(w, x, y)
+            if any(len(m) != high or len(m[0]) != len(rows[0]) for m in moved):
+                raise Failure('ウィンドウの大きさが変わったため、撮影できません')
+            off = {b // TILE for again in moved for b in range(high) if rows[b] != again[b]}
+            if best is None or len(off) < len(best[3]):
+                best = wide, high, rows, off
+            if not off:
+                break
+        wide, high, rows, off = best
+        for b in off:
+            for r in range(b * TILE, min(high, (b + 1) * TILE)):
+                rows[r] = b'\0\0\0\xff' * wide
+        with open(file, 'wb') as f:
+            f.write(b'BM' + struct.pack('<IHHI', 54 + wide * high * 4, 0, 0, 54) + struct.pack('<IiiHHIIiiII', 40, wide, -high, 1, 32, 0, wide * high * 4, 0, 0, 0, 0))
+            f.write(b''.join(rows))
+
+    @staticmethod
+    def step(out):
+        """画面の拡大率を掛けても、ちょうど画素の境目に来る、いちばん小さい幅。なければ None。ずれると、ウィンドウの描かれ方まで変わる"""
+        scale = next((o.get('scale') or 1 for o in sway('-t', 'get_outputs') or [] if o.get('active') and [o['rect'][k] for k in ('x', 'y', 'width', 'height')] == out), 1)
+        return next((n for n in range(1, 21) if abs(n * scale - round(n * scale)) < 0.01), None)
+
+    def shot(self, out, nth, rect):
+        """画面の範囲を写し、幅・高さと、上からの行を答える"""
+        x, y, width, height = rect
         found, state = [], []
 
         def heard(op, body):
@@ -358,9 +472,9 @@ class Sway:
             c.s.close()
         if form > 1:  # 赤と青の並びが逆
             data[0::4], data[2::4] = data[2::4], data[0::4]
-        with open(file, 'wb') as f:
-            f.write(b'BM' + struct.pack('<IHHI', 54 + len(data), 0, 0, 54) + struct.pack('<IiiHHIIiiII', 40, wide, high if dict(state).get('flip') else -high, 1, 32, 0, len(data), 0, 0, 0, 0))
-            f.write(data)
+        data[3::4] = b'\xff' * (wide * high)
+        rows = [data[r * wide * 4:(r + 1) * wide * 4] for r in range(high)]
+        return wide, high, rows[::-1] if dict(state).get('flip') else rows
 
     @staticmethod
     def output(c, rect, nth):

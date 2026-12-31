@@ -1,11 +1,12 @@
 // OS ごとの違いを、どの OS の上でも確かめます
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { inflateSync } from 'node:zlib';
+import { ElectronSurface } from '../../dist/surfaces/electron.js';
 import { NOTE_AND_RUN } from '../../dist/core/app.js';
 import { defaultViews, runnableTargets, skips, unsupported } from '../../dist/core/targets.js';
 import { commandFor, defaultSdk, toolName } from '../../dist/platform/android.js';
@@ -16,6 +17,7 @@ import { menuName } from '../../dist/platform/helper.js';
 import { homeEnv, linuxDisplayEnv } from '../../dist/platform/home.js';
 import { killGroup, osOf, THIS_PC } from '../../dist/platform/os.js';
 import { dataRoots, UsualData, usualPlaces } from '../../dist/platform/snapshot.js';
+import { assertDrivable } from '../../dist/surfaces/electron.js';
 import { tempDir } from '../helper.mjs';
 
 const at = (...p) => path.join('/h', ...p), ROOT = path.join(import.meta.dirname, '..', '..');
@@ -35,6 +37,10 @@ test('普段のデータの場所を、OS の決まりどおりに見張る', ()
   assert.deepEqual(dataRoots('windows', '/h', {}), [at('AppData', 'Roaming'), at('AppData', 'Local'), at('AppData', 'LocalLow')]); assert.equal(dataRoots('windows', '/h', { APPDATA: '/r' })[0], '/r');
   assert.ok(usualPlaces(['Memo'], 'linux', '/h', {}).includes(at('.config', 'memo')), '小文字の名前も見る'); assert.ok(usualPlaces(['memo'], 'linux', '/h', {}).includes(at('.memo')));
   assert.ok(usualPlaces(['jp.x'], 'macos', '/h', {}).includes(at('Library', 'Preferences', 'jp.x.plist')));
+});
+test('外から操作できない古い Electron を、起動の前に断る', { skip: process.platform === 'win32' && 'sh のコマンドを使うテストです' }, async (t) => {
+  const dir = await tempDir(t), fake = async (says) => { const f = path.join(dir, says); await writeFile(f, `#!/bin/sh\n[ "$ELECTRON_RUN_AS_NODE" = 1 ] && echo ${says}\n`); await chmod(f, 0o755); return f; };
+  await assertDrivable(await fake('function')); await assert.rejects(assertDrivable(await fake('undefined')), (e) => e.kind === 'preflight' && /30\.5\.1/.test(e.hints.join()));
 });
 test('会社名のフォルダの中にある、製品名のフォルダも見張る', { skip: process.platform === 'darwin' && 'Windows と Linux だけの見張り方です' }, async (t) => {
   const dir = await tempDir(t), key = process.platform === 'win32' ? 'APPDATA' : 'XDG_DATA_HOME', was = process.env[key]; process.env[key] = dir; t.after(() => { if (was === undefined) delete process.env[key]; else process.env[key] = was; });
@@ -107,4 +113,33 @@ test('Wayland に直に打つ文字を、いつもの配列のキーか、割り
   const py = `import sys; sys.path.insert(0, sys.argv[1]); import json, wayland as w; print(json.dumps([w.CODES[ord(c)] for c in "aA1!z/ "] + [w.CODES[0xff0d], w.CODES[0xffbe], w.CODES[0xffc9], ord("牛") in w.CODES]))`;
   const r = spawnSync('python3', ['-B', '-c', py, path.join(ROOT, 'native', 'linux')], { encoding: 'utf8' }); if (r.error) return t.skip('Python 3 がありません'); assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), [[30, false], [30, true], [2, false], [2, true], [44, false], [53, false], [57, false], [28, false], [59, false], [88, false], false]);
+});
+
+test('Electron: 操作の途中でアプリが答えなくなっても、待ち続けない。時間のかかる操作は、答えていれば待つ', async (t) => {
+  const never = new Promise(() => {}), page = { isClosed: () => false }; let stuck = false;
+  const s = new ElectronSurface({ kind: 'electron', entry: '.' }, 'x', process.cwd(), undefined); s.proc = { exitCode: null, signalCode: null, kill(signal) { this.signalCode = signal; } };
+  // 一覧は答え、続くウィンドウの番号の問い合わせの前に、閉じるまで止まるダイアログが開く
+  s.app = { evaluate: async (f) => { if (stuck) return never; if (!/getAllWindows/.test(String(f))) return 0; stuck = true; return [[1, [1, '題名']]]; }, windows: () => [page], browserWindow: () => never };
+  t.mock.timers.enable({ apis: ['setTimeout'] }); const pass = async (seconds) => { for (let i = 0; i < seconds; i++) { for (let k = 0; k < 5; k++) await new Promise(setImmediate); t.mock.timers.tick(1000); } };
+  let why; s.bounds().catch((e) => { why = e.message; }); await pass(20); assert.equal(why, undefined); await pass(20); assert.match(why, /アプリが答えません/);
+  stuck = false; s.app.evaluate = async () => 0; let done; s.page = () => new Promise((r) => { done = () => r({ goBack: async () => {} }); });
+  let end = ''; s.back().then(() => { end = '終わった'; }, (e) => { end = e.message; }); await pass(120); assert.equal(end, ''); done(); await pass(1); assert.equal(end, '終わった');
+  // 送りかけの操作は取り消せないので、アプリを止める。読むだけなら止めない
+  assert.equal(s.proc.signalCode, null); s.app.evaluate = () => never; s.page = () => never; let failed; s.back().catch((e) => { failed = e.message; }); await pass(50); assert.match(failed, /アプリを止めました/); assert.equal(s.proc.signalCode, 'SIGKILL');
+  // 手前に出すことも、後から効くと、人の使っている画面からフォーカスを奪う
+  s.proc.signalCode = null; s.helper = { call: async () => [] }; s.options = { headless: false }; let front; s.front().catch((e) => { front = e.message; }); await pass(50); assert.match(front, /アプリを止めました/); assert.equal(s.proc.signalCode, 'SIGKILL');
+});
+
+test('Electron: 時間切れにしたダイアログのボタンとメニューを、アプリが答えるようになった後で、選ばせない', async (t) => {
+  const s = new ElectronSurface({ kind: 'electron', entry: '.' }, 'x', process.cwd(), undefined); s.proc = { exitCode: null, signalCode: null }; s.adrift = true; s.options = { headless: false }; s.page = async () => ({});
+  let late; s.app = { evaluate: (f, arg) => arg === undefined ? Promise.resolve(0) : new Promise((r) => { late = async (electron) => r(await f(electron, arg)); }) };
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] }); const pass = async (seconds) => { for (let i = 0; i < seconds; i++) { for (let k = 0; k < 5; k++) await new Promise(setImmediate); t.mock.timers.tick(1000); } };
+  const chosen = []; globalThis.anomalyhuntPick = (id, i) => { chosen.push(id, i); return true; }; t.after(() => { delete globalThis.anomalyhuntPick; });
+  const electron = { Menu: { getApplicationMenu: () => ({ items: [{ label: '道具箱', enabled: true, submenu: { items: [{ label: '数える', enabled: true, click: () => chosen.push('数える') }] } }] }) }, BrowserWindow: { fromId: () => null } };
+  const button = { rect: {}, node: { role: 'button', pick: [3, 0] } }, tap = () => s.tap({ x: 0, y: 0 }, undefined, button), menu = () => s.chooseInside(['道具箱', '数える']); // macOS の t.menu は、本物のメニューバーを選ぶ
+  for (const [act, after] of [[tap, [3, 0]], [menu, ['数える']]]) {
+    let end; act().then(() => { end = 'できた'; }, (e) => { end = e.message; }); await pass(20); assert.match(end, /押せません|アプリが答えない/); await late(electron); await pass(2); assert.deepEqual(chosen, [], '後から選んだ');
+    // 期限の間際に選んだときは、答えが届くまで待つ
+    end = undefined; act().then(() => { end = 'できた'; }, (e) => { end = e.message; }); await pass(9); await late(electron); await pass(3); assert.equal(end, 'できた'); assert.deepEqual(chosen.splice(0), after);
+  }
 });

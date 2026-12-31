@@ -60,7 +60,7 @@
     "test:desktop": "npm run build && node --test --test-timeout=600000 \"test/native/desktop.test.mjs\"",
     "test:mobile": "npm run build && node --test --test-timeout=600000 \"test/native/mobile.test.mjs\"",
     "test:pc": "npm run build && node --test --test-timeout=600000 \"test/native/pc.test.mjs\"",
-    "test:linux": "npm run build && test/linux/run.sh x11 node --test --test-timeout=600000 test/native/pc.test.mjs",
+    "test:linux": "npm run build && test/linux/run.sh x11 node --test --test-concurrency=1 --test-timeout=600000 test/native/pc.test.mjs test/native/linux/guard.test.mjs",
     "test:windows-build": "test/windows/check.sh",
     "test:all": "npm test && npm run test:ui && npm run test:browser && npm run test:ios && npm run test:mobile && npm run test:desktop",
     "sample": "npm run build && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs --view mobile && node dist/cli.js all --exit --config sample/anomalyhunt.config.mjs --view ios && node dist/cli.js all --exit --config sample/electron/anomalyhunt.config.mjs",

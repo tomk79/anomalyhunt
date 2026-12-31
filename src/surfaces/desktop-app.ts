@@ -101,10 +101,19 @@ export abstract class DesktopAppSurface<T extends DesktopTarget = DesktopTarget>
   /** 終わるときに書かれた分も、何かを消す前に確かめる */
   async halt() { await this.stop(); await this.untouched(); }
   protected async stop() {
-    process.off('exit', this.kill); const c = this.child; if (!c || !this.running) return;
-    await this.finish(c); for (let i = 0; i < 30 && this.running; i++) await delay(100);
-    if (this.running) { c.kill('SIGKILL'); for (let i = 0; i < 30 && this.running; i++) await delay(100); }
+    process.off('exit', this.kill); const c = this.child; if (!c?.pid) return;
+    if (this.running) {
+      await this.finish(c); for (let i = 0; i < 30 && this.running; i++) await delay(100);
+      if (this.running) { c.kill('SIGKILL'); for (let i = 0; i < 30 && this.running; i++) await delay(100); }
+    }
+    if (this.swept === c) return;
+    if (!await this.stopRest(c)) throw new AbortError('アプリから生まれたプログラムが終わらず、保存先を使い続けているかもしれないため、中止しました', ['残っているプログラムを終わらせてから、もう一度実行してください'], 'safety');
+    this.swept = c;
   }
+  /** 片付けを終えたプロセス。番号は使い回されるので、二度は止めない */
+  private swept?: ChildProcess;
+  /** アプリが終わった後に、アプリから生まれたプログラムが残っていれば止める。止めきれなければ false */
+  protected async stopRest(_c: ChildProcess): Promise<boolean> { return true; }
   /** 終わるように頼みます。応えなければ、呼んだ側が強制終了します */
   protected async finish(c: ChildProcess) { c.kill('SIGTERM'); }
   async clearOwnData() { await this.folder.clear(); await this.furnish(); this.placed = false; }
@@ -151,7 +160,7 @@ export abstract class DesktopAppSurface<T extends DesktopTarget = DesktopTarget>
   async screenshot() { const [w] = await this.ask<{ id: number }[]>('windows'); if (!w) throw new Error('アプリのウィンドウがありません'); return captureWindowPng(w.id); }
   async alive() { return this.running && !!this.helper?.alive; }
   async close(): Promise<string | void> {
-    await this.stop(); this.helper?.close();
+    try { await this.stop(); } finally { this.helper?.close(); }
     // もう中止はできないので、知らせるだけにする
     if (!this.told) return this.untouched().then(() => undefined, messageOf);
   }
