@@ -14,6 +14,10 @@ const ANSWER_MS = 1000;
 export const plainUrls = (text: string) => text.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"<>]+/gi, (x) => URL.canParse(x) ? x.replace(/[?#].*/, '').replace(/\/\/[^/]*@/, '//') : x.replace(/:\/\/.*/, '://…'));
 /** ページの切り替え中で、答えられなかったことを示すエラー */
 const moving = (e: unknown) => /context was destroyed|Cannot find context|has been closed|Frame was detached/.test(messageOf(e));
+/** 「閉じる」を押したときなど、送った操作でウィンドウが閉じると、効いたという返事だけが届かないことがある。送る前から閉じていたら、失敗のままにする */
+export async function mayClose(page: Pick<Page, 'isClosed'>, act: () => Promise<unknown>) {
+  const before = page.isClosed(); try { await act(); } catch (e) { if (before || !page.isClosed() || !/has been closed/.test(messageOf(e))) throw e; }
+}
 
 /** Playwright で動かす画面（Chrome と Electron）に共通の部分。マウスの動き、iframe、ページのダイアログ、ファイルの受け渡し */
 export abstract class PlaywrightSurface extends WebSurface {
@@ -130,7 +134,7 @@ export abstract class PlaywrightSurface extends WebSurface {
     if (this.touch) return page.touchscreen.tap(x, y);
     await page.mouse.move(x, y, { steps: 12 });
     if (signal?.aborted) throw new StopError();
-    await page.mouse.click(x, y, { delay: 60 });
+    await page.mouse.down(); await delay(60); await mayClose(page, () => page.mouse.up());
   }
   async doubleTap({ x, y }: Point, _found?: Found) {
     this.guard(); const page = await this.page();

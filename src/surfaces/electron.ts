@@ -16,7 +16,7 @@ import { OS, run } from '../platform/os.js';
 import { inPage } from './in-page.js';
 import { linuxBrowserArgs, SANDBOX_HINTS, sandboxWorks } from './linux-browser.js';
 import { UsualData } from '../platform/snapshot.js';
-import { PlaywrightSurface } from './playwright-surface.js';
+import { mayClose, PlaywrightSurface } from './playwright-surface.js';
 import type { AppStart, Found, Point, SurfaceTarget } from './surface.js';
 import { findInTree, showsInTree, solid, type TreeFound, type UiNode } from './tree.js';
 
@@ -380,7 +380,7 @@ export class ElectronSurface extends PlaywrightSurface {
   private async pressInside(key: string, modifiers: string[]) {
     const page = await this.page(), all = modifiers.map((m) => m === 'ControlOrMeta' ? 'Control' : m), id = this.ids.get(page) ?? 0;
     await page.evaluate(() => { (window as any).anomalyhuntKey = true; addEventListener('keydown', (e) => { if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) setTimeout(() => { (window as any).anomalyhuntKey = !e.defaultPrevented; }, 0); }); }).catch(() => {});
-    await page.keyboard.press([...all, key].join('+')); await delay(50); if (!all.length || !await page.evaluate(() => (window as any).anomalyhuntKey).catch(() => false)) return;
+    await mayClose(page, () => page.keyboard.press([...all, key].join('+'))); await delay(50); if (!all.length || !await page.evaluate(() => (window as any).anomalyhuntKey).catch(() => false)) return;
     await this.live().evaluate(({ Menu, BrowserWindow }, { want, id }) => {
       const plain = (s: string) => s.split('+').map((k) => k.toLowerCase()).map((k) => /^(commandorcontrol|cmdorctrl|ctrl)$/.test(k) ? 'control' : k === 'option' ? 'alt' : /^(super|command|cmd)$/.test(k) ? 'meta' : k).sort().join('+');
       // コピーや貼り付けなど、役割の決まった項目は、ページがもう済ませている
@@ -411,7 +411,7 @@ export class ElectronSurface extends PlaywrightSurface {
     this.live(); this.placed = undefined;
     if (this.adrift) return this.pressInside(key, modifiers);
     // アプリのメニューに割り当てたショートカットは、OS からのキー入力でないと届かない
-    if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else await (await this.page()).keyboard.press(key);
+    if (modifiers.length || (await this.dialogs()).length) { await this.helper!.call('activate', { pid: this.pid }); await this.helper!.call('key', { pid: this.pid, key, modifiers }); } else { const page = await this.page(); await mayClose(page, () => page.keyboard.press(key)); }
   }
   async menu(names: string[]) {
     const app = this.live(); this.placed = undefined;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ElectronSurface, loaded, watchMenu } from '../../dist/surfaces/electron.js';
+import { mayClose } from '../../dist/surfaces/playwright-surface.js';
 import { Gate, MAX_SPEED } from '../../dist/core/gate.js';
 import { drive, FakeSurface } from '../helper.mjs';
 
@@ -70,4 +71,10 @@ test('長い間隔で打つ間に止めても、間隔が過ぎるのを待た�
     const typing = d.step(() => d.t.type('あい', { interval: 60_000 })).catch((e) => e.name); await new Promise((r) => setTimeout(r, 100)); assert.deepEqual(log, ['あ']);
     if (how === '停止') gate.stop(); else assert.equal(await d.end(), true); assert.equal(await typing, 'StopError', how); assert.deepEqual(log, ['あ', '戻す'], how); assert.ok(Date.now() - from < 2000);
   }
+});
+
+test('送った操作でウィンドウが閉じて、返事だけが届かないときは、失敗にしない', async () => {
+  const gone = () => Promise.reject(new Error('mouse.up: Target page, context or browser has been closed')); let closed = false; const page = { isClosed: () => closed };
+  await mayClose(page, () => { closed = true; return gone(); }); await assert.rejects(mayClose(page, gone), /has been closed/, '送る前から閉じていた');
+  closed = false; await assert.rejects(mayClose(page, gone), /has been closed/, '閉じていない'); await assert.rejects(mayClose(page, async () => { closed = true; throw new Error('ほかの失敗'); }), /ほかの失敗/);
 });
