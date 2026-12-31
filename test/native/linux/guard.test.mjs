@@ -31,6 +31,17 @@ for (const [name, env] of [['位置が分かる', { DISPLAY: '' }], ['読み上�
   theirs.kill('SIGUSR1'); await until('自分のダイアログが見つからない', () => dialogs(mine)); assert.equal(await dialogs(theirs), 0);
 });
 
+test('X11: 見分けられないダイアログが映っていれば、伏せる値がないとは答えない', { skip: x11 }, async (t) => {
+  const file = path.join(await tempDir(t), 'id'), mine = gtk(t, `gi.require_version('GdkX11', '3.0')\nfrom gi.repository import GdkX11\nw.realize()\nopen(${JSON.stringify(file)}, 'w').write(str(w.get_window().get_xid()) + '.')`, { GDK_BACKEND: 'x11' }), h = await helperFor(t);
+  const id = parseInt(await until('ウィンドウが出ない', async () => (await h.call('windows', { pid: mine.pid }).catch(() => [])).length && readFile(file, 'utf8').catch(() => '')), 10);
+  // 1つのプロセスが、同じ題名・大きさ・位置のダイアログを2つ出し、片方だけが、このアプリに付いている。合図で、付いていない方を閉じる
+  const theirs = gtk(t, `gi.require_version('GdkX11', '3.0')\nfrom gi.repository import GdkX11\ndef make(to):\n    d = Gtk.Dialog(title='えらぶ')\n    d.set_default_size(300, 200)\n    d.get_content_area().add(Gtk.Label(label='himitsu'))\n    d.realize()\n    if to:\n        d.get_window().set_transient_for(GdkX11.X11Window.foreign_new_for_display(d.get_display(), to))\n    d.show_all()\n    d.move(500, 400)\n    return d\na, b = make(${id}), make(0)\nGLib.timeout_add(300, lambda: (a.move(500, 400), b.move(500, 400)) and False)\nGLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: b.hide())`, { GDK_BACKEND: 'x11' });
+  const read = (complete) => h.call('tree', { pid: mine.pid, complete }).then((v) => v.flatMap(all).filter((n) => n.role === 'dialog').length);
+  await until('ダイアログが付かない', async () => (await h.call('windows', { pid: mine.pid })).length === 2); await wait(1500);
+  assert.equal(await read(false), 0, '見分けられない'); await assert.rejects(read(true), /最後まで読めません/);
+  theirs.kill('SIGUSR1'); await until('1つになっても見つからない', () => read(false)); assert.equal(await read(true), 1);
+});
+
 test('X11: 長押しの途中で操作役を止めても、ボタンを押したままにしない', { skip: x11 }, async (t) => {
   const c = gtk(t, '', { GDK_BACKEND: 'x11' }), h = await helperFor(t); const [w] = await until('ウィンドウが出ない', async () => { const all = await h.call('windows', { pid: c.pid }).catch(() => []); return all.length && all; });
   const held = () => { const r = spawnSync('python3', ['-c', "import ctypes as c\nx = c.CDLL('libX11.so.6'); x.XOpenDisplay.restype = c.c_void_p; x.XDefaultRootWindow.restype = c.c_ulong; x.XDefaultRootWindow.argtypes = [c.c_void_p]\nd = x.XOpenDisplay(None); m = c.c_uint(); a = [c.byref(c.c_ulong()) for _ in range(2)] + [c.byref(c.c_int()) for _ in range(4)]\nx.XQueryPointer.argtypes = [c.c_void_p, c.c_ulong] + [c.c_void_p] * 7\nx.XQueryPointer(d, x.XDefaultRootWindow(d), *a, c.byref(m)); print(m.value & 0x100)"], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim() !== '0'; };

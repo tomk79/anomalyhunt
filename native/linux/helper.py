@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 import time
-from pairs import pair, same
+from pairs import missed, pair, same
 from wayland import Failure, Sway, crossed
 
 
@@ -919,8 +919,11 @@ class App:
                 if pid in foreign and name not in foreign[pid] and not ('' in foreign[pid] and nick(t) in ('dialog', 'alert')):
                     continue
                 found.append((pid, j, t, name, extents(t, Atspi.CoordType.SCREEN) or extents(t, Atspi.CoordType.WINDOW) or [0, 0, 0, 0]))
-        out = []
-        for (pid, j, t, _, r), k in zip(found, pair([(pid, name, r) for pid, _, _, name, r in found], self.windows, self.pids, not wayland)):
+        out, items = [], [(pid, name, r) for pid, _, _, name, r in found]
+        hits = pair(items, self.windows, self.pids, not wayland)
+        if missed(items, self.windows, self.pids, hits):
+            memo['blurred'] = True  # 扱えないダイアログが映っている。伏せる値がないとは言えない
+        for (pid, j, t, _, r), k in zip(found, hits):
             if k is False:
                 continue
             best = None if k is None else (k, self.windows[k])

@@ -160,7 +160,7 @@ test('OS のダイアログの欄に打つときは、打ち始めだけ、欄�
   assert.deepEqual(calls, [['type', true], ['type', false], ['clear', undefined], ['type', false], ['type', false]]);
 });
 test('Linux で、同じプロセスが描く、ほかのアプリのダイアログを、テスト中のアプリのものと取り違えない', async (t) => {
-  const pair = (items, windows, placed = true) => { const r = spawnSync('python3', ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import json, pairs; a = json.loads(sys.argv[2]); print(json.dumps(pairs.pair(a["items"], a["windows"], {1}, a["placed"])))', path.join(ROOT, 'native', 'linux'), JSON.stringify({ items, windows, placed })], { encoding: 'utf8' }); if (r.error) return null; assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+  const pair = (items, windows, placed = true, missed = false) => { const r = spawnSync('python3', ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import json, pairs; a = json.loads(sys.argv[2]); h = pairs.pair(a["items"], a["windows"], {1}, a["placed"]); print(json.dumps(pairs.missed(a["items"], a["windows"], {1}, h) if a.get("missed") else h))', path.join(ROOT, 'native', 'linux'), JSON.stringify({ items, windows, placed, missed })], { encoding: 'utf8' }); if (r.error) return null; assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
   const win = (pid, title, rect, more = {}) => ({ pid, title, client: rect, rect, frame: rect, ...more }), at = [100, 100, 600, 180], away = [900, 700, 600, 180], main = win(1, 'アプリ', [0, 0, 1000, 800]); if (!pair([], [])) return t.skip('Python 3 がありません');
   // 題名のないもの。ほかのアプリのものが先に並んでいても、位置で決める
   assert.deepEqual(pair([[9, 'Question', away], [9, 'Question', at], [1, 'アプリ', [0, 0, 1000, 800]]], [win(9, '', at), main]), [false, 0, 1]); assert.deepEqual(pair([[9, 'Question', away]], [win(9, '', at), main]), [false]);
@@ -171,6 +171,9 @@ test('Linux で、同じプロセスが描く、ほかのアプリのダイア�
   assert.deepEqual(pair([[9, '保存', away], [9, '保存', at]], [win(9, '保存', at), win(9, '保存', away), main]), [1, 0]);
   // 影の分だけ大きく伝わるもの（mutter で実際に得た値）と、拡大した画面。倍率で説明できないものは、ほかのアプリのもの
   assert.deepEqual(pair([[9, 'Question', [638, 499, 627, 199]]], [win(9, '', [648, 509, 607, 179], { csd: true })]), [0]); assert.deepEqual(pair([[9, '保存', [900, 700, 800, 400]], [9, '保存', [50, 50, 300, 90]]], [win(9, '保存', at)]), [false, 0]);
+  // アプリに付いたダイアログを、扱えないまま残したか。残したなら、伏せる値がないとは言えない。アプリ自身のウィンドウとメニューは数えない
+  const missed = (items, windows) => pair(items, windows, true, true); assert.equal(missed([[9, '保存', at], [9, '保存', at]], [win(9, '保存', at), main]), true); assert.equal(missed([], [win(9, '保存', at)]), true); assert.equal(missed([[1, 'アプリ', at]], [win(9, '保存', at)]), true, 'アプリの部品を、代わりに当てない');
+  assert.equal(missed([[9, '保存', away], [9, '保存', at]], [win(9, '保存', at), main]), false); assert.equal(missed([], [main, win(9, '', at, { menu: true })]), false); assert.equal(missed([[9, '保存', at]], []), false);
   // 位置の分からない画面と、ウィンドウを調べられない画面。アプリのものかは、別の方法で確かめてある
   assert.deepEqual(pair([[9, 'Question', [0, 0, 600, 180]], [9, '保存', [0, 0, 500, 500]]], [win(9, '', at), win(9, '保存', at), main], false), [0, 1]); assert.deepEqual(pair([[9, '保存', at], [1, 'アプリ', at]], [], true), [null, null]);
 });

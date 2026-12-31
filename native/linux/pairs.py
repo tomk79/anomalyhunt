@@ -54,3 +54,9 @@ def pair(items, windows, mine, placed):
         if best is not None and best is not False:
             used.add(best)
     return out
+
+
+def missed(items, windows, mine, hits):
+    """アプリに付いているのに、部品と対応付けられなかった、外部のプロセスのダイアログがあるか。画面には映っているので、中身を読めたとは言えない"""
+    read = {k for (pid, *_), k in zip(items, hits) if k is not None and k is not False and windows[k]['pid'] in (pid, 0)}
+    return any(w['pid'] not in mine and not w.get('menu') and k not in read for k, w in enumerate(windows))
