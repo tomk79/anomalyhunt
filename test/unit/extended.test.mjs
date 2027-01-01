@@ -151,3 +151,21 @@ test('端末のウィンドウの、1ピクセルの揺れは、大きさが変�
   const { sameSize } = await import('../../dist/platform/device-window.js'); const a = { width: 490, height: 1049 };
   assert.equal(sameSize(a, { width: 491, height: 1049 }), true); assert.equal(sameSize({ width: 491, height: 1048 }, a), true); assert.equal(sameSize(a, { width: 492, height: 1049 }), false); assert.equal(sameSize(a, { width: 490, height: 1040 }), false);
 });
+test('iOS の Safari のセッションは、終わったと確かめてから、次を始める', async (t) => {
+  const { createServer } = await import('node:http'); const { IosSimulatorSurface } = await import('../../dist/surfaces/ios-simulator.js');
+  // 答え方：'ok'・'hang'（答えない）・エラーの名前
+  const play = async (how, quit = async () => {}) => {
+    const log = []; const server = createServer((q, r) => { const key = `${q.method} ${q.url.replace('/session/old', '')}`, a = [how[key] ?? 'ok'].flat(), now = a.length > 1 ? how[key].shift() : a[0]; log.push(key); if (now === 'hang') { q.socket.on('close', () => log.push(`中断 ${key}`)); return; } r.writeHead(now === 'ok' ? 200 : 500, { 'content-type': 'application/json' }); r.end(JSON.stringify({ value: now === 'ok' ? { sessionId: 'new' } : { error: now, message: '' } })); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => { server.close(); server.closeAllConnections(); });
+    const s = new IosSimulatorSurface(); Object.assign(s, { base: `http://127.0.0.1:${server.address().port}`, session: 'old', device: { udid: 'x' }, driver: { exitCode: 0, signalCode: null, kill() { log.push('ドライバーを止める'); } } });
+    s.startDriver = async () => { log.push('ドライバーを始める'); s.driver = { exitCode: 0, signalCode: null, kill() {} }; }; const real = s.quitSafari; s.quitSafari = async () => { log.push('Safari を終わらせる'); s.stale = true; await quit(); s.stale = false; }; assert.equal(typeof real, 'function');
+    const at = Date.now(), error = await s.clearOwnData().then(() => undefined, (e) => e); return { log, error, ms: Date.now() - at, s };
+  };
+  const [plain, asked, stuck, dismiss, dead, refused] = await Promise.all([play({}), play({ 'POST /url': ['unexpected alert open', 'ok'] }), play({ 'DELETE ': 'hang' }), play({ 'POST /url': 'unexpected alert open', 'POST /alert/dismiss': 'hang' }), play({ 'POST /url': 'invalid session id', 'DELETE ': 'invalid session id' }), play({ 'POST /url': ['unexpected alert open', 'ok'] }, async () => { throw new Error('終わらない'); })]);
+  assert.deepEqual(plain.log, ['POST /url', 'DELETE ', 'POST /session']);
+  assert.deepEqual(asked.log, ['POST /url', 'POST /alert/dismiss', 'POST /url', 'DELETE ', 'Safari を終わらせる', 'POST /session']);
+  assert.deepEqual(stuck.log.filter((x) => !x.startsWith('中断')), ['POST /url', 'DELETE ', 'ドライバーを止める', 'Safari を終わらせる', 'ドライバーを始める', 'POST /session']); assert.ok(stuck.log.includes('中断 DELETE ')); assert.ok(stuck.ms < 8000, String(stuck.ms));
+  assert.deepEqual(dismiss.log.filter((x) => !x.startsWith('中断')), ['POST /url', 'POST /alert/dismiss', 'DELETE ', 'Safari を終わらせる', 'POST /session']); assert.ok(dismiss.ms < 8000, String(dismiss.ms));
+  assert.deepEqual(dead.log, ['POST /url', 'DELETE ', 'ドライバーを止める', 'Safari を終わらせる', 'ドライバーを始める', 'POST /session']);
+  assert.match(refused.error.message, /終わらない/); assert.ok(!refused.log.includes('POST /session')); assert.equal(refused.s.stale, true);
+});
