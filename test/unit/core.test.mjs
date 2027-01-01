@@ -58,7 +58,7 @@ test('同じプロジェクトの同時実行を防ぎ、残った古いロッ�
   await rm(lock); const mine = await lockProject(dir); await writeFile(lock, '1 other'); await mine(); assert.equal(await readFile(lock, 'utf8'), '1 other');
 });
 test('別々のプロセスが同時に起動しても、動くのは1つだけ（古いロックが残っていても）', async (t) => {
-  const code = `const {lockProject}=await import(process.argv[1]);const at=+process.argv[3];while(Date.now()<at);try{await lockProject(process.argv[2]);console.log('got')}catch(e){console.log(e.kind)}await new Promise(r=>setTimeout(r,1200))`;
+  const code = `const {lockProject}=await import(process.argv[1]);const at=+process.argv[3];while(Date.now()<at);try{await lockProject(process.argv[2]);console.log('got')}catch(e){console.log(e.kind??e.message)}await new Promise(r=>setTimeout(r,1200))`;
   for (const stale of [false, true]) {
     const dir = await tempDir(t); await mkdir(path.join(dir, '.anomalyhunt')); if (stale) await writeFile(path.join(dir, '.anomalyhunt', 'run.lock'), '999999 old');
     const at = String(Date.now() + 900); const mod = new URL('../../dist/core/storage.js', import.meta.url).href;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { OpenedStorage, Storage, StorageContext } from '../types.js';
+import { settled } from '../platform/os.js';
 import { AbortError, isAlive } from './errors.js';
 
 export const TEST_MARKER_PREFIX = 'anomalyhunt-test-only:';
@@ -30,8 +31,8 @@ export async function lockProject(projectDir: string): Promise<() => Promise<voi
   const mine = `${process.pid} ${randomUUID()}`;
   const draft = path.join(dir, `run.lock.${randomUUID()}`);
   // 別名で書き終えてから名前を付ける。ほかから見て「中身がまだないロック」の瞬間を作らない
-  const take = async () => { try { await link(draft, file); return true; } catch (e: any) { if (e.code === 'EEXIST') return false; throw e; } };
-  const read = () => readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+  const take = async () => { try { await settled(() => link(draft, file)); return true; } catch (e: any) { if (e.code === 'EEXIST') return false; throw e; } };
+  const read = () => settled(() => readFile(file, 'utf8')).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
   const ownerOf = (text: string) => /^([1-9]\d*) [\w-]+$/.exec(text)?.[1];
   await writeFile(draft, mine, { flag: 'wx' });
   try {
@@ -42,12 +43,12 @@ export async function lockProject(projectDir: string): Promise<() => Promise<voi
       if (pid && isAlive(Number(pid))) throw new AbortError('このプロジェクトの異変探しテストが、すでに動いています', [`先に、動いているほうを閉じてください（PID ${pid}）`, `動いていなければ、このファイルを削除してください: ${file}`], 'safety');
       // 終わった持ち主のロックを外す役は1人だけ。外す直前に、同じロックのままかを確かめる
       const recovery = path.join(dir, 'run.lock.recovery');
-      await mkdir(recovery).catch((e) => { throw e.code === 'EEXIST' ? new AbortError('同時に起動されたため、中止しました', [`もう一度実行してください。続くときは、このフォルダを削除してください: ${recovery}`], 'safety') : e; });
-      try { if (text !== null && await read() === text) await rm(file); } finally { await rmdir(recovery); }
+      await settled(() => mkdir(recovery)).catch((e) => { throw e.code === 'EEXIST' ? new AbortError('同時に起動されたため、中止しました', [`もう一度実行してください。続くときは、このフォルダを削除してください: ${recovery}`], 'safety') : e; });
+      try { await settled(async () => { if (text !== null && await read() === text) await rm(file); }); } finally { await settled(() => rmdir(recovery)); } // 消すのをやり直すときも、同じ印のままかを確かめ直す
       if (!await take()) throw new AbortError('同時に起動されたため、中止しました', ['もう一度実行してください'], 'safety');
     }
-  } finally { await rm(draft, { force: true }); }
-  return async () => { if (await read() === mine) await rm(file, { force: true }); };
+  } finally { await settled(() => rm(draft, { force: true })); }
+  return () => settled(async () => { if (await read() === mine) await rm(file, { force: true }); });
 }
 
 /**

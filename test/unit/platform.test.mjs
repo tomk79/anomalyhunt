@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { Adb, pickImage } from '../../dist/platform/android.js';
 import { AndroidAppSurface } from '../../dist/surfaces/android-app.js';
 import { assertNoBuild, runBuild } from '../../dist/core/app.js';
-import { userTemp } from '../../dist/platform/os.js';
+import { settled, userTemp } from '../../dist/platform/os.js';
 import { claim } from '../../dist/platform/claim.js';
 import { changed, snapshot } from '../../dist/platform/snapshot.js';
 import { fitInto, within } from '../../dist/core/area.js';
@@ -79,9 +79,14 @@ test('残った印を同時に見つけても、使えるのは1つだけ', asyn
     await writeFile(path.join(dir, 'anomalyhunt-simulator.pid'), `${pid} x`);
     const all = await Promise.allSettled(Array.from({ length: 8 }, () => claim('simulator', '専用シミュレーター', dir)));
     const won = all.filter((r) => r.status === 'fulfilled'); assert.ok(won.length <= 1, `${won.length} 件が同時に使えた`);
-    for (const r of all) if (r.status === 'rejected') assert.equal(r.reason.name, 'AbortError');
+    for (const r of all) if (r.status === 'rejected') assert.equal(r.reason.name, 'AbortError', String(r.reason));
     for (const r of won) await r.value(); await rm(path.join(dir, 'anomalyhunt-simulator.pid'), { force: true });
   }
+});
+test('Windows で、消している途中のファイルに当たったら、少しの間だけやり直す。ほかのエラーと、ほかの OS では、やり直さない', async () => {
+  const busy = (times, code = 'EPERM') => { let n = 0; const act = async () => { if (n++ < times) throw Object.assign(new Error(code), { code }); return n; }; return act; };
+  for (const code of ['EPERM', 'EACCES', 'EBUSY']) assert.equal(await settled(busy(2, code), true), 3);
+  await assert.rejects(settled(busy(1, 'EEXIST'), true), /EEXIST/); await assert.rejects(settled(busy(1), false), /EPERM/); await assert.rejects(settled(busy(Infinity), true, 100), /EPERM/, '続くなら、そのまま失敗にする');
 });
 test('端末へ送る値は、コマンドの引数にも、失敗したときの文にも出ない', { skip: POSIX }, async (t) => {
   const dir = await tempDir(t); const bin = path.join(dir, 'adb'); await writeFile(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\ncat > "${dir}/stdin"\nexit 1\n`); await chmod(bin, 0o755);

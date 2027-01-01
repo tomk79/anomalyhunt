@@ -7,6 +7,13 @@ export type OsName = 'macos' | 'windows' | 'linux';
 export const OS_NAMES: OsName[] = ['macos', 'windows', 'linux'];
 export const osOf = (platform: NodeJS.Platform = process.platform): OsName => platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : 'linux';
 export const OS = osOf();
+/**
+ * Windows では、ほかのプロセスが消している途中や、ウイルス対策ソフトが調べている途中のファイルに触ると、「すでにある」や「ない」ではなく、権限などのエラーになる。
+ * 少しの間だけ、やり直す。続くなら本当に使えないので、そのまま失敗にする
+ */
+export async function settled<T>(act: () => Promise<T>, windows = OS === 'windows', ms = 1000): Promise<T> {
+  for (const until = Date.now() + ms; ; await delay(30)) try { return await act(); } catch (e: any) { if (!windows || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || Date.now() > until) throw e; }
+}
 export const OS_TITLE: Record<OsName, string> = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
 /** 人に見せる文での、いま使っているコンピューターの呼び名 */
 export const THIS_PC = OS === 'macos' ? 'この Mac' : 'このコンピューター';
