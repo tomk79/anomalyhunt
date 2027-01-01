@@ -30,7 +30,8 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/linux/guard.test.mjs
       - if: always()
-        run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs test/browser/web-app.test.mjs test/browser/tabs.test.mjs
+        # 並べて表示する Wayland では、ほかのテストがウィンドウを開くと、大きさが変わって押す位置がずれる。1ファイルずつ動かす
+        run: test/linux/run.sh ${{ matrix.screen }} node --test --test-concurrency=1 --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs test/browser/web-app.test.mjs test/browser/tabs.test.mjs
   windows:
     runs-on: windows-latest
     timeout-minutes: 40

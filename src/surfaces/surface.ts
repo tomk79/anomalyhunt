@@ -26,6 +26,8 @@ export type Point = { x: number; y: number };
 /** 貼り付ける中身。ファイルは、読み終えたもの */
 export interface Pasted { text?: string; files: { name: string; type: string; base64: string }[] }
 
+/** 文の中の、伏せる値を置き換えます */
+export type Mask = (text: string) => string;
 /**
  * 製品の画面。新しい対象（Electron・Android など）は、これを実装して足します。
  * ウェブに限った考え方（DOM など）は、ここには出しません。
@@ -77,7 +79,7 @@ export interface Surface {
   /** これから始まるダウンロードを待ち受けます。使い方は awaitTab と同じです */
   awaitDownload?(): { /** 始まったか */ started(): boolean; /** 届き終えたファイル。一時的な場所のファイルは、読んだら消します */ file(): Promise<{ name: string; bytes: Buffer }>; end(): void };
   /** 画面の裏で起きた、失敗とみなすと決めたこと（例外・5xx）。次の arrange まで覚えておきます */
-  trouble?(): string | undefined;
+  trouble?(mask?: Mask): string | undefined;
   /** 条件に合うウィンドウの数を返します。1つなら、それを選びます。渡さなければ、自動に戻します */
   useWindow?(which?: { title?: string; url?: string; nth?: number }): Promise<number>;
   bounds?(): Promise<WindowBounds>;
@@ -122,7 +124,7 @@ export interface Surface {
   /** ウィンドウの位置が分からず、画面に枠を重ねられないときに、代わりに画面の中へ描きます。null で消します */
   highlight?(rect: Rect | null, found?: Found): Promise<void>;
   /** 項目の終わりに、予想外のもの（ダイアログ・新しいタブ）が残っていれば CheckError を投げ、片付けます */
-  settle(): Promise<void>;
+  settle(mask?: Mask): Promise<void>;
   /** 項目の始めに、位置の求め方を整え直します */
   recalibrate(): Promise<void>;
   /** この画面が持つ保存データ（Cookie など）だけを消します */

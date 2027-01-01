@@ -9,7 +9,7 @@ import { OS } from '../platform/os.js';
 import { mergeChromeArgs, usualArgs } from './chrome-args.js';
 import { plainUrls, PlaywrightSurface } from './playwright-surface.js';
 import { linuxBrowserArgs, SANDBOX_HINTS } from './linux-browser.js';
-import type { AppStart, Surface } from './surface.js';
+import type { AppStart, Mask, Surface } from './surface.js';
 
 const MOBILE = { width: 390, height: 844 };
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
@@ -25,8 +25,8 @@ export function sourceOf(fn: Function): string {
 }
 /** 新しいタブでは2か所から入れるので、1つのページでは1回だけ動くようにします */
 const once = (source: string) => `(() => { const k = Symbol.for('anomalyhunt.init'); if (window[k]) return; Object.defineProperty(window, k, { value: true }); ${source}; })()`;
-/** 例外の文の、人に見せる部分。長い文や、積み重なった呼び出しの跡は出さない */
-const brief = (e: unknown) => { const [line] = plainUrls(messageOf(e)).split('\n'); return line.length > 300 ? `${line.slice(0, 300)}…` : line || '（説明のない例外）'; };
+/** 例外の文の、人に見せる部分。長い文や、積み重なった呼び出しの跡は出さない。短くしてからでは、切れた値を伏せられないので、先に伏せる */
+const brief = (text: string, mask: Mask) => { const [line] = plainUrls(mask(text)).split('\n'); return line.length > 300 ? `${line.slice(0, 300)}…` : line || '（説明のない例外）'; };
 
 /** Chrome の1つのタブに対する操作 */
 abstract class ChromiumTab extends PlaywrightSurface {
@@ -188,7 +188,7 @@ export class ChromiumSurface extends ChromiumTab {
   /** ダウンロードと、いま待ち受けているもの。blanks は、そのために開いたかを見きわめている、空のタブ */
   private downloads = new Set<Download>(); private catching?: AwaitedDownload; private blanks = new Set<Promise<void>>();
   /** 失敗とみなすと決めたことと、起きたもの */
-  private watch: { page: boolean; server: boolean | RegExp[] } = { page: false, server: false }; private troubles = new Set<string>();
+  private watch: { page: boolean; server: boolean | RegExp[] } = { page: false, server: false }; private troubles = new Map<string, (mask: Mask) => string>();
 
   constructor(readonly view: 'pc' | 'mobile', private given: string[] = []) { super(); }
   protected override get touch() { return this.view === 'mobile'; }
@@ -240,10 +240,10 @@ export class ChromiumSurface extends ChromiumTab {
     this.watchDialogs(this.tab);
     context.on('page', (p) => this.arrived(p));
     context.on('download', (d) => { this.downloads.add(d); if (this.catching && !this.catching.got) this.catching.got = d; });
-    context.on('weberror', (e) => { if (this.watch.page) this.troubles.add(`ページのスクリプトで、受け止められていない例外が起きました: ${brief(e.error())}`); });
+    context.on('weberror', (e) => { if (this.watch.page) { const text = messageOf(e.error()); this.troubles.set(text, (mask) => `ページのスクリプトで、受け止められていない例外が起きました: ${brief(text, mask)}`); } });
     context.on('response', (r) => {
       const { server } = this.watch, status = r.status(), q = r.request(); if (!server || status < 500 || status > 599 || this.faked.has(q)) return;
-      if (server === true || server.some((re) => re.test(r.url()))) this.troubles.add(`サーバーが ${status} を返しました（${q.method()} ${shownUrl(r.url())}）`);
+      if (server === true || server.some((re) => re.test(r.url()))) { const url = r.url(), method = q.method(); this.troubles.set(`${status} ${method} ${url}`, (mask) => `サーバーが ${status} を返しました（${method} ${shownUrl(mask(url))}）`); }
     });
     await this.tab.bringToFront();
   }
@@ -285,11 +285,11 @@ export class ChromiumSurface extends ChromiumTab {
       end: () => { if (this.catching === c) this.catching = undefined; },
     };
   }
-  trouble() { return this.troubles.size ? [...this.troubles].slice(0, 5).join('\n') : undefined; }
-  override async settle() {
+  trouble(mask: Mask = (s) => s) { return [...new Set([...this.troubles.values()].map((show) => show(mask)))].slice(0, 5).join('\n') || undefined; }
+  override async settle(mask?: Mask) {
     await Promise.allSettled([...this.blanks]);
     try { for (const t of this.tabs) await t.settle(); } finally { await super.settle(); }
-    const why = this.trouble(); if (why) throw new CheckError(why);
+    const why = this.trouble(mask); if (why) throw new CheckError(why);
   }
 
   /** 表示領域の大きさに合わせて、ウィンドウを置きます。省くと、既定の大きさです */

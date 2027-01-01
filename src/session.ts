@@ -278,7 +278,8 @@ export class Session {
     }
   }
   /** これまでに一度でも伏せた値は、別の項目の失敗の文にも出さない */
-  private hide(x: unknown) { const mask = maskWith(this.everSecret.flatMap((s) => [...s])); return x instanceof Error ? maskError(x, mask) : new Error(mask(messageOf(x))); }
+  private mask = (text: string) => maskWith(this.everSecret.flatMap((s) => [...s]))(text);
+  private hide(x: unknown) { const { mask } = this; return x instanceof Error ? maskError(x, mask) : new Error(mask(messageOf(x))); }
   /** 閉じるときのつまずきは知らせるだけにし、サーバーやロックの片付けへ進む。普段のデータが書き換わっていたら、その知らせを返す */
   private async closeSurface(s: Surface): Promise<string | void> { return s.close().catch((e) => { console.error(this.hide(e).message); }); }
   /** もう中止はできないときに、知らせるだけにします */
@@ -305,7 +306,7 @@ export class Session {
     });
     this.secrets = secretTexts; this.unreadable = unreadable; this.everSecret.push(secretTexts); this.watched = active;
     const all: Running[] = [env, ...env.others.values()];
-    try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); for (const { surface } of all) await surface.settle(); }); } finally { if (!await end()) this.stale = true; }
+    try { await guard(async () => { await this.gate.orStop(Promise.resolve(it.run(t))); for (const { surface } of all) await surface.settle(this.mask); }); } finally { if (!await end()) this.stale = true; }
     // 項目の間に、アプリが普段の保存先へ書いていないか。次のリセットを待たずに気づく
     for (const { surface } of all) if (surface.begin && !this.stale) { if (await surface.alive()) await surface.verifyIsolation?.(); else await surface.untouched?.(); }
     if (!this.state.current?.stepIndex) throw new Error(`項目 ${it.id} に t.step がありません`);
