@@ -50,6 +50,8 @@ npx anomalyhunt simulator create  # iOS シミュレーターを使う場合だ�
 npx anomalyhunt emulator create   # Android エミュレーターを使う場合だけ。同上
 ```
 
+CI に入れるだけなら、画面も Chrome も要りません（`npm ci` は通ります）。画面のない Linux で動かすときは `--headless` を付けます。
+
 1. 仕様書を読み、機能の一覧を作る（[coverage.md](coverage.md)）
 2. `anomalyhunt.config.mjs` を書く
 3. `anomalyhunt/1-….scenario.mjs` を書く

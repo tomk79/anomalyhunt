@@ -280,6 +280,7 @@ export class IosSimulatorSurface extends WebSurface {
     if (r.error) throw new Error(r.error); return r.value;
   }
   async open(url: string) { await this.s('POST', '/url', { url }); }
+  async location(): Promise<string> { return this.s('GET', '/url'); }
   async back() { await this.s('POST', '/back', {}); }
   async reload() { await this.s('POST', '/refresh', {}); }
   /** safaridriver は、ページをスクロールした分だけタッチの位置を二重に差し引く。足し戻した位置を返す。範囲外になるなら null */

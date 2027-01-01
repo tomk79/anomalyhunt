@@ -33,6 +33,7 @@ test('ios: ダイアログ・iframe・二度押し・線・払う・ファイル
   await step(async () => { await t.answerDialog(true); await t.answerDialog('太郎'); await t.tap('消す'); await t.seeDialog('消しますか'); await t.seeDialog('名前は'); await t.see('true/太郎'); }); await s.settle();
   await step(async () => { await t.doubleTap('二回'); await t.see('二度'); await t.swipe('払う所', 'left'); await t.see('左へ'); await t.swipe('払う所', 'right'); await t.see('右へ'); await t.draw({ role: 'img', name: '紙' }, [[0.1, 0.1], [0.5, 0.9], [0.9, 0.1]]); });
   const line = await s.evaluate(() => window.L); assert.deepEqual(line[0], [30, 12]); assert.ok(line.some(([x, y]) => Math.abs(x - 150) < 4 && Math.abs(y - 108) < 4), '折れるところを通る'); assert.ok(line.length > 20);
+  await step(async () => { await t.seeUrl('/'); await t.seeUrl(url); await assert.rejects(t.seeUrl('/other', { timeout: 300 }), /URL が「\/other」のはずですが/); });
   await step(async () => { await t.attach({ label: '添付' }, 'a.txt'); await t.see('選んだ:a.txt'); await t.dropFiles('落とす所', 'a.txt'); await t.see('落ちた:a.txt'); });
   await s.evaluate(() => { document.addEventListener('paste', (e) => { document.getElementById('o').textContent = `貼った:${e.clipboardData.getData('text')}`; e.preventDefault(); }, { once: true }); }); await step(async () => { await t.paste('りんご'); await t.see('貼った:りんご'); });
   await step(async () => {

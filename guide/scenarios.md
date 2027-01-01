@@ -65,8 +65,27 @@ browser: {
     { url: 'https://api.example.com/weather*', answer: { json: { temp: 21 } } },
     { url: /analytics/, answer: 'abort' },                      // 'abort' は通信の失敗、'pass' は本物へ通す。関数も書ける。画像などは { body: Buffer } で返せる
   ],
+  failOn: { pageError: true, serverError: ['http://localhost:4000/**'] },   // 見た目が合っていても、失敗にするもの
 },
 ```
+
+`routes` は、**リダイレクト（302 など）の先には効きません。** 先のページも差し替えたいときは、[stubs.md](stubs.md#リダイレクトの先を、手元のスタブへ向ける)の方法を使います。
+
+#### 裏で起きた例外と、サーバーの 5xx を失敗にする
+
+画面が期待どおりに見えていても、裏で例外や 500 が起きていることがあります。`browser.failOn` に書くと、起きたときに動いていたステップの失敗になり、その画面で止まります。既定では、どちらも失敗にしません。
+
+| 書き方 | 失敗にするもの |
+|---|---|
+| `pageError: true` | ページのスクリプトの、受け止められていない例外と Promise の失敗 |
+| `serverError: true` | 5xx の応答。宛先は問わない |
+| `serverError: ['http://localhost:4000/**', /\/api\//]` | その宛先の 5xx だけ。`*`・`**`・`{a,b}` の意味は `routes` の `url` と同じ。`http://…` か `**` で始める |
+
+- ページそのものの 5xx も、`fetch` や画像の 5xx も対象です。4xx と、通信の失敗（つながらない）は対象にしません。
+- **`routes` と `t.route` で返した 5xx は、数えません。** エラーの画面を確かめるために、わざと返すものだからです。`'pass'` で本物へ通したものは数えます。
+- 本物のサーバーがわざと 5xx を返す項目や、例外を確かめる項目では、項目の `browser` で切ります：`browser: { failOn: { serverError: false } }`。書いたものだけが入れ替わり、`pageError` は実行先のままです。
+- 失敗の理由には、例外の文か、状態・メソッド・URL が出ます。URL のクエリーの値は伏せます（パスは、そのまま出ます）。例外の文は、アプリが書いたまま出るので、URL のほかは伏せません。
+- 遅れて届いたものは、そのときのステップか、項目の終わりの失敗になります。少し後で受け止められた Promise の失敗も、ブラウザが一度知らせてくるので、失敗になります。
 
 **アプリそのもの**を動かす実行先では、`launch` に起動の条件を書けます。`env` は実行先のものに重ね、`args` と `electronArgs` は置き換えます。`t.restart()` でも同じ条件で開きます。
 
@@ -149,6 +168,8 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 | `t.answerDialog(答え)` | 次に開く `alert`・`confirm`・`prompt` への答えを、先に決める。`true`・`false` か、`prompt` への文字（Electron に `prompt` はない）。ウェブと Electron だけ |
 | `t.route(URL, 答え)` | 途中から通信を差し替える。後から書いたものが優先。Chrome と Electron だけ。答えの関数の例外は、項目の失敗になる（項目の終わりに、最長1秒待って確かめる）。返さないままの答えは、読み込み中の表示を確かめるときに使えるので、失敗にしない |
 | `t.setColorScheme('dark')` | 配色（ダークモード）を途中で切り替える。Chrome だけ |
+| `t.newTab(操作, { name })` | 操作で開いた新しいタブを受け取る（[下](#新しいタブを操作する)）。Chrome だけ |
+| `t.download(操作)` | 操作で始まったダウンロードを受け取る（[下](#ダウンロードしたファイルを確かめる)）。Chrome だけ |
 | `t.watch(ミリ秒)` | 動きを見せるための間 |
 
 ファイルの相対パスは、設定ファイルのフォルダが基準です。
@@ -162,6 +183,7 @@ await t.tap({ role: 'button', name: '削除', within: { role: 'listitem', text: 
 |---|---|
 | `t.see(対象)` `t.notSee(対象)` | 見える・見えない |
 | `t.seeValue(対象, 値)` | 入力欄の値。チェックは `'true'`・`'false'` |
+| `t.seeUrl('/settings')` | いまのページの URL（[下](#url-を確かめる)）。ウェブと Electron だけ |
 | `t.seeCount(対象, 数)` | 見えている数 |
 | `t.seeInView(対象)` | スクロールしなくても、全体が画面の中に入っている |
 | `t.seeEnabled(対象)` `t.seeDisabled(対象)` | 押せる状態か、無効になっている |
@@ -180,6 +202,44 @@ await t.seeDialog('本当に削除しますか');
 ```
 
 答えを決めていないダイアログが開いたときと、決めた答えが使われなかったときは、失敗になります。
+
+### URL を確かめる
+
+```js
+await t.seeUrl('/settings');                 // パスの一致。? と # は、書いたときだけ比べる
+await t.seeUrl('http://localhost:3000/a?x=1'); // ホスト名から比べる
+await t.seeUrl(/\/items\/\d+$/);             // 正規表現は、URL 全体の中の一部と比べる
+```
+
+合うまで待ちます。合わなければ、いまの URL を出して失敗にします（クエリーの値は伏せます）。
+見た目で分かることは、`t.see` で確かめてください。戻った先の画面が正しいかなど、見分けにくいときに使います。
+
+### 新しいタブを操作する
+
+```js
+const guide = await t.newTab(() => t.tap({ role: 'link', name: '利用ガイド' }));
+await guide.see({ role: 'heading', name: '利用ガイド' });   // t と同じ操作と判定を使える
+await guide.close();                                         // 閉じると、元のタブが前に出る
+await t.see('設定');
+```
+
+- `target="_blank"` のリンクと、`window.open`（大きさを決めた別のウィンドウも）で使えます。Cookie・`init`・`routes`・`failOn` は、元のタブと同じものが効きます。
+- **`t.newTab` で受け取らずに開いたタブは、失敗になります。** 1回の操作で2つ以上開いたときも、2つ目からは失敗です。
+- モバイル表示では、新しいタブの最初の読み込みだけ、画面の幅が広いまま始まります。読み込みのときに幅を見て分けるページでは、受け取った後に `await guide.reload()` を書いてください。
+- 閉じ忘れたタブは、次の項目の前に閉じます。受け取ったタブでは `restart` を使えません。
+- Electron の新しいウィンドウは、`t.window` で選びます。
+
+### ダウンロードしたファイルを確かめる
+
+```js
+const file = await t.download(() => t.tap('書き出す'));
+await t.check('3件が書き出されている', () => file.name === 'items.json' && JSON.parse(file.text()).items.length === 3);
+```
+
+- `name` は提案されたファイル名、`text()` は文字（既定は UTF-8。`text('shift_jis')` のようにも書ける）、`bytes` は中身（`Buffer`）です。
+- サーバーの `Content-Disposition: attachment` でも、ページの中で作った Blob でも、新しいタブで開くリンクからでも使えます。
+- 制限時間の中に始まらなければ、失敗です。始まった後は、届き終わるまで60秒（`timeout` がそれより長ければ、その時間）待ちます。
+- ファイルは一時的な場所に届き、読んだらすぐに消します。普段のダウンロードのフォルダには残りません。
 
 ### 人に操作してもらう
 
@@ -318,7 +378,8 @@ await t.device.home(); await home.tap('今日のメモ');
 
 ★ の付いたものは、[recipes.md](recipes.md) の手順で、自分のプロジェクトで補えます。
 
-- ウェブ：OS のメニューとダイアログ、新しいタブの操作。iOS の Safari では、項目ごとの条件（`browser`）★・`t.route` ★・`t.key` も使えません
+- ウェブ：OS のメニューとダイアログ。iOS の Safari では、項目ごとの条件（`browser`）★・`t.route` ★・`t.key`・`t.newTab`・`t.download` も使えません
+- Electron での `t.download` と、`browser`（`failOn` を含む）
 - アプリそのもの（`mac-app`・`windows-app`・`linux-app`・`ios-app`・`android-app`）：処理を動かすこと（`t.evaluate`）
 - 署名していない開発用の Electron での、macOS の通知（OS が通知を出さないことがあります）。署名したビルドを `path` に書いて確かめます
 - 2本指の操作、PC でのアプリの外（通知センター、メニューバーのアイコン、ほかのアプリ）の操作

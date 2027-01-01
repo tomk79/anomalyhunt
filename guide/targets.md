@@ -61,12 +61,26 @@ export default defineConfig({
 | `tileWindows` | `electron` | `true` にすると、新しく開いたウィンドウを、ほかと重ならない場所へ動かす |
 | `keepWindowPosition` | `electron`・`mac-app`・`windows-app`・`linux-app` | `true` にすると、項目の始めの起動でも、ウィンドウを動かさない。並べるときも縮めない（[下](#ウィンドウの置き場所)） |
 | `browser` | `chrome` | 大きさ・タイムゾーン・配色・通信の差し替えなど（[scenarios.md](scenarios.md#項目ごとの条件)） |
+| `chromeArgs` | `chrome` | ブラウザの起動の引数（[下](#chrome-の起動の引数)） |
 | `activity` | `android-app` | 起動する画面。普通は省く |
 | `size` | `chrome` | `pc`（既定）か `mobile` |
 | `storage` | すべて | この実行先だけの保存先。省くと、設定の `storage` |
 
 どのアプリにも、環境変数（Android では extra）`ANOMALYHUNT=1` が渡ります。
 `env`・`args`・`electronArgs`・`browser` は、項目ごとに変えられます（[scenarios.md](scenarios.md#項目ごとの条件)）。
+
+### Chrome の起動の引数
+
+```js
+targets: { web: { kind: 'chrome', app: 'dev', chromeArgs: ['--host-resolver-rules=MAP partner.example.test 127.0.0.1'] } },
+```
+
+anomalyhunt が付ける引数の後ろに足します。`instances` で開く2つ目からの Chrome にも、`--headless` でも効きます。`'--名前'` か `'--名前=値'` の形で書きます。
+
+- **次のものは、始める前に断ります。** サンドボックスを外すもの（`--no-sandbox` など）、プロファイル（`--user-data-dir` など）、操作のための接続（`--remote-debugging-port` など）、ウィンドウの位置と大きさ、画面のつなぎ方（`--ozone-platform`・`--class` など）、`--headless`。
+- `--disable-features`・`--enable-features`・`--blink-settings` は、もとから付いている値とつなげて、1つにします。
+- ほかの引数を2つ書くと、断ります。Chrome は後ろの1つしか使わないためです。`--host-resolver-rules` の規則は、1つの引数の中にコンマで並べます。いまの anomalyhunt は、この引数を自分では使いません。使うようになったら、同じようにつなげます。
+- 引数の意味は Chrome が決めていて、版によって変わることがあります。名前の書き間違いは、Chrome も知らせません。
 
 ### ウィンドウの置き場所
 
@@ -115,12 +129,13 @@ Windows と Linux では、付ける権限はありません。次のものが�
 
 | 種類 | Windows | Linux |
 |---|---|---|
-| `chrome` | Google Chrome（なければ Microsoft Edge） | Google Chrome。なければ Microsoft Edge か、`npx playwright-core install chromium` で入れたもの |
+| `chrome` | Google Chrome（なければ Microsoft Edge） | Google Chrome。なければ Microsoft Edge か、`npx playwright-core install --with-deps chromium` で入れたもの |
 | `electron`・`windows-app`・`linux-app` | .NET Framework 4（始めから入っている） | Python 3 と、AT-SPI の部品（Ubuntu では `python3-gi`・`gir1.2-atspi-2.0`・`at-spi2-core`） |
 | `android-app` | Android SDK（中身は macOS と同じ）と JDK 11 以上 | 同左。仮想化（KVM）を使えること |
 
 - Windows で管理者として動くアプリは、管理者として開いた端末からでないと操作できません。
 - Linux では、OS の設定によって、npm で入れた Electron がサンドボックスを使えません（Ubuntu 23.10 以降など）。`doctor` が知らせる手順で、権限を付けます。
+- Linux の操作パネルには、画面（環境変数 `DISPLAY` か `WAYLAND_DISPLAY`）と、Electron に要る OS の部品が要ります。足りなければ、始める前に、足りないものを知らせて終わります（終了コードは 1）。CI など、画面のないところでは `--headless` を使います。導入（`npm ci`）には、画面も Chrome も要りません。
 
 - 専用のシミュレーターやエミュレーターがないまま始めると、操作パネルで、作るかを聞きます（`--headless` を端末から動かしたときは、端末で聞きます）。答える人がいないとき（端末につながっておらず、`--headless`・`--exit`・`--keep-going` のどれかを付けた実行）は、聞かずに中止するので、先に `create` を実行してください。
 - `emulator create` の後ろには、使うシステムイメージを書けます。省くと、入っている中で最も新しい版の、Google Play のないものを優先して選びます。

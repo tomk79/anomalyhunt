@@ -97,7 +97,7 @@ async function main(): Promise<number> {
     },
   }, { target: values.target, app: values.app as AppMode, view: values.view as ViewKind, services }, {}, { keepGoing, headless, noBuild: values['no-build'] });
   if (speed) made.gate.setSpeed(speed);
-  ui = headless ? noUi() : await launchUi(await panelElectron(project.dir, project.config.electron));
+  ui = headless ? noUi() : await launchUi(() => panelElectron(project.dir, project.config.electron));
   ui.onCommand((c) => { void made.handle(c); });
   made.publish();
   // パネルを先に閉じて、書きかけのメモを受け取る。パネルが応えなくても、片付けは必ず行う

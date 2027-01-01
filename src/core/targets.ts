@@ -9,7 +9,9 @@ import { MacAppSurface } from '../surfaces/mac-app.js';
 import { WindowsAppSurface } from '../surfaces/windows-app.js';
 import type { Surface } from '../surfaces/surface.js';
 import { OS, OS_TITLE, type OsName } from '../platform/os.js';
-import { AbortError } from './errors.js';
+import { chromeArgsProblem } from '../surfaces/chrome-args.js';
+import { AbortError, messageOf } from './errors.js';
+import { globToRegExp } from './urls.js';
 
 export const VIEWS: Record<ViewKind, string> = { pc: 'PC 表示', mobile: 'モバイル表示', ios: 'iOS シミュレーター' };
 export const KINDS: Record<TargetKind, string> = { chrome: 'Chrome', 'safari-ios': 'iOS シミュレーターの Safari', electron: 'Electron', 'mac-app': 'macOS のアプリ', 'windows-app': 'Windows のアプリ', 'linux-app': 'Linux のアプリ', 'ios-app': 'iOS シミュレーターのアプリ', 'android-app': 'Android エミュレーターのアプリ' };
@@ -39,7 +41,7 @@ export function destination(config: Config, o: { target?: string; view: ViewKind
   if (!config.targets) return { name: o.view, title: VIEWS[o.view], view: o.view, server: o.app, create: (dir) => o.view === 'ios' ? new IosSimulatorSurface(dir) : new ChromiumSurface(o.view) };
   const name = o.target ?? '', t = config.targets[name]; const base = { name, title: targetTitle(name, t), target: t, server: t.app };
   switch (t.kind) {
-    case 'chrome': return { ...base, view: t.size ?? 'pc', create: () => new ChromiumSurface(t.size ?? 'pc') };
+    case 'chrome': return { ...base, view: t.size ?? 'pc', create: () => new ChromiumSurface(t.size ?? 'pc', t.chromeArgs) };
     case 'safari-ios': return { ...base, view: 'ios', create: (dir) => new IosSimulatorSurface(dir) };
     case 'electron': return { ...base, view: t.kind, create: (dir, x) => new ElectronSurface(t, x ? `${name}--${x}` : name, dir, config.electron) };
     case 'mac-app': return { ...base, view: t.kind, create: (dir, x) => new MacAppSurface(t, x ? `${name}--${x}` : name, dir) };
@@ -53,7 +55,17 @@ export function destination(config: Config, o: { target?: string; view: ViewKind
 /** 実行先の browser に、項目の browser を重ねます。通信の差し替えは、項目のものを先に見ます */
 export function browserFor(to: Destination, own?: BrowserOptions): BrowserOptions | undefined {
   const base = to.target?.kind === 'chrome' ? to.target.browser : undefined; if (!base || !own) return own ?? base;
-  return { ...base, ...own, routes: [...own.routes ?? [], ...base.routes ?? []] };
+  const failOn = base.failOn || own.failOn ? { failOn: { ...base.failOn, ...own.failOn } } : {};
+  return { ...base, ...own, ...failOn, routes: [...own.routes ?? [], ...base.routes ?? []] };
+}
+/** browser.failOn に書き間違いがあれば、その説明。効かないまま「成功」と出るのを防ぎます */
+export function failOnProblem(f: BrowserOptions['failOn']): string | undefined {
+  if (f === undefined) return undefined; const how = "browser.failOn は、{ pageError: true, serverError: ['http://localhost:3000/**'] } のように書いてください";
+  if (!f || typeof f !== 'object' || Object.keys(f).some((k) => !['pageError', 'serverError'].includes(k)) || !['undefined', 'boolean'].includes(typeof f.pageError)) return how;
+  const s = f.serverError; if (s === undefined || typeof s === 'boolean') return undefined;
+  if (!Array.isArray(s) || s.some((x) => !(x instanceof RegExp) && typeof x !== 'string')) return how;
+  try { s.forEach((x) => typeof x === 'string' && globToRegExp(x)); } catch (e) { return `browser.failOn.serverError に書いた${messageOf(e)}`; }
+  return undefined;
 }
 /** 項目の skipOn に、いまの実行先・表示方法・OS のどれかが書かれているか */
 export const skips = (it: Pick<Item, 'skipOn'>, to: Pick<Destination, 'name' | 'view'>, os: OsName = OS) => it.skipOn.some((x) => x === to.name || x === to.view || x === os);
@@ -67,6 +79,7 @@ export function assertRunnable(items: Item[], to: Destination, headless = false)
     const no = (why: string) => new AbortError(`項目 ${it.id} ${why}`, [skip]); const all = [it, ...Object.values(it.instances ?? {})];
     if (it.instances && !['chrome', 'electron', ...PC_APPS].includes(kind)) throw no('の instances は、chrome・electron と PC のアプリ（mac-app・windows-app・linux-app）だけで使えます');
     if (all.some((x) => x.browser) && kind !== 'chrome') throw no('の browser は、Chrome だけで使えます');
+    const failOn = all.map((x) => failOnProblem(x.browser?.failOn)).find(Boolean); if (failOn) throw new AbortError(`項目 ${it.id} の ${failOn}`, ['書き方: npx anomalyhunt guide scenarios']);
     if (all.some((x) => x.launch) && (kind === 'chrome' || kind === 'safari-ios')) throw no('の launch は、アプリそのものを動かす実行先だけで使えます');
     if (all.some((x) => x.launch?.electronArgs) && (to.target?.kind !== 'electron' || to.target.path)) throw no('の launch.electronArgs は、Electron のアプリを entry で起動するときだけ使えます');
     if (all.some((x) => x.launch?.args) && kind === 'android-app') throw no('の launch.args は、android-app では使えません。env を使ってください');
@@ -94,6 +107,9 @@ export function checkTargets(config: Config) {
     if (t.kind === 'electron' && t.path && t.electronArgs?.length) throw bad('の electronArgs は、entry で起動するときだけ使えます。path とは一緒に書けません');
     if (t.kind === 'electron' && t.isolation && !['userData', 'home'].includes(t.isolation)) throw bad("の isolation は、'userData' か 'home' にしてください");
     if (t.kind !== 'chrome' && 'browser' in t) throw bad('の browser は、kind が chrome のときだけ使えます');
+    if (t.kind !== 'chrome' && 'chromeArgs' in t) throw bad('の chromeArgs は、kind が chrome のときだけ使えます');
+    const args = t.kind === 'chrome' && t.chromeArgs !== undefined && chromeArgsProblem(t.chromeArgs); if (args) throw bad(`の chromeArgs ${args}`);
+    const failOn = t.kind === 'chrome' && failOnProblem(t.browser?.failOn); if (failOn) throw bad(`の ${failOn}`);
     const storage = t.storage ?? config.storage;
     if (typeof storage?.open !== 'function') continue; // 全体の確認で知らせる
     if (storage.kind === 'browser' && !isWeb(t)) throw bad('はアプリそのものを動かすので、保存先に browserStorage は使えません。アプリ自身の保存場所だけを使うなら appStorage を書いてください');

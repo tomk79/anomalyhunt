@@ -1,8 +1,10 @@
 # 変更履歴
 
-## 未リリース
+## 0.2.0 (2027-01-01)
 
 ### 導入
+- **git から直接入れても、ビルドされて動く**（`prepare`）。画面も Chrome もない Linux でも、`npm ci` が通る
+- 画面のない Linux で操作パネルを開こうとしたとき、OS の部品が足りないときに、何が足りないかと直し方を示して終わる（これまでは、Electron の出力がそのまま出た）。`doctor` も、操作パネルを本当に起動できるかを確かめる
 - **変更**：`electron` を `peerDependencies`（28 以降）に移した。プロジェクトに入っているものを使う。設定の `electron` で、本体の場所も指定できる
 - **変更**：`electron` の実行先でテストするアプリは、Electron 30.5.1 以降が必要。古い版は、Playwright から操作できないので、起動の前に断る（操作パネルに使う Electron は、28 以降のまま）
 - **Windows と Linux（X11・Wayland）に対応した。** Chrome・Electron・Android のアプリと、その OS のアプリを動かせる。iOS は、これからも macOS だけ
@@ -17,8 +19,12 @@
 - 項目ごとの起動の条件（`launch`）と、Chrome の条件（`browser`：大きさ・タイムゾーン・配色・先に動かす処理・通信の差し替え）を追加
 - `prepare` と `seed` に、アプリの保存場所（`appDir`）を渡す。`appStorage` に `seed` を追加
 - 1つの項目で、アプリを複数動かせる（`instances`・`t.app`）
+- Chrome の起動に引数を足す `chromeArgs`。ホスト名を手元のスタブへ向けるときなどに使う。安全の仕組みや枠の位置を壊すものは、始める前に断る
+- 裏で起きた例外と、サーバーの 5xx を失敗にする `browser.failOn`
+- **修正**：Chrome の起動で、Playwright が既定で止めている機能の一覧を、`--disable-features=Translate` が打ち消していた。http から https への自動の切り替えなどが、これまでと違って、止まるようになる
 
 ### 操作と判定
+- 新しいタブを受け取って操作する `t.newTab`、ダウンロードしたファイルを確かめる `t.download`、URL を確かめる `t.seeUrl`
 - 操作：`t.doubleTap`・`t.hover`・`t.rightClick`・`t.type`・`t.paste`・`t.swipe`・`t.draw`・`t.attach`・`t.dropFiles`・`t.window`・`t.setWindow`・`t.answerDialog`・`t.route`
 - 判定：`t.seeInView`・`t.seeEnabled`・`t.seeDisabled`・`t.seeWindow`・`t.seeDialog`。どの判定にも `timeout` を渡せる
 - 対象の指し方：`exact`（全体の一致）と `frame`（iframe の中）

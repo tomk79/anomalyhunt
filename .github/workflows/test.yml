@@ -30,7 +30,7 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: test/linux/run.sh ${{ matrix.screen }} node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/linux/guard.test.mjs
       - if: always()
-        run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
+        run: test/linux/run.sh ${{ matrix.screen }} node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs test/browser/web-app.test.mjs test/browser/tabs.test.mjs
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -43,4 +43,4 @@ jobs:
       - { shell: pwsh, run: Set-DisplayResolution -Width 1920 -Height 1080 -Force }
       - run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 test/native/pc.test.mjs test/native/windows/guard.test.mjs
       - if: always()
-        run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs
+        run: node --test --test-reporter=spec --test-timeout=180000 test/browser/chrome.test.mjs test/browser/operations.test.mjs test/browser/web-app.test.mjs test/browser/tabs.test.mjs

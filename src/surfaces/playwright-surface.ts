@@ -1,4 +1,4 @@
-import type { BrowserContext, CDPSession, Dialog, ElementHandle, Frame, Page, Route as Request } from 'playwright-core';
+import type { BrowserContext, CDPSession, Dialog, ElementHandle, Frame, Page, Request, Route as Held } from 'playwright-core';
 import type { Rect, Route } from '../types.js';
 import { BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
 import { lifted, offsetIn, pick, split } from './frames.js';
@@ -108,17 +108,20 @@ export abstract class PlaywrightSurface extends WebSurface {
     }
   }
   async front() { await (await this.page()).bringToFront(); }
+  async location() { this.guard(); return (await this.page()).url(); }
   protected abstract contextOf(): BrowserContext;
   /** いまの項目の印と、まだ終わっていない応答の処理 */
   private round = {}; private answering = new Set<Promise<void>>();
+  /** シナリオが答えを決めた通信。わざと返した 5xx を、サーバーのつまずきに数えない */
+  protected readonly faked = new WeakSet<Request>();
   async route(url: Route['url'], answer: Route['answer']) {
     const { round } = this;
-    const reply = async (r: Request) => {
+    const reply = async (r: Held) => {
       const q = r.request();
       try {
         const a = typeof answer === 'function' ? await answer({ url: q.url(), method: q.method(), headers: q.headers(), body: q.postData() }) : answer;
         if (a === 'pass') return await r.continue(); if (a === 'abort') return await r.abort();
-        await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : a.body instanceof Uint8Array ? { body: Buffer.from(a.body), contentType: a.contentType ?? 'application/octet-stream' } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
+        this.faked.add(q); await r.fulfill({ status: a.status ?? 200, headers: { 'access-control-allow-origin': '*', ...a.headers }, ...(a.json !== undefined ? { json: a.json } : a.body instanceof Uint8Array ? { body: Buffer.from(a.body), contentType: a.contentType ?? 'application/octet-stream' } : { body: a.body ?? '', contentType: a.contentType ?? 'text/plain; charset=utf-8' }) });
       } catch (e) {
         if (/already handled|has been closed/.test(messageOf(e))) return;
         if (round === this.round) this.unsupported = `通信の差し替えでつまずきました（${plainUrls(q.url())}）: ${plainUrls(messageOf(e).split('\n')[0])}`; await r.abort().catch(() => {});

@@ -105,6 +105,8 @@ export default defineConfig({
 | Chrome・iOS の Safari・Electron の画面 | ページの中で動く、要素の検索（`src/surfaces/in-page.ts`）を共有する。Chrome と Electron は、マウス・iframe・ダイアログ・ファイルの扱い（`playwright-surface.ts`）も共有する。`iframe` の位置の計算（`frames.ts`）は、3つとも同じものを使う | `chromium.ts`・`ios-simulator.ts`・`electron.ts` |
 | iOS・Android・PC の OS のアプリ、Electron の OS のダイアログ | 読み上げの情報を、共通の**部品の木**（`src/surfaces/tree.ts` の `UiNode`）にそろえ、1つの規則で探す | `ios-app.ts`・`android-app.ts`・`mac-app.ts`。Windows と Linux は、`desktop-app.ts` を `windows-app.ts`・`linux-app.ts` で分ける |
 
+Chrome の `chromium.ts` は、1つのタブへの操作（`ChromiumTab`）を、ブラウザを持つ `ChromiumSurface` と、シナリオが `t.newTab` で受け取る `NewTab` で共有します。通信の差し替えと、裏で起きたこと（`browser.failOn`）は、ブラウザ全体で受けるので、どのタブにも効きます。
+
 できない操作は、`Surface` に持たせません。`t` は、持っていない操作を使われたら、理由と `skipOn` を示して失敗にします。
 
 1つの項目でアプリを複数動かすとき（`instances`）は、`Surface` と `Safety` を、アプリの数だけ組にして持ちます。

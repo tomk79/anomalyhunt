@@ -42,6 +42,8 @@ npx anomalyhunt doctor   # 準備と権限を確かめる
 操作パネルには、プロジェクトに入っている `electron`（28 以降）を使います。なければ、npm が一緒に入れます。
 最初の起動では、Electron 本体のダウンロードに時間がかかることがあります。
 
+公開前の版は、git から直接入れられます（`npm install --save-dev github:tomk79/anomalyhunt#develop`）。導入のときに、自動でビルドします。npm 12 からは、git からの導入が既定で禁止されているので、`--allow-git=root` を付けてください。
+
 設定とシナリオは、主に AI エージェントが書く想定です。エージェントには、次のように頼んでください。
 
 > `npx anomalyhunt guide` で表示される説明書を読んで、このプロジェクトの異変探しテストを作ってください。

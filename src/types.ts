@@ -29,6 +29,11 @@ export interface ChromeTarget extends WebTarget {
   size?: 'pc' | 'mobile';
   /** 表示の条件と、ページを開く前の準備。項目の browser と合わせて使い、同じものは項目のほうが優先されます */
   browser?: BrowserOptions;
+  /**
+   * ブラウザの起動の引数（例：['--host-resolver-rules=MAP partner.example.test 127.0.0.1']）。anomalyhunt が付ける引数の後ろに足します。
+   * 動作や安全の仕組みを壊すもの（--user-data-dir・--remote-debugging-port・--no-sandbox・--window-size など）は、始める前に断ります
+   */
+  chromeArgs?: string[];
 }
 /** 専用の iOS シミュレーターの Safari */
 export interface SafariIosTarget extends WebTarget { kind: 'safari-ios' }
@@ -103,6 +108,14 @@ export interface BrowserOptions {
   init?: (() => void) | { run: (arg: any) => void; arg: unknown };
   /** 通信の差し替え。先に書いたものが優先されます */
   routes?: Route[];
+  /** 見た目の判定が通っていても、失敗にするもの。既定では、どれも失敗にしません。項目に書くと、書いたものだけが、実行先のものと入れ替わります */
+  failOn?: FailOn;
+}
+export interface FailOn {
+  /** ページのスクリプトの、受け止められていない例外と Promise の失敗 */
+  pageError?: boolean;
+  /** サーバーの 5xx の応答。true ならすべての宛先、並べればその宛先だけ（例：'http://localhost:3000/**'。* の意味は routes の url と同じです）。routes と t.route で返したものは数えません */
+  serverError?: boolean | (string | RegExp)[];
 }
 /** 差し替えの答え。'abort' は通信の失敗、'pass' は本物へ通します */
 export type RouteAnswer = 'abort' | 'pass' | { status?: number; headers?: Record<string, string>; /** JSON にして返す値 */ json?: unknown; /** そのまま返す中身。画像などは Buffer で渡します */ body?: string | Uint8Array; contentType?: string };
@@ -159,6 +172,9 @@ export interface TypeOptions {
 export interface SeeOptions { /** この判定だけの制限時間（ミリ秒）。省くと、設定の timeout */ timeout?: number }
 export interface WindowBounds { x: number; y: number; width: number; height: number }
 export type SwipeDirection = 'up' | 'down' | 'left' | 'right';
+
+/** ダウンロードで届いたファイル */
+export interface DownloadedFile { /** 提案されたファイル名 */ name: string; bytes: Buffer; /** 文字として読みます。既定は UTF-8 */ text(encoding?: string): string }
 
 /** 1つのアプリの画面に対する、操作と判定 */
 export interface AppContext {
@@ -217,6 +233,11 @@ export interface AppContext {
   /** 通信を差し替えます。後から書いたものが優先されます。Chrome と Electron だけで使えます。 */
   route(url: Route['url'], answer: Route['answer']): Promise<void>;
 
+  /** open の中の操作で開いた新しいタブを受け取ります。返したものには、t と同じ操作と判定があります。使い終えたら close で閉じます。Chrome だけで使えます。 */
+  newTab(open: () => unknown, options?: NewTabOptions): Promise<TabContext>;
+  /** start の中の操作で始まったダウンロードを受け取ります。ファイルは、普段のダウンロードのフォルダには残りません。Chrome だけで使えます。 */
+  download(start: () => unknown, options?: SeeOptions): Promise<DownloadedFile>;
+
   /** 配色（ダークモード）を、途中で切り替えます。Chrome だけで使えます。 */
   setColorScheme(scheme: 'light' | 'dark'): Promise<void>;
 
@@ -237,10 +258,19 @@ export interface AppContext {
   seeDisabled(target: Target, options?: SeeOptions): Promise<void>;
   /** 入力欄の値を確かめます。 */
   seeValue(target: Target, value: string, options?: SeeOptions): Promise<void>;
+  /** いまのページの URL を確かめます。'/settings' はパスの一致、'https://…' は URL の一致（? と # は、書いたときだけ比べます）、正規表現は URL の一部の一致です。ウェブと Electron で使えます。 */
+  seeUrl(url: string | RegExp, options?: SeeOptions): Promise<void>;
   /** 見えている数を確かめます。 */
   seeCount(target: Target, count: number, options?: SeeOptions): Promise<void>;
   /** 自由な判定。関数が true を返すまで待ちます。例外は「まだ満たさない」とみなします。 */
   check(description: string, test: () => unknown, options?: SeeOptions): Promise<void>;
+}
+
+export interface NewTabOptions extends SeeOptions { /** パネルに出す呼び名。既定は「新しいタブ」 */ name?: string }
+/** t.newTab で受け取った、新しいタブ */
+export interface TabContext extends AppContext {
+  /** このタブを閉じ、開いた元のタブを手前に出します。もう閉じていれば、元のタブを出すだけです。 */
+  close(): Promise<void>;
 }
 
 /** 専用のシミュレーターとエミュレーターで、テスト対象のアプリの外を扱います */

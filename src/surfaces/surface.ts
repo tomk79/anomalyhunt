@@ -70,6 +70,14 @@ export interface Surface {
   /** いまカーソルのある位置に打つとき、type の代わりに使います。type が中身ごと置き換える実行先だけが持ちます。end は、打ち終えたとき */
   insert?(text: string): Promise<void>;
   insertEnd?(): Promise<void>;
+  /** いま開いているページの URL。ページのない実行先では持ちません */
+  location?(): Promise<string>;
+  /** これから開く新しいタブを待ち受けます。act を動かす前に呼び、終わったら必ず end を呼びます */
+  awaitTab?(): Promise<{ /** 開いて、操作できるようになったタブ。まだなら undefined */ tab(): Promise<Surface | undefined>; end(): Promise<void> }>;
+  /** これから始まるダウンロードを待ち受けます。使い方は awaitTab と同じです */
+  awaitDownload?(): { /** 始まったか */ started(): boolean; /** 届き終えたファイル。一時的な場所のファイルは、読んだら消します */ file(): Promise<{ name: string; bytes: Buffer }>; end(): void };
+  /** 画面の裏で起きた、失敗とみなすと決めたこと（例外・5xx）。次の arrange まで覚えておきます */
+  trouble?(): string | undefined;
   /** 条件に合うウィンドウの数を返します。1つなら、それを選びます。渡さなければ、自動に戻します */
   useWindow?(which?: { title?: string; url?: string; nth?: number }): Promise<number>;
   bounds?(): Promise<WindowBounds>;

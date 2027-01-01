@@ -45,6 +45,26 @@ async function startPaymentStub() {
 - 断られる場合（残高不足、時間切れなど）も返せるようにし、入力の値で切り替えます。
 - スタブは毎回同じ応答を返すようにします。日付や乱数を使うと、眺める人が異変と見分けられません。
 
+## リダイレクトの先を、手元のスタブへ向ける
+
+外部のログインや決済の画面へ、製品のサーバーが 302 などで送るとき、`browser.routes` ではその先を差し替えられません。`routes` が効くのは、リダイレクトの前の、最初の通信だけです。
+Chrome の起動の引数で、ホスト名ごと手元へ向けます。
+
+```js
+targets: {
+  web: {
+    kind: 'chrome', app: 'dev',
+    // 代役のほかは、手元にしかつながらなくする。書いた順ではなく、EXCLUDE がいつも優先される
+    chromeArgs: ['--host-resolver-rules=MAP partner.example.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
+  },
+},
+```
+
+- 規則は、**1つの引数に、コンマで並べます。**
+- 変わるのは、つなぐ先だけです。ポートは URL のままなので、製品の設定の URL に、スタブのポートを入れます（`http://partner.example.test:4010/`）。`MAP partner.example.test 127.0.0.1:4010` のように、ポートごと向けることもできます。
+- `https` の宛先では、スタブにも正しい証明書が要ります。テストでは `http` の URL を使えるようにしておくほうが簡単です。
+- 変わるのは、ブラウザからの通信だけです。製品のサーバーから外部への通信には効きません。上の `services` で向け直します。
+
 ## 置き換えた範囲の残し方
 
 `replaces` と `notCovered` は必須です。書かないと起動しません。`npx anomalyhunt check` の結果に `△` で並びます。

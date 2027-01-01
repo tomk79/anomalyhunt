@@ -1,10 +1,11 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, Target, TestContext, TypeOptions, WindowBounds } from '../types.js';
+import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, TabContext, Target, TestContext, TypeOptions, WindowBounds } from '../types.js';
 import { describeTarget, type Found, type Outside, type Pasted, type Point, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
-import { BusyError, CheckError, SkipError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
+import { AbortError, BusyError, CheckError, SkipError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
 import type { Gate } from './gate.js';
+import { shownUrl, urlMatches, urlWritten } from './urls.js';
 import { OS } from '../platform/os.js';
 
 export interface ContextHooks {
@@ -16,7 +17,7 @@ export interface ContextHooks {
 }
 /** 値をまとめて入れる欄の、値の書き方 */
 const PICKERS: Record<string, string> = { date: '2026-12-28', time: '09:30', 'datetime-local': '2026-12-28T09:30', month: '2026-12', week: '2026-W52', color: '#ff8800', range: '選べる範囲の数' };
-const FRAME_MS = 1000, KEY_MS = 90, BY_HAND_MS = 300_000;
+const FRAME_MS = 1000, KEY_MS = 90, BY_HAND_MS = 300_000, DOWNLOAD_MS = 60_000;
 /** 貼り付けるファイルの種類 */
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', html: 'text/html' };
 const SIDES: Record<SwipeDirection, [string, number, number]> = { up: ['上', 0, -1], down: ['下', 0, 1], left: ['左', -1, 0], right: ['右', 1, 0] };
@@ -77,11 +78,14 @@ export function createContext(o: ContextOptions): RunningContext {
   /** 伏せる欄の前の中身を読めなかったか。残っていても、画面から見つけられない */
   let unreadable = false;
 
+  /** 画面の裏で起きた、失敗とみなすと決めたこと。t.check やシナリオの中で例外を受け止めても、見のがさないように、判定とは別に調べる */
+  const trouble = () => [['', o.surface] as const, ...Object.entries(o.instances ?? {}).map(([n, x]) => [`［${n}］`, x.surface] as const)].flatMap(([n, s]) => { const why = s.trouble?.(); return why ? [`${n}${why}`] : []; }).join('\n');
+  const assertQuiet = () => { const why = trouble(); if (why) throw new CheckError(why); };
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
   async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>, { timeout = patience ?? o.timeout, noAnswer = '画面の状態を確かめられません' }: SeeOptions & { noAnswer?: string } = {}): Promise<T> {
     let left = timeout, why = '';
     for (;;) {
-      await gate.pass();
+      await gate.pass(); assertQuiet();
       const t = performance.now();
       const r = await withTimeout(gate.orStop(probe()), Math.max(left, 1), '').catch((e) => {
         if (e instanceof BusyError) return { ok: false as const, why: e.message };
@@ -266,6 +270,23 @@ export function createContext(o: ContextOptions): RunningContext {
       await judge('t.seeDialog', async () => { await surface.pollDialog?.(); const [text] = surface.dialogTexts!; if (text === undefined) return `「${message}」のダイアログが開きません`; if (!text.includes(message)) return `ダイアログの文言が「${message}」のはずですが、「${text}」です`; surface.dialogTexts!.shift(); return undefined; }, options);
     },
     route: (to, answer) => op(`通信を差し替える（${to}）`, async () => { await able('route', '通信の差し替え')(to, answer); }),
+    newTab: async (open, options) => {
+      needStep('t.newTab'); const wait = await able('awaitTab', '新しいタブの操作')(), name = options?.name ?? '新しいタブ';
+      try {
+        await open();
+        const tab = await until(async () => { const s = await wait.tab(); return s ? { ok: true, value: s } : { ok: false, why: told('新しいタブが開きません') }; }, options);
+        front = active = tab; return tabContext(tab, name);
+      } finally { await wait.end(); }
+    },
+    download: async (start, options) => {
+      needStep('t.download'); const wait = able('awaitDownload', 'ダウンロードの確認')();
+      try {
+        await start();
+        await until(async () => wait.started() ? { ok: true, value: undefined } : { ok: false, why: told('ダウンロードが始まりません') }, options);
+        const { name, bytes } = await until(async () => ({ ok: true, value: await wait.file() }), { timeout: Math.max(options?.timeout ?? 0, DOWNLOAD_MS), noAnswer: told('ダウンロードが終わりません') });
+        hooks.onOperation(mask(told(`ダウンロードされた「${name}」を受け取る`))); return { name, bytes, text: (encoding) => new TextDecoder(encoding).decode(bytes) };
+      } finally { wait.end(); }
+    },
     setColorScheme: (scheme) => op(`配色を、${scheme === 'dark' ? '暗い' : '明るい'}ものに切り替える`, async () => { const go = able('setColorScheme', '配色の切り替え'); if (!['light', 'dark'].includes(scheme)) throw new Error("t.setColorScheme には、'light' か 'dark' を書いてください"); await go(scheme); await gate.sleep(600); }),
     evaluate: (description, fn, arg, options) => run(description, () => able('evaluate', 'ページの中での処理の実行')(fn, arg), options?.timeout),
     evaluateMain: (description, fn, arg, options) => run(description, () => able('evaluateMain', 'メインプロセスでの処理の実行')(fn, arg), options?.timeout),
@@ -275,6 +296,10 @@ export function createContext(o: ContextOptions): RunningContext {
     seeInView: (target, options) => judgeOne('t.seeInView', target, (f, d) => f.inView && !f.offscreen ? undefined : `${d}の全体が、画面の中に入っていません`, options),
     seeEnabled: (target, options) => judgeOne('t.seeEnabled', target, (f, d) => f.disabled ? `${d}が無効になっています` : undefined, options),
     seeDisabled: (target, options) => judgeOne('t.seeDisabled', target, (f, d) => f.disabled ? undefined : `${d}が無効になっていません`, options),
+    seeUrl: async (want, options) => {
+      const go = able('location', 'URL の確認'); if (!urlWritten(want)) throw new Error("t.seeUrl には、'/settings' のようなパスか、'https://…' のような URL か、正規表現を書いてください");
+      await judge('t.seeUrl', async () => { const now = await go(); return urlMatches(want, now) ? undefined : `URL が「${want}」のはずですが、「${shownUrl(now)}」です`; }, options);
+    },
     seeCount: (target, count, options) => { const t = normalize(target); return judge('t.seeCount', async () => { const n = (await surface.find(t)).length; return n === count ? undefined : `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です`; }, options); },
     async check(description, test, options) {
       needStep('t.check'); if (raw !== o.surface) active = raw; // t.check は、ほかのアプリの確認にも使うので、手前の画面を変えない
@@ -284,6 +309,14 @@ export function createContext(o: ContextOptions): RunningContext {
     // 伏せた値は、別の欄や、一緒に動かすアプリに、形を変えて出ることもある（1234 → 12-34）。そのままの形しか伏せ字にできないので、一度でも伏せたら、実際の値は出さない
     seeValue: (target, value, options) => judgeOne('t.seeValue', target, (f, d) => f.value === value ? undefined : f.secret || hiding ? `${d}の値が、期待と違います（値は伏せています）` : `${d}の値が「${value}」のはずですが、「${f.value ?? ''}」です`, options),
     };
+    /** 新しいタブの操作と判定 */
+    function tabContext(tab: Surface, name: string): TabContext {
+      const at = [label, name].filter(Boolean).join('・');
+      return Object.assign(appContext(tab, { url, label: at }), sealed({
+        restart: async () => { throw new Error('新しいタブでは、restart を使えません。t.restart か、reload を使ってください'); },
+        close: async () => { needStep('close'); await gate.pass(); hooks.onOperation(mask(`［${at}］を閉じる`)); try { await limit(tab, track).close(); } finally { front = active = raw; } },
+      }));
+    }
     /** 1文字ごとの間。決められていれば、速度の設定に関わらず、そのとおりに空ける */
     async function between(options?: TypeOptions) { if (options?.interval === undefined) return gate.sleep(KEY_MS);
       // 長い間隔でも、止められたらすぐに抜け、文字を入れる道具を元に戻せるようにする
@@ -316,9 +349,11 @@ export function createContext(o: ContextOptions): RunningContext {
     hooks.onStep(mask(operation), mask(expect), ++stepIndex, !!byHand);
     try {
       // 人に頼むステップでは、読み終わるのを待たずに見張り始める。先に操作が済むこともある
-      if (!byHand) await gate.sleep(readingTime(operation + expect));
-      await body();
-      await gate.sleep(readingTime(expect));
+      assertQuiet(); if (!byHand) await gate.sleep(readingTime(operation + expect));
+      // 裏で起きたことのほうが、原因に近い。見た目の判定の失敗は、その後に添える
+      try { await body(); } catch (e) { const why = e instanceof StopError || e instanceof SkipError || e instanceof AbortError ? '' : trouble(); throw why && !mask(why).startsWith(mask(messageOf(e))) ? new CheckError(`${why}\nこのときの失敗: ${messageOf(e)}`) : e; }
+      // 通信の答えは、少し遅れて届く。期待する結果を読む間にも起きていないかを、終わる前に調べる
+      assertQuiet(); await gate.sleep(readingTime(expect)); assertQuiet();
     } finally { inStep = false; patience = undefined; }
     gate.stepEnded();
   }

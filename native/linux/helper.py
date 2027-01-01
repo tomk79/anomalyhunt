@@ -1148,11 +1148,12 @@ def perform(r):
         return x11.place(hits[0], r['x'], r['y'])
     if op == 'float':  # 並べて表示する管理役（sway・i3）では、浮かせないと、位置も大きさも変えられない。owner は、持ち主の名前に含まれる目印
         sock = next((s for s in ('SWAYSOCK', 'I3SOCK') if os.environ.get(s)), None)
-        for w in x11.windows() if x11 and not wayland and sock else []:
-            if not w['menu'] and (w['xid'] == r.get('xid') or w['pid'] == r.get('pid') or (r.get('owner') and r['owner'] in owner(w))):
-                run('swaymsg' if sock == 'SWAYSOCK' else 'i3-msg', f"[id={w['xid']}] floating enable")
-                if r.get('to'):
-                    x11.place(x11.describe(w['id'], w['xid']) or w, *r['to'])
+        hits = [w for w in (x11.windows() if x11 and not wayland and sock else []) if not w['menu'] and (w['xid'] == r.get('xid') or w['pid'] == r.get('pid') or (r.get('owner') and r['owner'] in owner(w)))]
+        # 同じブラウザが、ウィンドウを2つ以上開いていることがある。題名で決まるなら、それだけを動かす
+        for w in [w for w in hits if r.get('title') and w['title'].startswith(r['title'])] or hits:
+            run('swaymsg' if sock == 'SWAYSOCK' else 'i3-msg', f"[id={w['xid']}] floating enable")
+            if r.get('to'):
+                x11.place(x11.describe(w['id'], w['xid']) or w, *r['to'])
         return bool(sock)
     app = App(int(r.get('pid') or 0))
     at = (r.get('x', 0), r.get('y', 0))
