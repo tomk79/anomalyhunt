@@ -249,7 +249,7 @@ export class ChromiumSurface extends ChromiumTab {
     context.on('request', (q) => { this.born.set(q, this.born.get(q.redirectedFrom() ?? q) ?? this.era); });
     context.on('response', (r) => {
       const { server } = this.watch, status = r.status(), q = r.request(); if (!server || status < 500 || status > 599 || this.faked.has(q) || this.born.get(q) !== this.era) return;
-      if (server === true || server.some((re) => re.test(r.url()))) { const url = r.url(), method = q.method(); this.troubles.set(`${status} ${method} ${url}`, (mask) => `サーバーが ${status} を返しました（${method} ${shownUrl(mask(url))}）`); }
+      if (server === true || server.some((re) => re.test(r.url()))) { const url = r.url(), method = q.method(); this.troubles.set(`${status} ${method} ${url}`, (mask) => `サーバーが ${status} を返しました（${method} ${shownUrl(url, mask)}）`); }
     });
     await this.tab.bringToFront();
   }

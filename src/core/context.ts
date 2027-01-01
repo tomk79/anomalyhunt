@@ -300,7 +300,7 @@ export function createContext(o: ContextOptions): RunningContext {
     seeDisabled: (target, options) => judgeOne('t.seeDisabled', target, (f, d) => f.disabled ? undefined : `${d}が無効になっていません`, options),
     seeUrl: async (want, options) => {
       const go = able('location', 'URL の確認'); if (!urlWritten(want)) throw new Error("t.seeUrl には、'/settings' のようなパスか、'https://…' のような URL か、正規表現を書いてください");
-      await judge('t.seeUrl', async () => { const now = await go(); return urlMatches(want, now) ? undefined : `URL が「${want}」のはずですが、「${shownUrl(now)}」です`; }, options);
+      await judge('t.seeUrl', async () => { const now = await go(); return urlMatches(want, now) ? undefined : `URL が「${want}」のはずですが、「${shownUrl(now, o.mask ?? mask)}」です`; }, options);
     },
     seeCount: (target, count, options) => { const t = normalize(target); return judge('t.seeCount', async () => { const n = (await surface.find(t)).length; return n === count ? undefined : `${describeTarget(t)}が ${count} 個のはずですが、${n} 個です`; }, options); },
     async check(description, test, options) {

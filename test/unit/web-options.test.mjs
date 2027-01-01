@@ -46,7 +46,10 @@ test('URL は、パスか全体か正規表現で比べ、見せるときは値�
 test('文の中の URL は、伏せる値がどこに重なっても、クエリーも値の一部も出さない', () => {
   const text = 'bad https://app.test/abc/x?token=T1 and http://u:p@b.test/y#T2 end', all = (s) => maskWith([s]);
   assert.equal(plainText(text, (s) => s), 'bad https://app.test/abc/x and http://b.test/y end');
-  for (const s of ['https', '://', 's://app', 'abc', '/x?token', '?token=T1', 'app.test', 'bad https', 'T1 and', 'x?token=T1 and http', '@', 'u:p@b']) { const out = plainText(text, all(s)); assert.ok(!/T1|T2|token|u:p/.test(out), `${s} → ${out}`); assert.ok(!out.includes(s), `${s} → ${out}`); }
+  // 文の中の、すべての部分を、伏せる値にしてみる
+  for (let i = 0; i < text.length; i++) for (let j = i + 1; j <= text.length; j++) { const s = text.slice(i, j), out = plainText(text, all(s)); assert.ok(!/T1|T2|token|u:p|p@/.test(out) && !out.includes(s), `${s} → ${out}`); }
+  const url = 'http://a.test/p;k=V1/q?a=V2=V3&b=V4&V5#c=V6'; for (let i = 0; i < url.length; i++) for (let j = i + 1; j <= url.length; j++) { const s = url.slice(i, j), out = shownUrl(url, all(s)); assert.ok(!/V\d/.test(out), `${s} → ${out}`); if (!'（伏せた値）'.includes(s)) assert.ok(!maskWith([s])(out).includes(s), `${s} → ${out}`); }
+  assert.equal(shownUrl('http://a.test/abc?x=1', all('abc')), 'http://a.test/（伏せた値）?x=（伏せた値）'); assert.equal(shownUrl('http://a.test/abc?x=1', all('c?x')), 'http://…');
   assert.equal(plainText(text, all('abc')), 'bad https://app.test/（伏せた値）/x and http://b.test/y end'); assert.match(plainText(text, all('T1 and')), /文を出しません/);
 });
 test('新しいタブ・ダウンロード・URL を使えない実行先では、そうと分かる', async () => {
