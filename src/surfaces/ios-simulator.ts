@@ -59,6 +59,14 @@ async function stopSafari(udid: string) {
   try { await run('xcrun', ['simctl', 'terminate', udid, 'com.apple.mobilesafari'], { timeout: 20_000 }); }
   catch (e) { if (!/found nothing to terminate|current state: Shutdown/i.test(messageOf(e))) throw new AbortError('専用シミュレーターの Safari を終わらせられないため、中止しました（前の項目のダイアログが残り、次の項目を巻き込むのを防ぐため）', [`次のコマンドで、専用シミュレーターを終了してから、もう一度実行してください: xcrun simctl shutdown "${DEVICE_NAME}"`, messageOf(e).trim().split('\n').at(-1)!.trim()]); }
 }
+/** 終わったと確かめるまで待ちます。終わらなければ、残った要求が次のセッションに届くかもしれないので、中止します */
+export async function stopProcess(kill: (signal?: NodeJS.Signals) => void, alive: () => boolean, pid?: number, ms = 5000) {
+  if (!alive()) return; kill(); let forced = false; const from = Date.now();
+  while (alive()) {
+    const spent = Date.now() - from; if (spent > ms) throw new AbortError('safaridriver を終わらせられないため、中止しました', [`次のコマンドで終わらせてから、もう一度実行してください: kill -9 ${pid ?? '（safaridriver の PID）'}`]);
+    if (!forced && spent > ms * 0.4) { forced = true; kill('SIGKILL'); } await delay(50);
+  }
+}
 /** 前の実行が、片付けずに終わっていれば true。控えは、Safari を終わらせるまで消さない */
 async function stopLeftoverDriver(): Promise<boolean> {
   let left = false;
@@ -67,7 +75,7 @@ async function stopLeftoverDriver(): Promise<boolean> {
     const { stdout } = await run('ps', ['-o', 'command=', '-p', String(pid)]);
     if (stdout.trim().endsWith(`safaridriver -p ${port}`)) {
       if (owner !== process.pid && isAlive(owner)) throw new AbortError('専用シミュレーターを、ほかの異変探しテストが使っています', [`先に、動いているほうを閉じてください（PID ${owner}）`], 'preflight');
-      process.kill(pid); await delay(500); }
+      await stopProcess((signal) => { try { process.kill(pid, signal); } catch { /* もう終わっている */ } }, () => isAlive(pid), pid); }
   } catch (e) { if (e instanceof AbortError) throw e; /* 控えがないか、すでに終わっている */ }
   return left;
 }
@@ -223,8 +231,9 @@ export class IosSimulatorSurface extends WebSurface {
   }
   /** 終わるまで待つ。残った要求が、次のセッションに届かないように */
   private async stopDriver() {
-    const d = this.driver; if (!d) return; this.killDriver(); process.off('exit', this.killDriver); this.driver = undefined;
-    for (const until = Date.now() + 5000; d.exitCode === null && d.signalCode === null && Date.now() < until; await delay(50)) if (Date.now() > until - 3000) d.kill('SIGKILL');
+    const d = this.driver; if (!d) return;
+    await stopProcess((signal) => { d.kill(signal); }, () => d.exitCode === null && d.signalCode === null, d.pid);
+    process.off('exit', this.killDriver); this.driver = undefined;
   }
   private async openSession() {
     // UDID を必ず指定する。省くと、普段使いのデバイスが起動されることがある
@@ -241,12 +250,12 @@ export class IosSimulatorSurface extends WebSurface {
       catch (e) { if (!(e instanceof OpenDialog)) break; if (!await ask('POST', '/alert/dismiss', {}).then(() => true, (x) => /no such alert/.test(messageOf(x)))) break; }
     }
     // 終わったと確かめられないセッションは、ドライバーごと止める
-    try { await ask('DELETE', '', undefined, 5000); } catch { clean = false; await this.stopDriver(); }
-    this.session = ''; if (!clean) await this.quitSafari();
+    const ended = await ask('DELETE', '', undefined, 5000).then(() => true, () => false); this.session = '';
+    if (clean && ended) return; this.stale = true; if (!ended) await this.stopDriver(); await this.quitSafari();
   }
   /** 保存データはセッションごとに分かれている。作り直せば、アプリのコードを動かさずに空の状態になる */
   override async clearOwnData() {
-    this.answers = []; this.dialogTexts = []; await this.endSession(); if (this.stale) await this.quitSafari(); if (!this.driver) await this.startDriver();
+    this.answers = []; this.dialogTexts = []; await this.endSession(); if (this.stale) { await this.stopDriver(); await this.quitSafari(); } if (!this.driver) await this.startDriver();
     await this.openSession();
   }
   /** セッションの開始時は1つだけなので、増えていれば新しいタブが開いている */
@@ -379,10 +388,10 @@ export class IosSimulatorSurface extends WebSurface {
   async alive() { try { await this.once('GET', '/url'); return true; } catch (e) { return e instanceof OpenDialog; } }
   async close() {
     this.window.stop();
-    await this.endSession().catch(() => {}); await this.stopDriver();
+    await this.endSession().catch(() => {}); await this.stopDriver().catch(() => {});
     if (this.booted) await simctl('shutdown', this.device.udid).then(() => { this.stale = false; }, () => {});
     // 終わらせられなかったら、控えを残し、次に始めるときに終わらせる
-    if (this.noted && !this.stale) await rm(await driverNote(), { force: true });
+    if (this.noted && !this.stale && !this.driver) await rm(await driverNote(), { force: true });
     await this.release?.();
   }
 }
