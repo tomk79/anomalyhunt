@@ -1,6 +1,7 @@
 import type { BrowserContext, CDPSession, Dialog, ElementHandle, Frame, Page, Request, Route as Held } from 'playwright-core';
 import type { Rect, Route } from '../types.js';
 import { BusyError, CheckError, StopError, delay, messageOf } from '../core/errors.js';
+import { plainUrls } from '../core/urls.js';
 import { lifted, offsetIn, pick, split } from './frames.js';
 import { inPage } from './in-page.js';
 import type { Found, Point } from './surface.js';
@@ -10,8 +11,6 @@ import { WebSurface } from './web-surface.js';
 const DIALOG_MS = 800;
 /** 項目の終わりに、差し替えた通信の応答を待つ時間 */
 const ANSWER_MS = 1000;
-/** 文の中の URL から、? や # より後ろと、認証の情報を除く。トークンなどが入ることがある */
-export const plainUrls = (text: string) => text.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"<>]+/gi, (x) => URL.canParse(x) ? x.replace(/[?#].*/, '').replace(/\/\/[^/]*@/, '//') : x.replace(/:\/\/.*/, '://…'));
 /** ページの切り替え中で、答えられなかったことを示すエラー */
 const moving = (e: unknown) => /context was destroyed|Cannot find context|has been closed|Frame was detached/.test(messageOf(e));
 /** 「閉じる」を押したときなど、送った操作でウィンドウが閉じると、効いたという返事だけが届かないことがある。送る前から閉じていたら、失敗のままにする */

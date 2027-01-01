@@ -1,13 +1,13 @@
 import { readFile } from 'node:fs/promises';
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Download, type Page } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Download, type Page, type Request } from 'playwright-core';
 import type { BrowserOptions, Rect, WindowBounds } from '../types.js';
 import { fitInto } from '../core/area.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
-import { globToRegExp, shownUrl } from '../core/urls.js';
+import { globToRegExp, plainUrls, shownUrl } from '../core/urls.js';
 import { canPoint, float } from '../platform/desktop.js';
 import { OS } from '../platform/os.js';
 import { mergeChromeArgs, usualArgs } from './chrome-args.js';
-import { plainUrls, PlaywrightSurface } from './playwright-surface.js';
+import { PlaywrightSurface } from './playwright-surface.js';
 import { linuxBrowserArgs, SANDBOX_HINTS } from './linux-browser.js';
 import type { AppStart, Mask, Surface } from './surface.js';
 
@@ -62,10 +62,13 @@ abstract class ChromiumTab extends PlaywrightSurface {
     }
   }
   /** ウィンドウを並べて表示する画面（sway・i3）では、管理役に頼まないと動かせない。大きさは、遅れて届く */
-  protected async pinned(to: number[]) {
-    if (this.headless) return; // 題名のないページでは、URL が題名になる。後ろには、ブラウザの名前が付く
+  protected async place(bounds: { left: number; top: number; width?: number; height?: number }) {
+    const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });
+    await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds });
+    if (this.headless) return; const { left, top, width, height } = bounds, to = width === undefined || height === undefined ? [left, top] : [left, top, width, height];
+    // ウィンドウが2つ以上あれば、題名と、動かす前の位置で選ぶ。題名のないページでは、URL が題名になる。後ろには、ブラウザの名前が付く
     const title = this.tab.context().pages().length > 1 ? `${await this.tab.title() || this.tab.url().replace(/^https?:\/\//, '')} - ` : undefined;
-    if (!await float({ owner: this.mark, title, to }) || to.length < 4) return;
+    if (!await float({ owner: this.mark, title, near: [b.left ?? 0, b.top ?? 0, b.width ?? 0, b.height ?? 0], to }) || to.length < 4) return;
     for (const until = Date.now() + 2000; Date.now() < until; await delay(50)) { const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId }); if (Math.abs((b.width ?? 0) - to[2]) < 8 && Math.abs((b.height ?? 0) - to[3]) < 8) break; }
     await delay(150);
   }
@@ -82,8 +85,7 @@ abstract class ChromiumTab extends PlaywrightSurface {
   async setBounds(want: Partial<WindowBounds>) {
     this.guard(); this.movedBy(this.windowId); const now = await this.bounds(); const view = { width: want.width ?? now.width, height: want.height ?? now.height };
     const size = want.width !== undefined || want.height !== undefined;
-    await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left: want.x ?? now.x, top: want.y ?? now.y, ...(size ? { width: Math.max(MIN_WINDOW_WIDTH, view.width + this.inset.x * 2), height: view.height + this.inset.y } : {}) } });
-    await this.pinned([want.x ?? now.x, want.y ?? now.y, ...(size ? [Math.max(MIN_WINDOW_WIDTH, view.width + this.inset.x * 2), view.height + this.inset.y] : [])]);
+    await this.place({ left: want.x ?? now.x, top: want.y ?? now.y, ...(size ? { width: Math.max(MIN_WINDOW_WIDTH, view.width + this.inset.x * 2), height: view.height + this.inset.y } : {}) });
     if (size) await this.everyTab((t) => t === this || !t.apart && !this.apart ? t.emulate(view) : undefined);
   }
   /** 内側を公開しない部品は、ページの中からは見つけられない。ブラウザの側から探し、あれば見えているとみなす */
@@ -187,6 +189,8 @@ export class ChromiumSurface extends ChromiumTab {
   private current: ChromiumTab = this;
   /** ダウンロードと、いま待ち受けているもの。blanks は、そのために開いたかを見きわめている、空のタブ */
   private downloads = new Set<Download>(); private catching?: AwaitedDownload; private blanks = new Set<Promise<void>>();
+  /** いまの項目の印。前の項目で始まった通信や待ち受けの結果が、後から届いても、いまの項目のものとみなさない */
+  private era = {}; private born = new WeakMap<Request, object>();
   /** 失敗とみなすと決めたことと、起きたもの */
   private watch: { page: boolean; server: boolean | RegExp[] } = { page: false, server: false }; private troubles = new Map<string, (mask: Mask) => string>();
 
@@ -209,7 +213,7 @@ export class ChromiumSurface extends ChromiumTab {
       try { return await chromium.launch({ ...extra, chromiumSandbox: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, ...(channel ? { channel } : {}), ...(probe ? {} : { ignoreDefaultArgs: ['--enable-automation'] }) }); }
       catch (e) { const all = messageOf(e); errors.push(`${channel ?? 'chromium'}: ${all.split('\n')[0]}${/No usable sandbox/i.test(all) ? '（サンドボックスを使えません: No usable sandbox）' : ''}`); }
     }
-    throw new AbortError('使えるブラウザが見つかりません', ['Google Chrome をインストールしてください', ...(OS === 'linux' ? ['Google Chrome を入れられない環境では、代わりに Chromium を使えます: npx playwright-core install --with-deps chromium'] : []), ...(errors.some((e) => /sandbox/i.test(e)) ? SANDBOX_HINTS : []), ...errors], 'preflight');
+    throw new AbortError('使えるブラウザが見つかりません', [...(!probe && this.given.length ? ['引数を足さなければ起動できます。設定の chromeArgs を見直してください'] : ['Google Chrome をインストールしてください']), ...(OS === 'linux' ? ['Google Chrome を入れられない環境では、代わりに Chromium を使えます: npx playwright-core install --with-deps chromium'] : []), ...(errors.some((e) => /sandbox/i.test(e)) ? SANDBOX_HINTS : []), ...errors], 'preflight');
   }
 
   /** ブラウザを、画面を出さずに一度だけ開いて閉じます。使えることを確かめ、既定の引数も調べます */
@@ -241,8 +245,9 @@ export class ChromiumSurface extends ChromiumTab {
     context.on('page', (p) => this.arrived(p));
     context.on('download', (d) => { this.downloads.add(d); if (this.catching && !this.catching.got) this.catching.got = d; });
     context.on('weberror', (e) => { if (this.watch.page) { const text = messageOf(e.error()); this.troubles.set(text, (mask) => `ページのスクリプトで、受け止められていない例外が起きました: ${brief(text, mask)}`); } });
+    context.on('request', (q) => { this.born.set(q, this.born.get(q.redirectedFrom() ?? q) ?? this.era); });
     context.on('response', (r) => {
-      const { server } = this.watch, status = r.status(), q = r.request(); if (!server || status < 500 || status > 599 || this.faked.has(q)) return;
+      const { server } = this.watch, status = r.status(), q = r.request(); if (!server || status < 500 || status > 599 || this.faked.has(q) || this.born.get(q) !== this.era) return;
       if (server === true || server.some((re) => re.test(r.url()))) { const url = r.url(), method = q.method(); this.troubles.set(`${status} ${method} ${url}`, (mask) => `サーバーが ${status} を返しました（${method} ${shownUrl(mask(url))}）`); }
     });
     await this.tab.bringToFront();
@@ -251,7 +256,7 @@ export class ChromiumSurface extends ChromiumTab {
   private arrived(p: Page) {
     const w = this.waiting; if (w && !w.got) { this.tabs.push(w.got = new NewTab(this, w.opener, p)); return; }
     const shut = () => p.close().then(async () => { if (await this.current.alive()) await this.current.front(); }).catch(() => {});
-    const refuse = () => { this.unsupported = '新しいタブが開きました（t.newTab で受け取っていないため、閉じました）'; void shut(); };
+    const { era } = this, refuse = () => { if (era === this.era) this.unsupported = '新しいタブが開きました（t.newTab で受け取っていないため、閉じました）'; void shut(); };
     // 別のタブで開くリンクからのダウンロードでは、空のタブが開き、ひとりでに閉じる。画面を出さない Chromium では、空のまま残る
     const c = this.catching; if (!c || p.url() !== '') return refuse();
     const look = (async () => {
@@ -299,8 +304,7 @@ export class ChromiumSurface extends ChromiumTab {
     // ウィンドウは、狭すぎる大きさや、画面に収まらない大きさにはできない。中の表示の大きさだけを、頼まれたとおりにする
     const width = Math.min(area.width, Math.max(MIN_WINDOW_WIDTH, view.width + inset.x * 2)), height = Math.min(area.height, view.height + inset.y);
     const left = area.x + Math.max(0, Math.round((area.width - width) / 2));
-    await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds: { left, top: area.y, width, height } });
-    await this.pinned([left, area.y, width, height]);
+    await this.place({ left, top: area.y, width, height });
     await this.emulate(touch || !!want ? view : undefined);
   }
   async setArea(area: Rect) { if (JSON.stringify(area) === JSON.stringify(this.area)) return; this.area = area; await this.resize(); }
@@ -338,12 +342,24 @@ export class ChromiumSurface extends ChromiumTab {
     for (const r of [...options.routes ?? []].reverse()) await this.route(r.url, r.answer); // 後から足したものが優先されるので、逆の順に足す
     if (JSON.stringify(before) !== JSON.stringify(options.viewport) || this.moved) { this.moved = false; await this.resize(); }
     // 前のページで起きたことは、ここまでに届いている
-    const { pageError = false, serverError = false } = options.failOn ?? {}; this.troubles.clear();
+    const { pageError = false, serverError = false } = options.failOn ?? {}; this.troubles.clear(); this.era = {};
     this.watch = { page: pageError, server: Array.isArray(serverError) ? serverError.map((x) => typeof x === 'string' ? globToRegExp(x) : new RegExp(x.source, x.flags.replace(/[gy]/g, ''))) : serverError };
+  }
+  /** サーバーの答えを待っている新しいタブは、まだ知らされていない。残すと、次の項目に入ってから届く */
+  private async closeUnseen() {
+    const all = await this.browser!.newBrowserCDPSession();
+    try {
+      const { targetInfo: own } = await this.cdp.send('Target.getTargetInfo');
+      const rest = async () => (await all.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page' && t.browserContextId === own.browserContextId && t.targetId !== own.targetId);
+      for (const t of await rest()) await all.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {});
+      // 閉じると頼んでから、閉じ終わるまでに、間のある画面もある
+      for (const until = Date.now() + 3000; Date.now() < until && (await rest()).length; await delay(50));
+    } finally { await all.detach().catch(() => {}); }
   }
   override async clearOwnData() {
     // 前の項目で起きたことや、差し替えた通信を、次の項目へ持ち越さない
-    this.forgetDialogs(); this.tabs = []; this.catching = undefined; await this.stopWaiting(); for (const p of this.context!.pages()) if (p !== this.tab) await p.close().catch(() => {});
+    this.era = {}; this.forgetDialogs(); this.tabs = []; this.catching = undefined; await this.stopWaiting(); for (const p of this.context!.pages()) if (p !== this.tab) await p.close().catch(() => {});
+    await this.closeUnseen(); this.unsupported = undefined;
     for (const d of this.downloads) void d.cancel().then(() => d.delete()).catch(() => {}); this.downloads.clear();
     await this.apply({}); await this.front();
     // 中身のない 404 を Chrome はエラーにするので、空のページはブラウザの側で返す

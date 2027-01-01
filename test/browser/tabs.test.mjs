@@ -28,6 +28,9 @@ test('大きさを決めて開いた別のウィンドウも操作でき、ひ�
     if (!active().adrift) { // 動かすのは、選んだウィンドウだけ
       const main = await s.bounds(); await w.setWindow({ x: 200, y: 160, width: 600, height: 400 }); await w.seeWindow({ x: 200, y: 160, width: 600, height: 400 }); assert.deepEqual(await s.bounds(), main);
     }
+    if (!active().adrift) { // 題名が同じでも、選べる
+      await w.evaluate('題名をそろえる', () => { document.title = '元'; }); await pause(300); const main = await s.bounds(); await w.setWindow({ x: 260, y: 200 }); await w.seeWindow({ x: 260, y: 200 }); assert.deepEqual(await s.bounds(), main);
+    }
     await w.tap('自分で閉じる'); await pause(500); await t.tap('続ける'); await t.see('続き'); await w.close();
   }); await s.settle();
 });
@@ -68,6 +71,8 @@ test('ダウンロードとは別に開いた、空のタブは見のがさな�
   const { s, step, t } = await openChrome(t0, url, { headless: false });
   await step(async () => { assert.equal((await t.download(() => t.tap('遅い'))).name, '遅い.txt'); }); await s.settle();
   await step(async () => { await t.download(() => t.tap('書き出す')); await t.tap('空'); await pause(1300); }); await assert.rejects(s.settle(), /新しいタブが開きました/);
+  // 時間切れになった待ち受けが、次の項目を失敗にしない
+  await s.clearOwnData(); await s.arrange(); await s.open(url); await assert.rejects(step(() => t.download(() => t.tap('遅い'), { timeout: 300 })), /始まりません/); await s.clearOwnData(); await s.arrange(); await s.open(url); await pause(2200); await s.settle(); assert.equal(s.context.pages().length, 1);
   await assert.rejects((async () => { await step(() => t.download(() => t.tap('両方'))); await s.settle(); })(), /新しいタブが開きました/); await s.clearOwnData(); await s.arrange(); await s.settle(); assert.equal(s.context.pages().length, 1);
 });
 test('使えないタイムゾーンは理由を示し、ウィンドウを残す。大きさと配色は、どのタブから変えてもそろう', async (t0) => {

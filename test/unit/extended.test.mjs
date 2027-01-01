@@ -9,7 +9,7 @@ import { assertRunnable, browserFor, checkTargets, destination } from '../../dis
 import { UsualData } from '../../dist/platform/snapshot.js';
 import { sourceOf } from '../../dist/surfaces/chromium.js';
 import { MacAppSurface } from '../../dist/surfaces/mac-app.js';
-import { plainUrls } from '../../dist/surfaces/playwright-surface.js';
+import { plainUrls } from '../../dist/core/urls.js';
 import { drive, FakeSurface, fakeUi, makeSession, results, tempDir } from '../helper.mjs';
 
 const none = async () => {};

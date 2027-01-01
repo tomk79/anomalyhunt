@@ -11,6 +11,7 @@ const REFUSED: [RegExp, string][] = [
   [/sandbox|^(no-zygote|single-process|in-process-gpu)$|-cmd-prefix$|-launcher$|^browser-subprocess-path$/, 'ブラウザの安全の仕組み（サンドボックス）は外せません'],
   [/^(user-data-dir|profile-directory|guest|incognito|password-store|use-mock-keychain)$/, PROFILE],
   [/^remote-(debugging|allow-origins)|^enable-automation$/, DEBUG],
+  [/^(type|version|product-version|help)$/, 'ブラウザとして起動しなくなります'],
   [/^(window-(position|size|workspace)|start-(maximized|fullscreen)|kiosk|app|app-id|auto-open-devtools-for-tabs)$/, PLACED],
   [/^(class|name|ozone-platform(-hint)?|force-device-scale-factor|high-dpi-support)$/, SCREEN],
   [/^(headless|no-startup-window)$/, '画面を出すかどうかは、--headless で選びます'],

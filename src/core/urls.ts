@@ -1,6 +1,8 @@
 const HIDDEN = '（伏せた値）';
 /** ? や # の後ろの、値だけを伏せます。トークンなどが入ることがある。名前の付いていないものは、全部を伏せます */
 const veil = (s: string) => s.split('&').map((p) => p.includes('=') ? `${p.slice(0, p.indexOf('='))}=${HIDDEN}` : p && HIDDEN).join('&');
+/** 文の中の URL から、? や # より後ろと、認証の情報を除く。トークンなどが入ることがある */
+export const plainUrls = (text: string) => text.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"<>]+/gi, (x) => URL.canParse(x) ? x.replace(/[?#].*/, '').replace(/\/\/[^/]*@/, '//') : x.replace(/:\/\/.*/, '://…'));
 /** 人に見せる URL。クエリーと # の中の値、認証の情報を伏せます。# で画面を分けるアプリのために、#/ で始まる場所は残します */
 export function shownUrl(url: string): string {
   // 場所の中にも、;jsessionid=… のような値が入ることがある
