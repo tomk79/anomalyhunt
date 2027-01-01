@@ -147,3 +147,7 @@ test('launch.env に undefined を書いたものは、ターミナルから受�
   const s = new MacAppSurface({ kind: 'mac-app', path: 'x.app' }, 'mac', '/x'); s.options = { env: { A: '1' } }; s.launchOptions = { env: { B: undefined, C: '3' } };
   assert.deepEqual(s.envFor({ A: '2' }, { B: 'シェル', D: '4' }), { A: '2', C: '3', D: '4', ANOMALYHUNT: '1' });
 });
+test('端末のウィンドウの、1ピクセルの揺れは、大きさが変わったとみなさない', async () => {
+  const { sameSize } = await import('../../dist/platform/device-window.js'); const a = { width: 490, height: 1049 };
+  assert.equal(sameSize(a, { width: 491, height: 1049 }), true); assert.equal(sameSize({ width: 491, height: 1048 }, a), true); assert.equal(sameSize(a, { width: 492, height: 1049 }), false); assert.equal(sameSize(a, { width: 490, height: 1040 }), false);
+});

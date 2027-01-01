@@ -5,6 +5,9 @@ import { findMarker, pixelRatio } from './bitmap.js';
 import { captureWindow, inPixels, listWindows, lockedError, nativeArea, openHelper, screenLocked, screenRects, track, type Area, type DesktopWindow, type Tracker } from './desktop.js';
 
 const fits = (m: { x: number; y: number; scale: number; width: number; height: number }, [w, h]: number[]) => m.x > -3 && m.y > -3 && m.x + w * m.scale < m.width + 3 && m.y + h * m.scale < m.height + 3;
+/** Device Hub のウィンドウは、触らなくても、幅が1ピクセルだけ行き来し続けることがある。縮尺は変わらないので、同じ大きさとみなす */
+export const sameSize = (a: { width: number; height: number }, b: { width: number; height: number }) => Math.abs(a.width - b.width) <= 1 && Math.abs(a.height - b.height) <= 1;
+
 /** シミュレーターやエミュレーターを映すウィンドウ。目印を撮影して、端末の中の位置を、パソコンの画面の位置に直します。 */
 export class DeviceWindow {
   private tracker?: Tracker;
@@ -13,7 +16,7 @@ export class DeviceWindow {
   /** dir は、ウィンドウを動かす操作役を置くプロジェクトのフォルダ */
   constructor(private mine: (w: DesktopWindow) => boolean, private name: string, private dir: string, private hints: string[] = []) {}
 
-  get ready() { const b = this.tracker?.bounds, m = this.map; return !!b && !!m && b.width === m.width && b.height === m.height; }
+  get ready() { const b = this.tracker?.bounds, m = this.map; return !!b && !!m && sameSize(b, m); }
   /**
    * 出ている目印の大きさと、端末の画面の左上からの位置を受け取ります。撮るたびに読み直します。
    * ウィンドウが作業領域（area）からはみ出していれば、中へ動かします。撮影は画面の外の部分も写すので、確かめないと、見えないまま進んでしまうためです。
@@ -30,7 +33,7 @@ export class DeviceWindow {
         // 起動の直後は、ウィンドウの大きさが後から変わり、目印も開く動きの途中で映る。2回続けて同じになるまで確定しない
         await delay(700);
         const later = (await listWindows()).find((x) => x.id === w.id)?.bounds;
-        if (later?.width !== w.bounds.width || later.height !== w.bounds.height) break;
+        if (!later || !sameSize(later, w.bounds)) break;
         const again = await captureWindow(w.id).catch(() => null); const m = again && findMarker(again, mark.width / mark.height);
         if (!m || !(['x', 'y', 'width', 'height'] as const).every((k) => Math.abs(m[k] - first[k]) <= 1)) break;
         const px = pixelRatio(img, w.bounds); const scale = (m.width / mark.width + m.height / mark.height) / 2 / px;
@@ -40,7 +43,7 @@ export class DeviceWindow {
         // 位置と縮尺は、ウィンドウの左上が基準なので、動かしても変わらない
         const moved = await this.bringInto(w, later, area);
         // 動かす準備の間に、大きさが変わった。求めた縮尺は使えないので、撮り直す
-        if (moved.width !== map.width || moved.height !== map.height) break;
+        if (!sameSize(moved, map)) break;
         this.map = map;
         if (this.tracker?.window.id !== w.id) { this.tracker?.stop(); this.tracker = track(w); }
         this.tracker.bounds = moved;
