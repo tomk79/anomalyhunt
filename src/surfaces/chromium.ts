@@ -3,7 +3,7 @@ import { chromium, type Browser, type BrowserContext, type CDPSession, type Down
 import type { BrowserOptions, Rect, WindowBounds } from '../types.js';
 import { fitInto } from '../core/area.js';
 import { AbortError, CheckError, delay, messageOf } from '../core/errors.js';
-import { globToRegExp, plainUrls, shownUrl } from '../core/urls.js';
+import { globToRegExp, plainText, shownUrl } from '../core/urls.js';
 import { canPoint, float } from '../platform/desktop.js';
 import { OS } from '../platform/os.js';
 import { mergeChromeArgs, usualArgs } from './chrome-args.js';
@@ -26,7 +26,7 @@ export function sourceOf(fn: Function): string {
 /** 新しいタブでは2か所から入れるので、1つのページでは1回だけ動くようにします */
 const once = (source: string) => `(() => { const k = Symbol.for('anomalyhunt.init'); if (window[k]) return; Object.defineProperty(window, k, { value: true }); ${source}; })()`;
 /** 例外の文の、人に見せる部分。長い文や、積み重なった呼び出しの跡は出さない。短くしてからでは、切れた値を伏せられないので、先に伏せる */
-const brief = (text: string, mask: Mask) => { const [line] = plainUrls(mask(text)).split('\n'); return line.length > 300 ? `${line.slice(0, 300)}…` : line || '（説明のない例外）'; };
+const brief = (text: string, mask: Mask) => { const [line] = plainText(text, mask).split('\n'); return line.length > 300 ? `${line.slice(0, 300)}…` : line || '（説明のない例外）'; };
 
 /** Chrome の1つのタブに対する操作 */
 abstract class ChromiumTab extends PlaywrightSurface {
@@ -63,12 +63,13 @@ abstract class ChromiumTab extends PlaywrightSurface {
   }
   /** ウィンドウを並べて表示する画面（sway・i3）では、管理役に頼まないと動かせない。大きさは、遅れて届く */
   protected async place(bounds: { left: number; top: number; width?: number; height?: number }) {
+    const { left, top, width, height } = bounds, to = width === undefined || height === undefined ? [left, top] : [left, top, width, height];
     const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId });
+    // どのウィンドウかを、動かす前に決める。2つ以上あれば、題名と、いまの位置で選ぶ。題名のないページでは、URL が題名になる。後ろには、ブラウザの名前が付く
+    const title = !this.headless && this.tab.context().pages().length > 1 ? `${await this.tab.title() || this.tab.url().replace(/^https?:\/\//, '')} - ` : undefined;
+    const ids = !this.headless && await float({ owner: this.mark, title, near: [b.left ?? 0, b.top ?? 0, b.width ?? 0, b.height ?? 0] });
     await this.cdp.send('Browser.setWindowBounds', { windowId: this.windowId, bounds });
-    if (this.headless) return; const { left, top, width, height } = bounds, to = width === undefined || height === undefined ? [left, top] : [left, top, width, height];
-    // ウィンドウが2つ以上あれば、題名と、動かす前の位置で選ぶ。題名のないページでは、URL が題名になる。後ろには、ブラウザの名前が付く
-    const title = this.tab.context().pages().length > 1 ? `${await this.tab.title() || this.tab.url().replace(/^https?:\/\//, '')} - ` : undefined;
-    if (!await float({ owner: this.mark, title, near: [b.left ?? 0, b.top ?? 0, b.width ?? 0, b.height ?? 0], to }) || to.length < 4) return;
+    if (!ids) return; for (const xid of ids) await float({ xid, to }); if (to.length < 4) return;
     for (const until = Date.now() + 2000; Date.now() < until; await delay(50)) { const { bounds: b } = await this.cdp.send('Browser.getWindowBounds', { windowId: this.windowId }); if (Math.abs((b.width ?? 0) - to[2]) < 8 && Math.abs((b.height ?? 0) - to[3]) < 8) break; }
     await delay(150);
   }
@@ -351,10 +352,14 @@ export class ChromiumSurface extends ChromiumTab {
     try {
       const { targetInfo: own } = await this.cdp.send('Target.getTargetInfo');
       const rest = async () => (await all.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page' && t.browserContextId === own.browserContextId && t.targetId !== own.targetId);
-      for (const t of await rest()) await all.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {});
-      // 閉じると頼んでから、閉じ終わるまでに、間のある画面もある
-      for (const until = Date.now() + 3000; Date.now() < until && (await rest()).length; await delay(50));
+      // 閉じると頼んでから、閉じ終わるまでに、間のある画面もある。待つ間に現れたものも閉じる
+      for (const until = Date.now() + 3000; ; await delay(50)) {
+        const left = await rest(); if (!left.length) return; if (Date.now() > until) break;
+        for (const t of left) await all.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {});
+      }
     } finally { await all.detach().catch(() => {}); }
+    // 閉じられないものを残したまま、次の項目へ進まない
+    await this.context!.close(); await this.openWindow(this.zone);
   }
   override async clearOwnData() {
     // 前の項目で起きたことや、差し替えた通信を、次の項目へ持ち越さない

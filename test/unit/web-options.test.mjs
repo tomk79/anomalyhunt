@@ -4,7 +4,7 @@ import { browserStorage, item } from '../../dist/index.js';
 import { maskWith } from '../../dist/core/errors.js';
 import { runDoctor } from '../../dist/core/doctor.js';
 import { assertRunnable, browserFor, checkTargets, destination } from '../../dist/core/targets.js';
-import { globToRegExp, shownUrl, urlMatches, urlWritten } from '../../dist/core/urls.js';
+import { globToRegExp, plainText, shownUrl, urlMatches, urlWritten } from '../../dist/core/urls.js';
 import { chromeArgsProblem, mergeChromeArgs } from '../../dist/surfaces/chrome-args.js';
 import { hasScreen, missingLibrary, noScreen } from '../../dist/ui/launch.js';
 import { drive, FakeSurface, tempDir } from '../helper.mjs';
@@ -42,6 +42,12 @@ test('URL は、パスか全体か正規表現で比べ、見せるときは値�
   for (const w of ['/setting', '/settings/', '/settings?tab=2', '/settings#x', 'http://a.test/settings', 'https://a.test:3000/settings', /^\/settings/]) assert.ok(!urlMatches(w, now), String(w)); for (const w of ['settings', '', '//a.test/x', undefined, 3]) assert.ok(!urlWritten(w), String(w));
   assert.ok(urlMatches('/設定', 'http://a.test/%E8%A8%AD%E5%AE%9A')); assert.ok(!urlMatches('/a', 'about:blank')); assert.ok(urlMatches('app://x/a', 'app://x/a')); assert.ok(!urlMatches('app://x/a', 'app://y/a')); assert.equal(shownUrl('http://a.test/a;jsessionid=S/b#/cb/access_token=abc'), 'http://a.test/a;jsessionid=（伏せた値）/b#/cb/access_token=（伏せた値）');
   assert.equal(shownUrl('https://u:p@a.test/b?token=x&flag&k=#access_token=y'), 'https://a.test/b?token=（伏せた値）&（伏せた値）&k=（伏せた値）#access_token=（伏せた値）'); assert.equal(shownUrl('http://a.test/#/users?key=1'), 'http://a.test/#/users?key=（伏せた値）'); assert.equal(shownUrl('http://a.test/b'), 'http://a.test/b');
+});
+test('文の中の URL は、伏せる値がどこに重なっても、クエリーも値の一部も出さない', () => {
+  const text = 'bad https://app.test/abc/x?token=T1 and http://u:p@b.test/y#T2 end', all = (s) => maskWith([s]);
+  assert.equal(plainText(text, (s) => s), 'bad https://app.test/abc/x and http://b.test/y end');
+  for (const s of ['https', '://', 's://app', 'abc', '/x?token', '?token=T1', 'app.test', 'bad https', 'T1 and', 'x?token=T1 and http', '@', 'u:p@b']) { const out = plainText(text, all(s)); assert.ok(!/T1|T2|token|u:p/.test(out), `${s} → ${out}`); assert.ok(!out.includes(s), `${s} → ${out}`); }
+  assert.equal(plainText(text, all('abc')), 'bad https://app.test/（伏せた値）/x and http://b.test/y end'); assert.match(plainText(text, all('T1 and')), /文を出しません/);
 });
 test('新しいタブ・ダウンロード・URL を使えない実行先では、そうと分かる', async () => {
   const { t, step } = drive(new FakeSurface()); for (const [run, name] of [[() => t.newTab(() => {}), '新しいタブの操作'], [() => t.download(() => {}), 'ダウンロードの確認'], [() => t.seeUrl('/'), 'URL の確認']]) await assert.rejects(step(run), (e) => e.message.includes(`この実行先では、${name}を使えません`));

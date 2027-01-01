@@ -30,8 +30,8 @@ export async function openHelper(dir: string, why?: string): Promise<Helper> {
 /** この画面で、本物のマウスとキーボードを使え、ウィンドウの位置が分かるか。Linux の、XWayland のない Wayland だけが false */
 export const canPoint = async (dir?: string) => OS !== 'linux' || (await agent(dir)).abilities.x11;
 
-/** Linux の、ウィンドウを並べて表示する画面（sway・i3）で、位置を変えられるように浮かせ、to（左上の x・y と、幅・高さ）へ置きます。ほかの画面では、何もしません */
-export const float = async (which: ({ xid: number } | { pid: number } | { owner: string; /** ウィンドウが2つ以上あるときに選ぶ、題名の始まり */ title?: string; /** その中から選ぶ、いまの位置と大きさ */ near?: number[] }) & { to?: number[] }) => OS === 'linux' && !!(process.env.SWAYSOCK || process.env.I3SOCK) && await canPoint() && (await agent()).call<boolean>('float', which);
+/** Linux の、ウィンドウを並べて表示する画面（sway・i3）で、位置を変えられるように浮かせ、to（左上の x・y と、幅・高さ）へ置きます。答えは、選んだウィンドウの番号。ほかの画面では、何もせず false */
+export const float = async (which: ({ xid: number } | { pid: number } | { owner: string; /** ウィンドウが2つ以上あるときに選ぶ、題名の始まり */ title?: string; /** その中から選ぶ、いまの位置と大きさ */ near?: number[] }) & { to?: number[] }) => OS === 'linux' && !!(process.env.SWAYSOCK || process.env.I3SOCK) && await canPoint() && (await agent()).call<number[] | false>('float', which);
 
 /** 画面に出ているウィンドウ。手前から順 */
 export const listWindows = async (): Promise<DesktopWindow[]> => OS === 'macos' ? mac.listWindows() : (await agent()).call('list');

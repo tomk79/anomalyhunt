@@ -29,7 +29,7 @@ test('大きさを決めて開いた別のウィンドウも操作でき、ひ�
       const main = await s.bounds(); await w.setWindow({ x: 200, y: 160, width: 600, height: 400 }); await w.seeWindow({ x: 200, y: 160, width: 600, height: 400 }); assert.deepEqual(await s.bounds(), main);
     }
     if (!active().adrift) { // 題名が同じでも、選べる
-      await w.evaluate('題名をそろえる', () => { document.title = '元'; }); await pause(300); const main = await s.bounds(); await w.setWindow({ x: 260, y: 200 }); await w.seeWindow({ x: 260, y: 200 }); assert.deepEqual(await s.bounds(), main);
+      await w.evaluate('題名をそろえる', () => { document.title = '元'; }); await pause(300); const main = await s.bounds(); for (const to of [{ x: 260, y: 200 }, { x: 500, y: 420 }, { x: 10, y: 40 }]) { await w.setWindow(to); await w.seeWindow(to); assert.deepEqual(await s.bounds(), main); }
     }
     await w.tap('自分で閉じる'); await pause(500); await t.tap('続ける'); await t.see('続き'); await w.close();
   }); await s.settle();
@@ -67,12 +67,16 @@ test('ダウンロードの名前と中身を確かめる。応答でも、ペ�
   await s.clearOwnData(); await s.arrange(); await s.open(url); await step(async () => { await t.tap('書き出す'); await pause(500); }); await s.settle(); const [left] = s.downloads, file = await left.path(); await s.clearOwnData(); await pause(300); await assert.rejects(readdir(file), { code: 'ENOENT' });
 });
 test('ダウンロードとは別に開いた、空のタブは見のがさない。始まりの遅いダウンロードは待つ', async (t0) => {
-  const { url } = await serve(t0, { '/': '<a href="/file">書き出す</a><a href="/slow" target=_blank>遅い</a><button onclick="const w=window.open(\'\');w.document.write(\'x\')">空</button><button onclick="window.open(\'\');location=\'/file\'">両方</button>', '/file': attach('a.txt', 'a'), '/slow': (q, r) => setTimeout(attach('遅い.txt', 'a'), 1800, q, r) });
+  let slow = 1800;
+  const { url } = await serve(t0, { '/': '<a href="/file">書き出す</a><a href="/slow" target=_blank>遅い</a><button onclick="const w=window.open(\'\');w.document.write(\'x\')">空</button><button onclick="window.open(\'\');location=\'/file\'">両方</button>', '/file': attach('a.txt', 'a'), '/slow': (q, r) => setTimeout(attach('遅い.txt', 'a'), slow, q, r) });
   const { s, step, t } = await openChrome(t0, url, { headless: false });
   await step(async () => { assert.equal((await t.download(() => t.tap('遅い'))).name, '遅い.txt'); }); await s.settle();
   await step(async () => { await t.download(() => t.tap('書き出す')); await t.tap('空'); await pause(1300); }); await assert.rejects(s.settle(), /新しいタブが開きました/);
   // 時間切れになった待ち受けが、次の項目を失敗にしない
   await s.clearOwnData(); await s.arrange(); await s.open(url); await assert.rejects(step(() => t.download(() => t.tap('遅い'), { timeout: 300 })), /始まりません/); await s.clearOwnData(); await s.arrange(); await s.open(url); await pause(2200); await s.settle(); assert.equal(s.context.pages().length, 1);
+  // 閉じられないタブが残ったら、ウィンドウを作り直す
+  const open = s.browser.newBrowserCDPSession.bind(s.browser); s.browser.newBrowserCDPSession = async () => { const c = await open(), send = c.send.bind(c); c.send = (m, a) => m === 'Target.closeTarget' ? Promise.reject(new Error('だめ')) : send(m, a); return c; };
+  const before = s.context; slow = 6000; await s.open(url); await step(async () => { await t.tap('遅い'); }); await s.clearOwnData(); s.browser.newBrowserCDPSession = open; assert.notEqual(s.context, before); await s.arrange(); await s.open(url); await pause(1500); await s.settle(); assert.equal(s.context.pages().length, 1);
   await assert.rejects((async () => { await step(() => t.download(() => t.tap('両方'))); await s.settle(); })(), /新しいタブが開きました/); await s.clearOwnData(); await s.arrange(); await s.settle(); assert.equal(s.context.pages().length, 1);
 });
 test('使えないタイムゾーンは理由を示し、ウィンドウを残す。大きさと配色は、どのタブから変えてもそろう', async (t0) => {

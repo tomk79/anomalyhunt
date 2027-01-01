@@ -5,7 +5,7 @@ import type { AppContext, DeviceContext, Rect, SeeOptions, SwipeDirection, TabCo
 import { describeTarget, type Found, type Outside, type Pasted, type Point, type Surface, type SurfaceTarget } from '../surfaces/surface.js';
 import { AbortError, BusyError, CheckError, SkipError, StopError, delay, maskError, maskWith, messageOf, withTimeout } from './errors.js';
 import type { Gate } from './gate.js';
-import { plainUrls, shownUrl, urlMatches, urlWritten } from './urls.js';
+import { plainText, shownUrl, urlMatches, urlWritten } from './urls.js';
 import { OS } from '../platform/os.js';
 
 export interface ContextHooks {
@@ -353,7 +353,7 @@ export function createContext(o: ContextOptions): RunningContext {
       // 人に頼むステップでは、読み終わるのを待たずに見張り始める。先に操作が済むこともある
       assertQuiet(); if (!byHand) await gate.sleep(readingTime(operation + expect));
       // 裏で起きたことのほうが、原因に近い。見た目の判定の失敗は、その後に添える
-      try { await body(); } catch (e) { const why = e instanceof StopError || e instanceof SkipError || e instanceof AbortError ? '' : trouble(); throw why && !mask(why).startsWith(mask(messageOf(e))) ? new CheckError(`${why}\nこのときの失敗: ${plainUrls((o.mask ?? mask)(messageOf(e)))}`) : e; }
+      try { await body(); } catch (e) { const why = e instanceof StopError || e instanceof SkipError || e instanceof AbortError ? '' : trouble(); throw why && !mask(why).startsWith(mask(messageOf(e))) ? new CheckError(`${why}\nこのときの失敗: ${plainText(messageOf(e), o.mask ?? mask)}`) : e; }
       // 通信の答えは、少し遅れて届く。期待する結果を読む間にも起きていないかを、終わる前に調べる
       assertQuiet(); await gate.sleep(readingTime(expect)); assertQuiet();
     } finally { inStep = false; patience = undefined; }

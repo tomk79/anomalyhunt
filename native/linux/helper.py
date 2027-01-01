@@ -1157,7 +1157,7 @@ def perform(r):
             run('swaymsg' if sock == 'SWAYSOCK' else 'i3-msg', f"[id={w['xid']}] floating enable")
             if r.get('to'):
                 x11.place(x11.describe(w['id'], w['xid']) or w, *r['to'])
-        return bool(sock)
+        return [w['xid'] for w in hits] if sock else False
     app = App(int(r.get('pid') or 0))
     at = (r.get('x', 0), r.get('y', 0))
     if op == 'tree' and x11 and r.get('area'):
