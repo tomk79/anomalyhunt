@@ -44,3 +44,11 @@ test('ios: ダイアログ・iframe・二度押し・線・払う・ファイル
   });
   await step(() => t.answerDialog(true)); await assert.rejects(s.settle(), /1 個開きませんでした/); await step(() => t.tap('消す')); await new Promise((r) => setTimeout(r, 500)); await assert.rejects(s.settle(), /「消しますか？」.*answerDialog/);
 });
+test('ios: ダイアログを開いたまま片付けても、次の項目が巻き込まれない', async (t) => {
+  const server = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end('<!doctype html><meta charset=utf-8><output id=o></output>'); }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${server.address().port}/`, s = new IosSimulatorSurface(), pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  t.after(async () => { await s.close(); server.close(); server.closeAllConnections(); }); await s.preflight(true); await s.launch({ url, headless: true }); await s.open(url);
+  const ask = () => s.evaluate(() => { setTimeout(() => { document.querySelector('#o').textContent = `${confirm('一')}/${prompt('二')}`; }, 50); });
+  await ask(); await pause(600); await assert.rejects(s.settle(), /「一」/); await pause(300); await s.clearOwnData(); await s.open(url);
+  // 残っていたものの片付けは、約10秒後に起きる
+  for (const end = Date.now() + 13_000; Date.now() < end;) { s.answerDialog(true); s.answerDialog('は'); await ask(); await pause(400); await s.settle(); assert.equal(await s.shows(['true/は']), true); }
+});

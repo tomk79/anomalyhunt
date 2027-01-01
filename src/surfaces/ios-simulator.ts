@@ -54,15 +54,19 @@ export const freePort = () => new Promise<number>((resolve, reject) => {
 
 /** 前回の異常終了で残った safaridriver があると、新しいセッションを作れない。控えと一致する、自分が起動したものだけを止める */
 const driverNote = async () => path.join(await userTemp(), 'anomalyhunt-safaridriver.json');
-async function stopLeftoverDriver() {
+/** 専用シミュレーターの中の Safari だけを終わらせます */
+const stopSafari = (udid: string) => simctl('terminate', udid, 'com.apple.mobilesafari').catch(() => {});
+/** 前の実行が、片付けずに終わっていれば true */
+async function stopLeftoverDriver(): Promise<boolean> {
+  let left = false;
   try {
-    const { pid, port, owner } = JSON.parse(await readFile(await driverNote(), 'utf8')) as { pid: number; port: number; owner: number };
+    const { pid, port, owner } = JSON.parse(await readFile(await driverNote(), 'utf8')) as { pid: number; port: number; owner: number }; left = true;
     const { stdout } = await run('ps', ['-o', 'command=', '-p', String(pid)]);
     if (stdout.trim().endsWith(`safaridriver -p ${port}`)) {
       if (owner !== process.pid && isAlive(owner)) throw new AbortError('専用シミュレーターを、ほかの異変探しテストが使っています', [`先に、動いているほうを閉じてください（PID ${owner}）`], 'preflight');
       process.kill(pid); await delay(500); }
   } catch (e) { if (e instanceof AbortError) throw e; /* 控えがないか、すでに終わっている */ }
-  await rm(await driverNote(), { force: true });
+  await rm(await driverNote(), { force: true }); return left;
 }
 
 /** 専用シミュレーターを使う準備と権限を確かめます */
@@ -187,7 +191,8 @@ export class IosSimulatorSurface extends WebSurface {
     if (state !== 'Booted') { await simctl('boot', udid); this.booted = true; }
     await simctl('bootstatus', udid);
     if (!headless) await showSimulator(udid);
-    await stopLeftoverDriver();
+    // 開いたままのダイアログが残っていると、約10秒後に、次のセッションが巻き込まれて消える
+    if (await stopLeftoverDriver()) await stopSafari(udid);
     const port = await freePort();
     this.driver = spawn('safaridriver', ['-p', String(port)], { stdio: 'ignore' });
     process.once('exit', this.killDriver);
@@ -210,10 +215,20 @@ export class IosSimulatorSurface extends WebSurface {
     const v = await this.api('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'Safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': this.device.udid, unhandledPromptBehavior: 'ignore' } } });
     this.session = v.sessionId;
   }
+  /** ダイアログを開いたまま終えると、約10秒後に、次のセッションが巻き込まれて消える。閉じてから終えても、まれに残るので、Safari ごと終わらせる */
+  private async endSession() {
+    if (!this.session) return; let clean = false;
+    // ページが固まっていると、答えが来ない
+    const soon = (p: Promise<unknown>) => Promise.race([p, delay(5000).then(() => { throw new Error('答えが来ません'); })]);
+    for (let i = 0; i < 20; i++) {
+      try { await soon(this.once('POST', '/url', { url: 'about:blank' })); clean = i === 0; break; }
+      catch (e) { if (!(e instanceof OpenDialog)) break; await this.once('POST', '/alert/dismiss', {}).catch(() => {}); }
+    }
+    await soon(this.once('DELETE', '')).catch(() => {}); this.session = ''; if (!clean) await stopSafari(this.device.udid);
+  }
   /** 保存データはセッションごとに分かれている。作り直せば、アプリのコードを動かさずに空の状態になる */
   override async clearOwnData() {
-    await this.s('DELETE', '').catch(() => {});
-    this.session = ''; this.answers = []; this.dialogTexts = [];
+    await this.endSession(); this.answers = []; this.dialogTexts = [];
     await this.openSession();
   }
   /** セッションの開始時は1つだけなので、増えていれば新しいタブが開いている */
@@ -346,7 +361,7 @@ export class IosSimulatorSurface extends WebSurface {
   async alive() { try { await this.once('GET', '/url'); return true; } catch (e) { return e instanceof OpenDialog; } }
   async close() {
     this.window.stop();
-    if (this.session) await this.s('DELETE', '').catch(() => {});
+    await this.endSession();
     if (this.driver) { this.killDriver(); process.off('exit', this.killDriver); await rm(await driverNote(), { force: true }); }
     if (this.booted) await simctl('shutdown', this.device.udid).catch(() => {});
     await this.release?.();

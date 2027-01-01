@@ -38,6 +38,7 @@
 - **修正**：Android で、`t.draw`・`t.longPress` などが指の操作とみなされず、手描きの画面や、長押しで選ぶ一覧が反応しなかった
 - **修正**：iOS で、`t.doubleTap` が、ウェブの画面（Safari や WebView）には1回分しか届かなかった
 - **修正**：iOS の共有シートの中を押すと、別の場所に当たった
+- **修正**：iOS シミュレーターの Safari で、ダイアログが開いたまま項目が終わると、約10秒後に、関係のない次の項目が「unknown error」などで失敗することがあった
 - `t.fill` と `t.type` に、1文字ごとの間隔（`interval`）と、伏せる値ではないという指定（`secret: false`）を書ける
 - 配色を途中で切り替える `t.setColorScheme`。`browser.init` に値を渡せ（`{ run, arg }`）、`routes` の答えの `body` に `Buffer` を書ける
 - 役割で `article`・`complementary`・`region` などを指せる
