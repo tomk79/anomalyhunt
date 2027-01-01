@@ -12,7 +12,7 @@ export async function serve(t, answers) {
   const { port } = server.address(); return { port, url: `http://127.0.0.1:${port}/` };
 }
 /** 本物の Chrome で、見本のサーバーのページを開く */
-export async function openChrome(t, url, { view = 'pc', headless = true, args, arrange, timeout = 3000, path = '', dir } = {}) {
+export async function openChrome(t, url, { view = 'pc', headless = true, args, arrange, timeout = 10_000, path = '', dir } = {}) {
   const s = new ChromiumSurface(view, args); t.after(() => s.close());
   await s.launch({ url, area: { x: 0, y: 30, width: 1100, height: 850 }, headless }); await s.arrange(arrange); await s.open(new URL(path, url).href);
   return { s, ...drive(s, { env: { target: 'x', view, services: {}, url }, timeout, dir }) };

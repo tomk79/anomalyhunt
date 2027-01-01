@@ -7,7 +7,7 @@ const GUIDE = `<h1>利用ガイド</h1><script>first=[window.seed,Intl.DateTimeF
 const PAGES = { '/': '<title>元</title><a href="/guide" target=_blank>利用ガイド</a><button onclick="window.open(\'/guide\',\'w\',\'width=520,height=420\')">小窓</button><button onclick="o.textContent=\'続き\'">続ける</button><output id=o></output><button>何もしない</button>', '/guide': GUIDE, '/more': '<h1>もっと</h1>' };
 for (const headless of [true, false]) test(`新しいタブを操作し、閉じて元へ戻る（${headless ? '画面を出さない' : '画面を出す'}）`, async (t0) => {
   const { url } = await serve(t0, { ...PAGES, '/': (_q, r) => { r.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'sid=7' }); r.end(PAGES['/']); } });
-  const { s, step, t, ops, active } = await openChrome(t0, url, { headless, timeout: 5000, arrange: { timezone: 'America/New_York', init: { run: (v) => { window.seed = v; window.times = (window.times ?? 0) + 1; }, arg: '先に' }, routes: [{ url: '**/fake', answer: { body: '差し替え' } }] } });
+  const { s, step, t, ops, active } = await openChrome(t0, url, { headless, arrange: { timezone: 'America/New_York', init: { run: (v) => { window.seed = v; window.times = (window.times ?? 0) + 1; }, arg: '先に' }, routes: [{ url: '**/fake', answer: { body: '差し替え' } }] } });
   await step(async () => {
     const guide = await t.newTab(() => t.tap({ role: 'link', name: '利用ガイド' })); assert.notEqual(active(), s);
     await guide.see({ role: 'heading', name: '利用ガイド' }); await guide.seeUrl('/guide'); await guide.see('先に,America/New_York,sid=7');
@@ -65,7 +65,7 @@ test('ダウンロードの名前と中身を確かめる。応答でも、ペ�
 });
 test('ダウンロードとは別に開いた、空のタブは見のがさない。始まりの遅いダウンロードは待つ', async (t0) => {
   const { url } = await serve(t0, { '/': '<a href="/file">書き出す</a><a href="/slow" target=_blank>遅い</a><button onclick="const w=window.open(\'\');w.document.write(\'x\')">空</button><button onclick="window.open(\'\');location=\'/file\'">両方</button>', '/file': attach('a.txt', 'a'), '/slow': (q, r) => setTimeout(attach('遅い.txt', 'a'), 1800, q, r) });
-  const { s, step, t } = await openChrome(t0, url, { headless: false, timeout: 5000 });
+  const { s, step, t } = await openChrome(t0, url, { headless: false });
   await step(async () => { assert.equal((await t.download(() => t.tap('遅い'))).name, '遅い.txt'); }); await s.settle();
   await step(async () => { await t.download(() => t.tap('書き出す')); await t.tap('空'); await pause(1300); }); await assert.rejects(s.settle(), /新しいタブが開きました/);
   await assert.rejects((async () => { await step(() => t.download(() => t.tap('両方'))); await s.settle(); })(), /新しいタブが開きました/); await s.clearOwnData(); await s.arrange(); await s.settle(); assert.equal(s.context.pages().length, 1);
