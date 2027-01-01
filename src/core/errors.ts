@@ -22,8 +22,15 @@ export class StopError extends Error { override name = 'StopError'; constructor(
 /** 項目が、この環境では確かめられないと自分で判断して、途中でやめたとき（t.skip） */
 export class SkipError extends Error { override name = 'SkipError'; }
 
+const shapes = new Map<string, RegExp>();
+/** その文字の並びを、URL の中の形（%E3%81%82 や、空白を表す + ）が混ざっていても見つける */
+const shapeOf = (secret: string) => {
+  let re = shapes.get(secret); if (re) return re;
+  const one = (c: string) => [[...Buffer.from(c)].map((b) => `%${[...b.toString(16).padStart(2, '0')].map((h) => /\d/.test(h) ? h : `[${h}${h.toUpperCase()}]`).join('')}`).join(''), c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&'), ...(c === ' ' ? ['\\+'] : [])].join('|');
+  re = new RegExp([...secret].map((c) => `(?:${one(c)})`).join(''), 'g'); if (shapes.size > 500) shapes.clear(); shapes.set(secret, re); return re;
+};
 /** 伏せると決めた値を、文から消します */
-export const maskWith = (secrets: Iterable<string>) => (s: string) => [...secrets].sort((a, b) => b.length - a.length).reduce((a, x) => a.replaceAll(x, '（伏せた値）'), s);
+export const maskWith = (secrets: Iterable<string>) => (s: string) => [...secrets].filter(Boolean).sort((a, b) => b.length - a.length).reduce((a, x) => a.replace(shapeOf(x), '（伏せた値）'), s);
 /** 人に見せるところを、すべて伏せます。アプリの出力は、次にすることの欄に入ります */
 export function maskError<T extends Error>(e: T, mask: (s: string) => string): T {
   e.message = mask(e.message); if (e.stack) e.stack = mask(e.stack);

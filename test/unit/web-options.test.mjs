@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { browserStorage, item } from '../../dist/index.js';
+import { maskWith } from '../../dist/core/errors.js';
 import { runDoctor } from '../../dist/core/doctor.js';
 import { assertRunnable, browserFor, checkTargets, destination } from '../../dist/core/targets.js';
 import { globToRegExp, shownUrl, urlMatches, urlWritten } from '../../dist/core/urls.js';
@@ -51,4 +52,8 @@ test('画面や OS の部品がないときは、足りないものと、次に�
   const run = async (o) => { const out = []; const code = await runDoctor(undefined, { cwd: await tempDir(t), preflight: async () => {}, log: (l) => out.push(l), problem: (_e, p) => out.push(p), canControl: async () => true, ...o }); return { code, out: out.join('\n') }; };
   const none = await run({ panel: async () => {}, screen: false }); assert.match(none.out, /－ 操作パネル: 画面がない/); assert.equal(none.code, 0); assert.match((await run({ panel: async () => {}, screen: true })).out, /○ 操作パネル/);
   const broken = await run({ panel: async () => { throw e; }, screen: true }); assert.match(broken.out, /× 操作パネル/); assert.equal(broken.code, 1);
+});
+test('伏せる値は、URL の中の形になっていても見つける', () => {
+  const hide = maskWith(['ひみつ a@b/c+%', 'pass', '$&']); for (const f of [(x) => x, encodeURIComponent, encodeURI, (x) => encodeURIComponent(x).toLowerCase(), (x) => encodeURIComponent(x).replaceAll('%20', '+'), (x) => new URL(`http://a.test/${x}`).pathname.slice(1)]) assert.equal(hide(`http://a.test/${f('ひみつ a@b/c+%')}!`), 'http://a.test/（伏せた値）!', f('ひみつ a@b/c+%'));
+  assert.equal(hide('$& p%61ss 100% あ'), '（伏せた値） （伏せた値） 100% あ'); assert.equal(maskWith([''])('abc'), 'abc'); assert.equal(maskWith(['ab', 'abcd'])('abcd ab'), '（伏せた値） （伏せた値）');
 });

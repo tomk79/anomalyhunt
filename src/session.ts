@@ -297,7 +297,7 @@ export class Session {
     const { t, guard, secretTexts, unreadable, active, end } = createContext({
       surface: env.surface, gate: this.gate, timeout: this.project.config.timeout ?? 8000,
       env: { target: this.to.name, view: this.to.view, os: OS, app: this.to.server, services: this.state.options.services, url: env.ctx.url }, start: it.start,
-      instances, dir: this.project.dir, attended: !this.how.headless,
+      instances, dir: this.project.dir, mask: this.mask, attended: !this.how.headless,
       hooks: {
         onStep: (operation, expect, stepIndex, byHand) => this.changed({ current: { id: it.id, title: it.title, stepIndex, operation, expect, detail: '', ...(byHand ? { byHand } : {}) } }),
         onOperation: (detail, refined) => { this.recent = [...(refined ? this.recent.slice(0, -1) : this.recent), detail].slice(-10); this.changed({ current: { ...this.state.current!, detail } }); },

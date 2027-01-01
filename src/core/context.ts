@@ -34,6 +34,8 @@ export interface ContextOptions {
   instances?: Record<string, { surface: Surface; url: string; start?: string }>;
   /** ファイルの相対パスの基準 */
   dir?: string;
+  /** 前の項目で入力したものも含めて、伏せる値を置き換えます。省くと、この項目の分だけ */
+  mask?: (text: string) => string;
   /** 画面を出していなければ false。人の操作を待てない */
   attended?: boolean;
 }
@@ -79,7 +81,7 @@ export function createContext(o: ContextOptions): RunningContext {
   let unreadable = false;
 
   /** 画面の裏で起きた、失敗とみなすと決めたこと。t.check やシナリオの中で例外を受け止めても、見のがさないように、判定とは別に調べる */
-  const trouble = () => [['', o.surface] as const, ...Object.entries(o.instances ?? {}).map(([n, x]) => [`［${n}］`, x.surface] as const)].flatMap(([n, s]) => { const why = s.trouble?.(mask); return why ? [`${n}${why}`] : []; }).join('\n');
+  const trouble = () => [['', o.surface] as const, ...Object.entries(o.instances ?? {}).map(([n, x]) => [`［${n}］`, x.surface] as const)].flatMap(([n, s]) => { const why = s.trouble?.(o.mask ?? mask); return why ? [`${n}${why}`] : []; }).join('\n');
   const assertQuiet = () => { const why = trouble(); if (why) throw new CheckError(why); };
   /** 条件が整うまで繰り返します。一時停止していた時間は、制限時間に数えません。 */
   async function until<T>(probe: () => Promise<{ ok: true; value: T } | { ok: false; why: string }>, { timeout = patience ?? o.timeout, noAnswer = '画面の状態を確かめられません' }: SeeOptions & { noAnswer?: string } = {}): Promise<T> {
