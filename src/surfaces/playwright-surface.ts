@@ -134,12 +134,14 @@ export abstract class PlaywrightSurface extends WebSurface {
     if (this.touch) return page.touchscreen.tap(x, y);
     await page.mouse.move(x, y, { steps: 12 });
     if (signal?.aborted) throw new StopError();
-    await page.mouse.down(); await delay(60); await mayClose(page, () => page.mouse.up());
+    // 押しただけで閉じるウィンドウもあるので、押すところから離すところまでを、ひとまとまりとして扱う
+    await mayClose(page, async () => { await page.mouse.down(); await delay(60); await page.mouse.up(); });
   }
   async doubleTap({ x, y }: Point, _found?: Found) {
     this.guard(); const page = await this.page();
     if (this.touch) { await page.touchscreen.tap(x, y); await delay(60); return page.touchscreen.tap(x, y); }
-    await page.mouse.move(x, y, { steps: 12 }); await page.mouse.dblclick(x, y, { delay: 40 });
+    await page.mouse.move(x, y, { steps: 12 }); // page.mouse.dblclick は、押す前にもう一度動かす。その間に閉じたものを、押せたとみなさないように、押すところから自分で送る
+    await mayClose(page, async () => { for (const clickCount of [1, 2]) { if (clickCount > 1) await delay(40); await page.mouse.down({ clickCount }); await delay(40); await page.mouse.up({ clickCount }); } });
   }
   async hover({ x, y }: Point) {
     if (this.touch) throw new CheckError('指で操作する画面には、マウスを重ねる操作がありません。項目の skipOn に、実行先の名前を書いてください');
@@ -152,7 +154,7 @@ export abstract class PlaywrightSurface extends WebSurface {
   async longPress({ x, y }: Point, seconds: number, _found?: Found) {
     this.guard(); const page = await this.page();
     if (this.touch) { await this.finger(page, 'touchStart', { x, y }); await delay(seconds * 1000); await this.finger(page, 'touchEnd'); return; }
-    const { mouse } = page; await mouse.move(x, y, { steps: 12 }); await mouse.down(); await delay(seconds * 1000); await mouse.up();
+    const { mouse } = page; await mouse.move(x, y, { steps: 12 }); await mayClose(page, async () => { await mouse.down(); await delay(seconds * 1000); await mouse.up(); });
   }
   private async finger(page: Page, type: 'touchStart' | 'touchMove' | 'touchEnd', p?: Point) { await (await this.session(page)).send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] }); }
   async drag(from: Point, to: Point) { this.guard(); const { mouse } = await this.page(); await mouse.move(from.x, from.y, { steps: 6 }); await mouse.down(); await mouse.move(to.x, to.y, { steps: 30 }); await mouse.up(); }

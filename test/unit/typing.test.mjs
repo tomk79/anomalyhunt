@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ElectronSurface, loaded, watchMenu } from '../../dist/surfaces/electron.js';
-import { mayClose } from '../../dist/surfaces/playwright-surface.js';
+import { mayClose, PlaywrightSurface } from '../../dist/surfaces/playwright-surface.js';
 import { Gate, MAX_SPEED } from '../../dist/core/gate.js';
 import { drive, FakeSurface } from '../helper.mjs';
 
@@ -77,4 +77,13 @@ test('送った操作でウィンドウが閉じて、返事だけが届かな�
   const gone = () => Promise.reject(new Error('mouse.up: Target page, context or browser has been closed')); let closed = false; const page = { isClosed: () => closed };
   await mayClose(page, () => { closed = true; return gone(); }); await assert.rejects(mayClose(page, gone), /has been closed/, '送る前から閉じていた');
   closed = false; await assert.rejects(mayClose(page, gone), /has been closed/, '閉じていない'); await assert.rejects(mayClose(page, async () => { closed = true; throw new Error('ほかの失敗'); }), /ほかの失敗/);
+});
+
+test('押した瞬間に閉じるウィンドウも、離した後に閉じるウィンドウも、押せたとみなす。動かす前から閉じていたら、失敗にする', async () => {
+  const tap = async (when, how = 'tap') => {
+    let closed = when === 'move'; const step = (name) => async () => { if (when === name) closed = true; if (closed) throw new Error(`mouse.${name}: Target page, context or browser has been closed`); if (when === `${name} の後`) closed = true; };
+    const page = { isClosed: () => closed, mouse: { move: step('move'), down: step('down'), up: step('up') } }; await PlaywrightSurface.prototype[how].call({ guard() {}, page: async () => page }, { x: 1, y: 1 }, how === 'longPress' ? 0.01 : undefined); return closed;
+  };
+  for (const how of ['tap', 'doubleTap', 'longPress']) for (const when of ['down', 'down の後', 'up', 'up の後']) assert.equal(await tap(when, how), true, `${how} ${when}`);
+  for (const how of ['tap', 'doubleTap', 'longPress']) { await assert.rejects(tap('move', how), /has been closed/); assert.equal(await tap('', how), false); }
 });
